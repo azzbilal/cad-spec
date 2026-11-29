@@ -5,17 +5,32 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
-### Release plan
-- **L5 M1 ships in the next package release, together with verifiers 0.4
-  support** (owner's ruling, 27 November 2026). Until then the package
-  stays at 0.5.0, although `cad_spec/l5/`, the strict measurement in
+## 0.6.0 (2026-11-28)
+
+Release `v0.6.0`. Package 0.6.0; the scorer is unchanged at 0.5.0, and 0.4.0
+stays selectable. No recorded verdict changes. It ships the L5 M1
+observation map (merged and audited since 0.5.0), retry-once on a fresh
+scorer worker, and verifiers 0.4 support.
+
+### Release
+- L5 M1 ships together with verifiers 0.4 support, as ruled by the owner on
+  27 November 2026. Since 0.5.0, `cad_spec/l5/`, the strict measurement in
   `measure.py` and `rubric.py` (the form check extracted as `form_verdict`,
-  no verdict change) have changed since that release. No scorer version
-  and no recorded verdict changes. The observation map is at version 2
+  no verdict change) have changed. No scorer version and no recorded
+  verdict changes. The observation map is at version 2
   (`OBSERVATION_VERSION`): `centered`, two refusals and the check that D is
   one number changed after version 1, so the same part can observe
   differently, and M2 items will record the version they were compiled
   against. Version 1 was never released.
+- Reviewed before tagging by codex and a blind checker
+  (`.workshop/reviews/codex-v060.md`, `.workshop/reviews/blind-v060.md`),
+  and the fix round by a second blind check
+  (`.workshop/reviews/blind-delta-v060.md`, verdict OK).
+  Fixed from their findings: the v1 build cache was shared between
+  concurrent rollouts of one task; `from cad_spec import *` failed on
+  Windows; the v1 adapter read the stripped reply instead of the v0
+  completion text; the v1 taskset had no fail-fast check; the retry tests
+  could not see a missing worker restart.
 
 ### Retry once on a fresh scorer worker (`measure.py`, no scorer change)
 - An answer whose run ends with a scorer-side fault (`worker fault:`,
