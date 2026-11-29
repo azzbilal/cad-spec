@@ -5,17 +5,90 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
-### Release plan
-- **L5 M1 ships in the next package release, together with verifiers 0.4
-  support** (owner's ruling, 27 November 2026). Until then the package
-  stays at 0.5.0, although `cad_spec/l5/`, the strict measurement in
+## 0.6.0 (2026-11-28)
+
+Release `v0.6.0`. Package 0.6.0; the scorer is unchanged at 0.5.0, and 0.4.0
+stays selectable. No recorded verdict changes. It ships the L5 M1
+observation map (merged and audited since 0.5.0), retry-once on a fresh
+scorer worker, and verifiers 0.4 support.
+
+### Release
+- L5 M1 ships together with verifiers 0.4 support, as ruled by the owner on
+  27 November 2026. Since 0.5.0, `cad_spec/l5/`, the strict measurement in
   `measure.py` and `rubric.py` (the form check extracted as `form_verdict`,
-  no verdict change) have changed since that release. No scorer version
-  and no recorded verdict changes. The observation map is at version 2
+  no verdict change) have changed. No scorer version and no recorded
+  verdict changes. The observation map is at version 2
   (`OBSERVATION_VERSION`): `centered`, two refusals and the check that D is
   one number changed after version 1, so the same part can observe
   differently, and M2 items will record the version they were compiled
   against. Version 1 was never released.
+- Reviewed before tagging by codex and a blind checker
+  (`.workshop/reviews/codex-v060.md`, `.workshop/reviews/blind-v060.md`),
+  and the fix round by a second blind check
+  (`.workshop/reviews/blind-delta-v060.md`, verdict OK).
+  Fixed from their findings: the v1 build cache was shared between
+  concurrent rollouts of one task; `from cad_spec import *` failed on
+  Windows; the v1 adapter read the stripped reply instead of the v0
+  completion text; the v1 taskset had no fail-fast check; the retry tests
+  could not see a missing worker restart.
+
+### Retry once on a fresh scorer worker (`measure.py`, no scorer change)
+- An answer whose run ends with a scorer-side fault (`worker fault:`,
+  `scorer worker died`, `isolated scorer failed`) is run once more on a
+  fresh worker, in reuse and fork mode. If the second run fails too, its
+  error text is kept unchanged and the reward stays 0. Model failures
+  (`execution failed ...`, budget overruns, the memory budget, no solid)
+  are never rerun. Cause: the rare Windows `worker fault: MemoryError` came
+  from system commit exhaustion during pagefile growth, not from the answer
+  (diagnosis of 27 November 2026). No scorer version change and no recorded
+  verdict change: none of the 183 files under `results/` contains one of
+  these labels.
+- Model code can provoke these labels on purpose (a property that raises, a
+  killed process). That buys one rerun, judged on its own result like any
+  run, so the cost is at most two runs per answer.
+- Defect suite first (`tests/test_measure.py`, section 0.6.0): model code
+  that counts its own runs in a file faults on the first run and builds on
+  the second. It failed before the fix in reuse mode (Windows, Linux) and
+  fork mode (Linux), and passes after it. Model failures and budget
+  overruns are pinned to exactly one run; the fork memory-bomb tests still
+  pass.
+- Not covered, because these are not fault labels: under commit pressure,
+  OCCT once returned a null shape that the scorer reported as a model
+  failure (candidate for a future OCCT failure map); a MemoryError raised
+  inside the model's exec is reported as `execution failed [raised in ...]`;
+  in fork mode, a MemoryError on the trusted measuring side is reported as
+  `result geometry could not be measured`. All three still blame the model.
+
+### verifiers 0.4 support (new `cad_spec/v1.py`, no scorer change)
+- verifiers 0.4 did not move `Rubric`: it removed the whole v0 API
+  (`verifiers.legacy`: `Rubric`, `SingleTurnEnv`, `Environment`) that
+  `environment.py` uses. Only the v1 stack remains. `cad_spec.v1` is a v1
+  taskset (`CadSpecTaskset`, `CadSpecTask`, and `CadSpecHarness`, plain chat
+  that runs no code), found by verifiers under the taskset id `cad-spec`
+  through lazy exports in `cad_spec.__all__`; `import cad_spec` still needs
+  only CadQuery. Every reward and diagnostic is the v0 function
+  (`environment.reward_functions`, shared by both paths), called on the same
+  completion text (the model messages flattened as v0 does, unstripped), one
+  build per rollout also when rollouts of one task are scored concurrently,
+  and the rows are the v0 prompts in the same order. Like `load_environment`,
+  the taskset refuses to load when the scorer cannot run.
+  Knobs: `tier`, `split`, `hints` on the taskset; `reward`, `diagnostics`
+  (v0 `metrics`, a name verifiers already uses) and `scorer_version` on the
+  task.
+- Under verifiers 0.4 and later, `load_environment` raises an ImportError
+  that names the v1 taskset, instead of an AttributeError on `vf.Rubric`.
+  The 0.3.x path is unchanged. `pyproject.toml` keeps verifiers unpinned.
+- verifiers.v1 imports `fcntl`, so the v1 taskset cannot run on Windows. It
+  was tested on Linux; macOS is untested.
+- Tests: `tests/test_v1.py` scores hand-built traces offline (no model call)
+  and requires every signal to equal the v0 function's on the raw completion,
+  an unfenced indented answer included. v0-only tests carry
+  a `v0_api` marker and skip under 0.4. CI: the pinned lane (0.3.1, which
+  ships v1 too) also runs the v1 tests on Linux; a new lane installs the
+  newest verifiers, must run the v1 tests on Linux (3.11, 3.12) and checks
+  on Windows that the package and the scorer stay importable.
+- Not verified: whether `prime env push` classifies a package that exports
+  a v1 taskset differently. That needs a push.
 
 ### Agent working notes (no code or scoring change)
 - **`.workshop/`** (agent-workshop plugin, no code or scoring change): `NOW.md`, six confirmed promises in `PROMISES.md`, and `checks.json` (ruff on each edited file; ruff plus a fast pytest subset, 26 to 28 s, at the end of each turn). `CLAUDE.md` state updated to 26 November 2026.

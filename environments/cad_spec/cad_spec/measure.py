@@ -1388,17 +1388,19 @@ def sandbox_info() -> dict[str, Any]:
     return info
 
 
-def build_and_measure(completion: str, *, strict: bool = False) -> Measurements:
-    """Extract code, run it isolated, measure the result.
+# Error texts the SCORER writes when its own process failed rather than the
+# answer (0.6.0). An answer whose run ends with one of them is run once more on
+# a fresh worker: the rare Windows "worker fault: MemoryError" came from system
+# commit exhaustion during pagefile growth, not from the answer (diagnosis of
+# 27 Nov 2026). Model failures ("execution failed ...", budget overruns, "no
+# solid") are never rerun. Model code can provoke these labels on purpose (a
+# property that raises, a killed process); that buys it one rerun, judged on
+# its own result like any run, so the cost is bounded at two runs per answer.
+_RETRY_PREFIXES = ("worker fault:", "scorer worker died", "isolated scorer failed")
 
-    Raises BuildError when the model's code does not yield a part (a model
-    failure), ScorerUnavailableError when the scorer cannot run at all (never a
-    score).
-    """
-    code = extract_code(completion)
-    if _inproc_requested():
-        require_cadquery()
-        return _measure_code(code, strict=strict)
+
+def _measure_isolated(code: str, *, strict: bool) -> Measurements:
+    """One isolated run of `code`, respawning a worker found dead on send."""
     try:
         try:
             return _get_worker().call(code, strict=strict)
@@ -1413,3 +1415,25 @@ def build_and_measure(completion: str, *, strict: bool = False) -> Measurements:
     except Exception as exc:  # anything else means the worker is unwell
         shutdown_worker()
         raise BuildError(f"isolated scorer failed: {type(exc).__name__}: {exc}") from exc
+
+
+def build_and_measure(completion: str, *, strict: bool = False) -> Measurements:
+    """Extract code, run it isolated, measure the result.
+
+    Raises BuildError when the model's code does not yield a part (a model
+    failure), ScorerUnavailableError when the scorer cannot run at all (never a
+    score). A run that ends in a scorer-side fault (_RETRY_PREFIXES) is run once
+    more on a fresh worker; if that run fails too, its BuildError is raised
+    unchanged.
+    """
+    code = extract_code(completion)
+    if _inproc_requested():
+        require_cadquery()
+        return _measure_code(code, strict=strict)
+    try:
+        return _measure_isolated(code, strict=strict)
+    except BuildError as exc:
+        if not str(exc).startswith(_RETRY_PREFIXES):
+            raise
+    shutdown_worker()  # whatever faulted may have left the worker unwell
+    return _measure_isolated(code, strict=strict)

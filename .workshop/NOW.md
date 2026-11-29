@@ -12,6 +12,7 @@
 ## Decisions not visible in the code
 - The end-of-turn hook runs a light check (under 30 s). The full CLAUDE.md commit checks are
   a manual step before every commit, not a hook (2026-11-26).
+- Never score on Windows while local training or other heavy jobs run (2026-11-28).
 
 ## Environment quirks
 - The working venv is `.venv/` at the repo root (Python 3.12.10, CadQuery 2.8.0, ruff, mypy,
@@ -32,7 +33,9 @@
 - L5 M1 is counted as audited after the fourth round (`audit/l5-m1-v4-audit.md`, 27 November
   2026), once branch `fix/l5-m1-audit` is merged. M2 may start. Observation version 2. Deferred:
   scope-scan probe point (M3), two scorer-path defects (next scorer version).
-- Rare `worker fault: MemoryError` from the Windows reuse worker on ordinary gate cases (2 of 73
-  in one gate run, none in the reruns). measure.py was not touched; cause unknown. Owner: Bilal.
+- Rare worker MemoryError on Windows: system commit exhaustion during pagefile growth (fixed
+  pagefile set 28 Nov 2026); retry-once shipped in v0.6.0.
+- Candidate for the future OCCT failure map: under commit pressure, OCCT once returned a null
+  shape and the scorer blamed the model. Retry-once does not cover it (not a fault label).
 - agent-workshop hook bug (session marked edited before the path filter): fix drafted, not
   applied. Owner: Bilal.

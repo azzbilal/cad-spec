@@ -531,6 +531,19 @@ env = load_environment(tier=["L1", "L2", "L3"], eval_tier=["L0", "L1", "L2", "L3
 env = load_environment(tier=["L2", "L4"], hints=True)   # cheat-sheet for training and eval
 ```
 
+That is the verifiers v0 API (verifiers 0.3.x, every published result).
+verifiers 0.4 removed it; there, the same environment is the v1 taskset
+`cad-spec` (`cad_spec.v1`; verifiers.v1 needs `fcntl`, so not on Windows;
+tested on Linux, macOS untested), with
+the same scorer, rewards and diagnostics, and a plain-chat harness:
+
+```python
+from cad_spec.v1 import CadSpecTaskConfig, CadSpecTaskset, CadSpecTasksetConfig
+train = CadSpecTaskset(CadSpecTasksetConfig(tier=["L2", "L4"], hints=True,
+                                            task=CadSpecTaskConfig(reward="binary")))
+held_out = CadSpecTaskset(CadSpecTasksetConfig(tier="L4", split="eval"))
+```
+
 `python scripts/verify_hub.py`, run with the Python of an environment where
 the package came from the Hub, re-scores saved answers with that copy and
 requires identical rewards and checks. The locked test split
@@ -573,7 +586,8 @@ environments/cad_spec/cad_spec/
   measure.py      build in a sandbox, measure the B-rep (no spec knowledge)
   rubric.py       gates + requirements -> Report (SCORER_VERSION lives here)
   tasks.py        sampler, splits, the five prompt tiers
-  environment.py  the only file that imports verifiers
+  environment.py  verifiers v0 API (0.3.x): load_environment, the reward functions
+  v1.py           verifiers v1 API (0.4+): the taskset `cad-spec`, same rewards
   __main__.py     the cad-spec CLI
 scripts/
   test_rubric_050.py  81 hand-labelled cases for scorer 0.5.0, needs only cadquery

@@ -47,6 +47,7 @@ def test_extra_cut_is_full_credit_under_legacy_and_fails_r9_now():
     assert new.reward == pytest.approx(0.9)
 
 
+@pytest.mark.v0_api
 def test_unknown_version_is_refused():
     with pytest.raises(ValueError, match="unknown scorer version"):
         score(reference_solution(SPEC), SPEC, "0.3.0")
@@ -60,6 +61,7 @@ def _named(env, name):
                 if n == name)
 
 
+@pytest.mark.v0_api
 def test_each_environment_owns_its_scorer_version():
     """Second audit, B3: loading a second environment must not change the first one."""
     old = load_environment(scorer_version="0.4.0")

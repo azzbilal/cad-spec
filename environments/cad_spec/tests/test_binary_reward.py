@@ -21,24 +21,28 @@ def _weighted(env):
     return [(n, w) for n, w in _rubric(env) if w != 0.0]
 
 
+@pytest.mark.v0_api
 def test_default_is_unchanged():
     env = load_environment()
     assert _weighted(env) == [("spec_reward", 1.0)]
     assert "all_pass_reward" not in dict(_rubric(env))  # same rubric as 0.4.1
 
 
+@pytest.mark.v0_api
 def test_binary_mode_trains_on_all_pass_and_logs_continuous():
     env = load_environment(reward="binary")
     assert _weighted(env) == [("all_pass_reward", 1.0)]
     assert dict(_rubric(env))["spec_reward"] == 0.0  # still logged, zero weight
 
 
+@pytest.mark.v0_api
 def test_binary_without_metrics_has_one_weighted_function():
     env = load_environment(reward="binary", metrics=False)
     assert _weighted(env) == [("all_pass_reward", 1.0)]
     assert "spec_reward" not in dict(_rubric(env))
 
 
+@pytest.mark.v0_api
 def test_unknown_reward_is_refused():
     with pytest.raises(ValueError):
         load_environment(reward="shaped")

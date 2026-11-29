@@ -503,3 +503,227 @@ def test_off_axis_bores_are_counted_not_scored():
     plate = cq.Workplane("XY").box(40, 30, 10).faces(">Z").workplane().rect(20, 10, forConstruction=True)
     normal = measure(plate.vertices().hole(4).val())
     assert normal.off_axis_bores == 0 and normal.hole_count == 4
+
+
+# --- 0.6.0: retry once on a fresh worker after a scorer-side fault ------------
+#
+# A rare Windows "worker fault: MemoryError" came from system commit exhaustion,
+# not from the answer (diagnosis of 27 Nov 2026). An answer whose run ends in a
+# scorer-side fault label ("worker fault:", "scorer worker died", "isolated
+# scorer failed") is run once more on a fresh worker; a second failure keeps
+# the error text unchanged. Model failures and budget overruns are never rerun.
+#
+# The model code below counts its own runs in a file at an absolute path (the
+# fork child keeps write access to it) and faults on the runs it is told to.
+# The fault is a `wrapped` property that raises RuntimeError: it escapes the
+# "execution failed" wrapper (which covers only the exec of the code) and is
+# reported as "worker fault: RuntimeError: transient fault" in both modes.
+# Truth comes from construction: the counter is written by the model code, the
+# plate is PLATE (80 x 60 x 6, four through holes) or the task's reference.
+
+import os  # noqa: E402
+import textwrap  # noqa: E402
+
+_FAULT_TEXT = "worker fault: RuntimeError: transient fault"
+
+_MODES = [
+    pytest.param("reuse", id="reuse"),
+    pytest.param(
+        "fork", id="fork", marks=pytest.mark.skipif(not hasattr(os, "fork"), reason="fork sandbox is POSIX-only")
+    ),
+]
+
+
+@pytest.fixture
+def sandbox(request, monkeypatch):
+    """A fresh worker in the requested sandbox mode, stopped afterwards."""
+    from cad_spec.measure import shutdown_worker
+
+    monkeypatch.setenv("CAD_SPEC_SANDBOX", request.param)
+    monkeypatch.delenv("CAD_SPEC_INPROC", raising=False)
+    shutdown_worker()
+    assert sandbox_info()["mode"] == request.param
+    yield request.param
+    shutdown_worker()
+
+
+def _counted(counter, body: str, *, fault_runs: int, fault: str = "raise") -> str:
+    """Model code that appends one byte to `counter` per run, then runs `body`
+    and, on runs 1..fault_runs, replaces the result with a faulting object
+    ("raise") or kills its own process ("exit")."""
+    faults = {
+        "raise": (
+            "    class _Faulty:\n"
+            "        @property\n"
+            "        def wrapped(self):\n"
+            "            raise RuntimeError('transient fault')\n"
+            "    result = _Faulty()\n"
+        ),
+        "exit": "    os._exit(1)\n",
+    }
+    head = (
+        "import os\n"
+        f"with open({str(counter)!r}, 'a') as _fh:\n"
+        "    _fh.write('x')\n"
+        f"with open({str(counter)!r}) as _fh:\n"
+        "    _run = len(_fh.read())\n"
+    )
+    return head + textwrap.dedent(body).strip() + "\n" + f"if _run <= {fault_runs}:\n" + faults[fault]
+
+
+def _runs(counter) -> int:
+    return len(counter.read_text()) if counter.exists() else 0
+
+
+@pytest.mark.parametrize("sandbox", _MODES, indirect=True)
+def test_worker_fault_is_retried_once_on_a_fresh_worker(sandbox, tmp_path):
+    import cad_spec.measure as measure_mod
+
+    build_and_measure(TINY)  # a warm worker that the fault leaves alive
+    before = measure_mod._worker.proc.pid
+    counter = tmp_path / "runs.txt"
+    m = build_and_measure(_counted(counter, PLATE, fault_runs=1))
+    assert _runs(counter) == 2
+    assert measure_mod._worker.proc.pid != before, "the rerun must run on a fresh worker"
+    assert m.hole_count == 4 and m.solid_count == 1
+    assert (round(m.length, 6), round(m.width, 6), round(m.thickness, 6)) == (80.0, 60.0, 6.0)
+
+
+@pytest.mark.parametrize("sandbox", _MODES, indirect=True)
+def test_worker_fault_every_time_keeps_the_error_text(sandbox, tmp_path):
+    counter = tmp_path / "runs.txt"
+    with pytest.raises(BuildError) as info:
+        build_and_measure(_counted(counter, PLATE, fault_runs=99))
+    assert str(info.value) == _FAULT_TEXT
+    assert _runs(counter) == 2  # one retry, never more
+
+
+@pytest.mark.parametrize("sandbox", _MODES, indirect=True)
+def test_retry_reaches_the_reward(sandbox, tmp_path):
+    """Through the rubric: fault once -> the reference scores 1.0; fault every
+    time -> reward 0, not parsed, with the unchanged error text."""
+    from cad_spec.rubric import score
+    from cad_spec.tasks import TASKS, reference_solution
+
+    spec = TASKS[0]
+    once = score(_counted(tmp_path / "once.txt", reference_solution(spec), fault_runs=1), spec)
+    assert once.parsed and once.reward == 1.0
+    always = score(_counted(tmp_path / "always.txt", reference_solution(spec), fault_runs=99), spec)
+    assert always.reward == 0.0 and not always.parsed
+    assert always.error == _FAULT_TEXT
+
+
+def test_dead_reuse_worker_is_retried_once(monkeypatch, tmp_path):
+    """Reuse mode: model code that kills the worker process mid-run."""
+    from cad_spec.measure import shutdown_worker
+
+    monkeypatch.setenv("CAD_SPEC_SANDBOX", "reuse")
+    monkeypatch.delenv("CAD_SPEC_INPROC", raising=False)
+    shutdown_worker()
+    counter = tmp_path / "runs.txt"
+    try:
+        m = build_and_measure(_counted(counter, PLATE, fault_runs=1, fault="exit"))
+    finally:
+        shutdown_worker()
+    assert _runs(counter) == 2 and m.hole_count == 4
+
+
+@pytest.mark.parametrize("sandbox", _MODES, indirect=True)
+def test_model_failure_is_not_retried(sandbox, tmp_path):
+    """P30: only scorer-side faults are rerun. An exception in model code is
+    the answer's own failure and runs exactly once."""
+    counter = tmp_path / "runs.txt"
+    with pytest.raises(BuildError) as info:
+        build_and_measure(_counted(counter, "raise ValueError('model bug')", fault_runs=0))
+    assert str(info.value) == "execution failed [raised in model code]: ValueError: model bug"
+    assert _runs(counter) == 1
+
+
+@pytest.mark.parametrize("sandbox", _MODES, indirect=True)
+def test_budget_overrun_is_not_retried(sandbox, tmp_path, monkeypatch):
+    monkeypatch.setenv("CAD_SPEC_EXEC_TIMEOUT", "2")
+    counter = tmp_path / "runs.txt"
+    with pytest.raises(BuildError) as info:
+        build_and_measure(_counted(counter, "while True:\n    pass", fault_runs=0))
+    assert str(info.value) == "model code exceeded 2s execution budget"
+    assert _runs(counter) == 1
+
+
+class _StubWorker:
+    """Replays scripted outcomes for build_and_measure's retry logic: an
+    exception instance is raised, anything else is returned."""
+
+    def __init__(self, outcomes):
+        self.outcomes = list(outcomes)
+        self.calls = 0
+        self.events = []  # "call" and "shutdown", in order
+
+    def call(self, code, *, strict=False):
+        self.calls += 1
+        self.events.append("call")
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+
+def _stub(monkeypatch, outcomes):
+    import cad_spec.measure as measure_mod
+
+    stub = _StubWorker(outcomes)
+    monkeypatch.delenv("CAD_SPEC_INPROC", raising=False)
+    monkeypatch.setattr(measure_mod, "_get_worker", lambda: stub)
+    monkeypatch.setattr(measure_mod, "shutdown_worker", lambda: stub.events.append("shutdown"))
+    return stub
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        BuildError("worker fault: MemoryError: "),
+        BuildError("scorer worker died while executing model code"),
+        RuntimeError("pipe glitch"),  # becomes "isolated scorer failed: RuntimeError: pipe glitch"
+    ],
+    ids=["worker-fault", "worker-died", "isolated-scorer-failed"],
+)
+def test_each_fault_label_gets_one_retry(monkeypatch, first):
+    sentinel = object()
+    stub = _stub(monkeypatch, [first, sentinel])
+    assert build_and_measure("result = 1") is sentinel
+    assert stub.calls == 2
+    assert stub.events[-2:] == ["shutdown", "call"]  # the rerun goes to a fresh worker
+
+
+def test_second_failure_is_raised_unchanged(monkeypatch):
+    """The retry's own outcome is the verdict: its error text is kept as is."""
+    stub = _stub(monkeypatch, [RuntimeError("pipe glitch"), RuntimeError("pipe glitch")])
+    with pytest.raises(BuildError) as info:
+        build_and_measure("result = 1")
+    assert str(info.value) == "isolated scorer failed: RuntimeError: pipe glitch"
+    assert stub.calls == 2
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "execution failed [raised in model code]: MemoryError: ",
+        "model code exceeded 10s execution budget",
+        "model code exceeded the memory budget",
+        "rollout process exited without a result",
+        "code did not define `result`",
+    ],
+)
+def test_model_failure_labels_get_no_retry(monkeypatch, text):
+    stub = _stub(monkeypatch, [BuildError(text)])
+    with pytest.raises(BuildError) as info:
+        build_and_measure("result = 1")
+    assert str(info.value) == text
+    assert stub.events == ["call"]  # no rerun, worker kept
+
+
+def test_unavailable_scorer_on_retry_is_not_a_score(monkeypatch):
+    from cad_spec.measure import ScorerUnavailableError
+
+    _stub(monkeypatch, [BuildError("worker fault: MemoryError: "), ScorerUnavailableError("no kernel")])
+    with pytest.raises(ScorerUnavailableError):
+        build_and_measure("result = 1")

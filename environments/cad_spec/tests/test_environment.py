@@ -31,6 +31,7 @@ def test_completion_text_variants():
     assert _completion_text([{"content": blocks}]) == "block"
 
 
+@pytest.mark.v0_api
 def test_dataset_shapes():
     env = load_environment()
     assert len(env.dataset) == N_TRAIN == 200
@@ -95,12 +96,14 @@ from cad_spec.environment import CHECK_NAMES  # noqa: E402
 from cad_spec.tasks import TIERS, edit_source, is_feasible, prompt_for  # noqa: E402
 
 
+@pytest.mark.v0_api
 def test_every_tier_builds_a_dataset():
     env = load_environment(tier=list(TIERS), eval_tier=list(TIERS))
     assert len(env.dataset) == N_TRAIN * len(TIERS)
     assert len(env.eval_dataset) == N_EVAL * len(TIERS)
 
 
+@pytest.mark.v0_api
 def test_unknown_tier_is_rejected():
     with pytest.raises(ValueError):
         load_environment(tier="L9")
@@ -136,6 +139,7 @@ def test_l4_rev_a_code_does_not_score_as_rev_b():
     assert score(reference_solution(edit_source(spec)), spec).reward < 1.0
 
 
+@pytest.mark.v0_api
 def test_metrics_share_one_build_per_rollout(monkeypatch):
     """All reward/metric functions of ONE rollout share one build; a second
     rollout with identical code gets its own build (audit K2)."""
@@ -171,3 +175,30 @@ def test_l4_unedited_rev_a_never_scores_full_marks():
     """Audit F12: every ECO must change something beyond tolerance."""
     for spec in TRAIN_SPECS + EVAL_SPECS:
         assert score(reference_solution(edit_source(spec)), spec).reward < 1.0, spec.id
+
+
+def test_star_import_works_on_every_platform():
+    """Codex review, v0.6.0: on Windows the v1 names cannot resolve (no fcntl),
+    so they must not be advertised in __all__."""
+    import cad_spec
+
+    namespace: dict = {}
+    exec("from cad_spec import *", namespace)
+    assert namespace["__version__"] == cad_spec.__version__
+    assert callable(namespace["load_environment"])
+
+
+def test_installed_verifiers_api_is_detected():
+    """0.6.0, never skipped: v0 present -> load_environment builds; v0 absent
+    (verifiers 0.4 and later) -> a clear error that names the v1 taskset."""
+    import verifiers
+
+    from cad_spec.environment import has_v0_api
+
+    major_minor = tuple(int(p) for p in verifiers.__version__.split(".")[:2])
+    assert has_v0_api() == (major_minor < (0, 4)), verifiers.__version__
+    if has_v0_api():
+        assert load_environment(metrics=False).scorer_version
+    else:
+        with pytest.raises(ImportError, match="v1 taskset: taskset id 'cad-spec'"):
+            load_environment()
