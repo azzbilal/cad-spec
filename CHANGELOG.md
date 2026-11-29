@@ -17,6 +17,33 @@ Scores are only comparable within one scorer version
   differently, and M2 items will record the version they were compiled
   against. Version 1 was never released.
 
+### Retry once on a fresh scorer worker (`measure.py`, no scorer change)
+- An answer whose run ends with a scorer-side fault (`worker fault:`,
+  `scorer worker died`, `isolated scorer failed`) is run once more on a
+  fresh worker, in reuse and fork mode. If the second run fails too, its
+  error text is kept unchanged and the reward stays 0. Model failures
+  (`execution failed ...`, budget overruns, the memory budget, no solid)
+  are never rerun. Cause: the rare Windows `worker fault: MemoryError` came
+  from system commit exhaustion during pagefile growth, not from the answer
+  (diagnosis of 27 November 2026). No scorer version change and no recorded
+  verdict change: none of the 183 files under `results/` contains one of
+  these labels.
+- Model code can provoke these labels on purpose (a property that raises, a
+  killed process). That buys one rerun, judged on its own result like any
+  run, so the cost is at most two runs per answer.
+- Defect suite first (`tests/test_measure.py`, section 0.6.0): model code
+  that counts its own runs in a file faults on the first run and builds on
+  the second. It failed before the fix in reuse mode (Windows, Linux) and
+  fork mode (Linux), and passes after it. Model failures and budget
+  overruns are pinned to exactly one run; the fork memory-bomb tests still
+  pass.
+- Not covered, because these are not fault labels: under commit pressure,
+  OCCT once returned a null shape that the scorer reported as a model
+  failure (candidate for a future OCCT failure map); a MemoryError raised
+  inside the model's exec is reported as `execution failed [raised in ...]`;
+  in fork mode, a MemoryError on the trusted measuring side is reported as
+  `result geometry could not be measured`. All three still blame the model.
+
 ### Agent working notes (no code or scoring change)
 - **`.workshop/`** (agent-workshop plugin, no code or scoring change): `NOW.md`, six confirmed promises in `PROMISES.md`, and `checks.json` (ruff on each edited file; ruff plus a fast pytest subset, 26 to 28 s, at the end of each turn). `CLAUDE.md` state updated to 26 November 2026.
 
