@@ -12,14 +12,19 @@ jobs:
     defaults:
       run:
         working-directory: environments/cad_spec
+    env:
+      # The v1 taskset tests (tests/test_v1.py) must run, not skip, wherever
+      # verifiers.v1 imports (Linux; it needs fcntl, so never on Windows).
+      CAD_SPEC_REQUIRE_V1: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      # Pin only verifiers (0.4.1 has no verifiers.Rubric). constraints.txt
-      # cannot be used here: its numpy==2.5.3 needs Python 3.12 or later.
-      # The full pinned set is tested by the pinned-validation job.
+      # Pinned lane: verifiers 0.3.1, the v0 API used for every published
+      # result (0.4 removed it; the newest-verifiers job below covers 0.4+).
+      # constraints.txt cannot be used here: its numpy==2.5.3 needs Python
+      # 3.12 or later. The full pinned set is tested by pinned-validation.
       - run: pip install -e ".[dev]" "verifiers==0.3.1"
       - run: ruff check .
       - name: Lint repo scripts
@@ -33,6 +38,37 @@ jobs:
       - name: Adversarial rubric harness
         working-directory: .
         run: python scripts/test_rubric.py
+
+  # The newest verifiers (pyproject leaves it unpinned, so this is what a
+  # fresh install gets). 0.4 removed the v0 API: the v0 tests skip, the v1
+  # taskset tests must run on Linux, and load_environment must fail with a
+  # clear message (tests/test_environment.py). On Windows verifiers.v1 cannot
+  # import, so that lane proves the package and scorer stay importable.
+  test-newest-verifiers:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.11", require_v1: "1" }
+          - { os: ubuntu-latest, python: "3.12", require_v1: "1" }
+          - { os: windows-latest, python: "3.12", require_v1: "" }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: environments/cad_spec
+    env:
+      CAD_SPEC_REQUIRE_V1: ${{ matrix.require_v1 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -e ".[dev]"
+      - run: pip install --upgrade verifiers
+      - name: The lane really runs verifiers 0.4 or later
+        run: python -c "import verifiers as v; t = tuple(int(p) for p in v.__version__.split('.')[:2]); print(v.__version__); assert t >= (0, 4), t"
+      - run: mypy cad_spec
+      - run: pytest -q -rs
 
   # The README promises the harness runs with nothing but cadquery installed,
   # from a plain checkout. Prove it on every push.

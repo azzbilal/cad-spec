@@ -44,6 +44,37 @@ Scores are only comparable within one scorer version
   in fork mode, a MemoryError on the trusted measuring side is reported as
   `result geometry could not be measured`. All three still blame the model.
 
+### verifiers 0.4 support (new `cad_spec/v1.py`, no scorer change)
+- verifiers 0.4 did not move `Rubric`: it removed the whole v0 API
+  (`verifiers.legacy`: `Rubric`, `SingleTurnEnv`, `Environment`) that
+  `environment.py` uses. Only the v1 stack remains. `cad_spec.v1` is a v1
+  taskset (`CadSpecTaskset`, `CadSpecTask`, and `CadSpecHarness`, plain chat
+  that runs no code), found by verifiers under the taskset id `cad-spec`
+  through lazy exports in `cad_spec.__all__`; `import cad_spec` still needs
+  only CadQuery. Every reward and diagnostic is the v0 function
+  (`environment.reward_functions`, shared by both paths), called on the same
+  completion text (the model messages flattened as v0 does, unstripped), one
+  build per rollout also when rollouts of one task are scored concurrently,
+  and the rows are the v0 prompts in the same order. Like `load_environment`,
+  the taskset refuses to load when the scorer cannot run.
+  Knobs: `tier`, `split`, `hints` on the taskset; `reward`, `diagnostics`
+  (v0 `metrics`, a name verifiers already uses) and `scorer_version` on the
+  task.
+- Under verifiers 0.4 and later, `load_environment` raises an ImportError
+  that names the v1 taskset, instead of an AttributeError on `vf.Rubric`.
+  The 0.3.x path is unchanged. `pyproject.toml` keeps verifiers unpinned.
+- verifiers.v1 imports `fcntl`, so the v1 taskset cannot run on Windows. It
+  was tested on Linux; macOS is untested.
+- Tests: `tests/test_v1.py` scores hand-built traces offline (no model call)
+  and requires every signal to equal the v0 function's on the raw completion,
+  an unfenced indented answer included. v0-only tests carry
+  a `v0_api` marker and skip under 0.4. CI: the pinned lane (0.3.1, which
+  ships v1 too) also runs the v1 tests on Linux; a new lane installs the
+  newest verifiers, must run the v1 tests on Linux (3.11, 3.12) and checks
+  on Windows that the package and the scorer stay importable.
+- Not verified: whether `prime env push` classifies a package that exports
+  a v1 taskset differently. That needs a push.
+
 ### Agent working notes (no code or scoring change)
 - **`.workshop/`** (agent-workshop plugin, no code or scoring change): `NOW.md`, six confirmed promises in `PROMISES.md`, and `checks.json` (ruff on each edited file; ruff plus a fast pytest subset, 26 to 28 s, at the end of each turn). `CLAUDE.md` state updated to 26 November 2026.
 

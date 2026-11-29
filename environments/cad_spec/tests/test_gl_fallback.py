@@ -66,6 +66,7 @@ def test_loader_reports_where_gl_came_from():
         assert where == "not-linux"
 
 
+@pytest.mark.v0_api
 def test_load_environment_fails_fast_when_the_scorer_cannot_run(monkeypatch):
     """No environment with a dead scorer: raise at load, never score 0 later."""
     import cad_spec.environment as env_mod

@@ -1,7 +1,9 @@
-"""Verifiers wrapper.
+"""Verifiers wrapper, v0 API (verifiers 0.3.x and earlier).
 
-This is the only file that depends on the verifiers API, and the only one you
-should expect to adjust when versions move.
+This and v1.py are the only files that depend on the verifiers API. verifiers
+0.4 removed the v0 API this file uses (Rubric, SingleTurnEnv): under 0.4 and
+later, load_environment raises and points to the v1 taskset in v1.py, which
+judges with the same reward functions defined here.
 
 Everything that carries engineering judgement lives in rubric.py and measure.py,
 which are plain Python and testable without verifiers, a model, or an account.
@@ -211,6 +213,34 @@ CHECK_NAMES = (
 )
 
 
+def reward_functions(
+    reward: str = "continuous", metrics: bool = True
+) -> tuple[list[Callable[..., float]], list[float]]:
+    """The reward and diagnostic functions with their weights, in order.
+
+    One list for both verifiers APIs (v0 here, v1 in v1.py), so the two judge
+    a rollout with the same functions. Weight 1.0 is the training reward;
+    weight 0.0 marks a diagnostic.
+    """
+    if reward not in REWARDS:
+        raise ValueError(f"reward must be one of {REWARDS}, got {reward!r}")
+    main, other = (spec_reward, all_pass_reward) if reward == "continuous" else (all_pass_reward, spec_reward)
+    funcs: list[Callable[..., float]] = [main]
+    weights = [1.0]
+    if metrics:
+        extra = [built, gates_passed] + [_check_metric(n) for n in CHECK_NAMES]
+        if reward == "binary":
+            extra = [other, *extra]  # continuous stays visible as a diagnostic
+        funcs += extra
+        weights += [0.0] * len(extra)
+    return funcs, weights
+
+
+def has_v0_api() -> bool:
+    """True when the installed verifiers has the v0 API (Rubric, SingleTurnEnv)."""
+    return hasattr(vf, "Rubric") and hasattr(vf, "SingleTurnEnv")
+
+
 def load_environment(
     tier: str | Sequence[str] = "L0",
     eval_tier: str | Sequence[str] | None = None,
@@ -246,6 +276,12 @@ def load_environment(
                versions can live in one process. It is also exposed as
                `env.scorer_version`.
     """
+    if not has_v0_api():
+        raise ImportError(
+            f"verifiers {getattr(vf, '__version__', '?')} has no v0 API (Rubric, SingleTurnEnv), which "
+            "load_environment needs; it was removed in verifiers 0.4. With verifiers 0.4 or later, use the "
+            "v1 taskset: taskset id 'cad-spec' (cad_spec.v1.CadSpecTaskset), same scorer and rewards."
+        )
     if reward not in REWARDS:
         raise ValueError(f"reward must be one of {REWARDS}, got {reward!r}")
     if scorer_version is not None and scorer_version not in SUPPORTED_VERSIONS:
@@ -259,15 +295,7 @@ def load_environment(
     require_cadquery()
     train_tiers = _tiers(tier)
     eval_tiers = _tiers(eval_tier) if eval_tier is not None else train_tiers
-    main, other = (spec_reward, all_pass_reward) if reward == "continuous" else (all_pass_reward, spec_reward)
-    funcs: list[Callable[..., float]] = [main]
-    weights = [1.0]
-    if metrics:
-        extra = [built, gates_passed] + [_check_metric(n) for n in CHECK_NAMES]
-        if reward == "binary":
-            extra = [other, *extra]  # continuous stays visible as a diagnostic
-        funcs += extra
-        weights += [0.0] * len(extra)
+    funcs, weights = reward_functions(reward, metrics)
 
     def bind(func: Callable[..., float]) -> Callable[..., float]:
         """The same function, name and signature, judged by this environment's scorer."""
@@ -277,9 +305,10 @@ def load_environment(
             return func(*args, **reward_kwargs)
         return bound
 
-    rubric = vf.Rubric(funcs=[bind(f) for f in funcs], weights=weights)
+    # attr-defined: absent from verifiers >= 0.4 (guarded by has_v0_api above).
+    rubric = vf.Rubric(funcs=[bind(f) for f in funcs], weights=weights)  # type: ignore[attr-defined]
     kwargs.setdefault("eval_dataset", _build_eval_dataset(eval_tiers))
-    environment = vf.SingleTurnEnv(
+    environment = vf.SingleTurnEnv(  # type: ignore[attr-defined]
         dataset=_build_dataset(train_tiers),
         system_prompt=system_prompt(hints),
         rubric=rubric,

@@ -84,6 +84,7 @@ def test_every_test_spec_is_solvable_at_every_tier():
             assert prompt_for(spec, tier, "test")
 
 
+@pytest.mark.v0_api
 def test_environment_hints_switch():
     pytest.importorskip("verifiers")
     from cad_spec.environment import load_environment
