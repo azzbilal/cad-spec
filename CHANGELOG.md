@@ -5,6 +5,78 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### Kernel defect suite (`scripts/`, CI only; no package or scorer change)
+- `scripts/kernel_defect_suite.py`: PR 1 of `docs/design/trust-check.md`
+  section 7. Each case asks whether OCCT gives the correct result or a named
+  kernel failure (`kernel_crash`, `kernel_empty_result`,
+  `kernel_tolerance_inconsistent`, ...). The third outcome, a wrong result
+  with no label, fails the suite, and so does a kernel label on a correct
+  result. Every kernel case is paired with a correct look-alike that shows
+  the same symptom: the 1e-4 sphere cut with the correct empty cylinder cut,
+  the sphere common and fuse with the correct but boundary-inconsistent
+  CQ-editor #270 part, and the #270 fillet r 3 crash with a process that dies
+  outside any kernel call. The near-equal cylinders, the 0.01 degree tilted
+  boxes (including the correct 4-solid cut) and a disjoint fuse are correct
+  controls. Each case runs in its own process, so a crash ends only that
+  case. Truth comes from closed forms and polygon clipping in plain Python,
+  never from OCCT. The classifier is a reference implementation inside the
+  script; nothing in the scorer uses it yet.
+- Operands are described before the build, because `Build()` raises their
+  stored tolerances in place (seen on the sphere cut: 1e-7 to 5e-5 mm). The
+  warning re-run and a second run through the public CadQuery API (the
+  scorer's path) use copies taken before the build, and a disagreement
+  between that path and the direct kernel call fails the case ("path
+  mismatch"). Only `StdFail_NotDone` counts as the kernel's honest "not
+  done"; any other exception is a harness error. A child killed from
+  outside (SIGKILL, TerminateProcess) is a harness error, not a kernel
+  crash. The #270 fillet r 3 is infeasible by construction (ruling D4,
+  30 November 2026: a 3 mm fillet cannot fit the 3 mm land between slots).
+  The kernel's own not-done (`StdFail_NotDone`) is its correct outcome, a
+  crash inside the fillet is `kernel_crash`, any returned shape is
+  `kernel_invalid_shape` (never judged by volume), and any other exception
+  is a harness error until it has been seen and ruled on.
+- The report is a markdown table (case, truth, OCCT result, whether OCCT
+  said done, verdict) plus the raw observations. It is written to a new
+  temporary folder by default, or to `--out FILE`. On Windows, all 15 cases
+  pass on OCCT 7.9.3 and on OCCT 8.0.1 (throwaway venv, CadQuery master
+  d10fbbb; the 8.0.1 run predates the second fix round, whose child changes
+  were rerun on 7.9.3 only): three named failures for the spheres,
+  `kernel_crash` for the fillet, and correct, unlabelled results for every
+  look-alike and control. The observations match the design note appendix
+  (88 fields on 7.9.3, 22 on 8.0.1). Two last-digit differences are
+  explained. The `fuse_disjoint` volume is 2000.0000000000005 here and
+  1999.9999999999995 in the appendix: same boxes, but the appendix probe
+  used `Shape.Volume()`, not `BRepGProp` at 1e-10. Three truth values differ
+  by at most 2.6e-13 mm3: `sph_cut`, because the suite uses a form without
+  cancellation, and `tilt_cut` and `cyl_fuse` by rounding order. The suite
+  itself is not yet run on Linux; the self-test passed on Linux (WSL Ubuntu
+  24.04, Python 3.12.3).
+- `DR-KERNEL-TOL-JUMP`: kept at 1e-5 mm, provisional until PR 2's replay
+  of saved answers (ruling D3, 30 November 2026); no score depends on it.
+  The self-test pins the comparison (strictly above: just under and at are
+  not flagged, just over is). Only two data points exist (9.0e-7 mm on a
+  correct part, 9.17e-5 mm on the wrong sphere results). Rulings D3 and D4
+  are recorded in `docs/design/trust-check.md` section 2.3.
+- Self-test `scripts/test_kernel_defect_suite.py` (synthetic data: every
+  closed form against a second derivation, every classifier rule, every
+  verdict, a real crash in a child process, the output paths). CI: the
+  self-test runs in the `test` matrix (Ubuntu and Windows) and in
+  `pinned-validation`; the suite on OCCT 7.9.3 runs in `pinned-validation`
+  with `continue-on-error` until one Linux run is recorded.
+- Reviewed by codex and a blind checker
+  (`.workshop/reviews/codex-defect-suite.md`,
+  `.workshop/reviews/blind-defect-suite.md`), and the fix round and rulings
+  by a second blind check (`.workshop/reviews/blind-delta-defect-suite.md`);
+  findings and their triage are in those files.
+
+### OCCT 8 CI lane (`.github/workflows/ci.yml`, non-blocking)
+- New job `occt8` (PR 5 of the design note): Ubuntu, Python 3.12,
+  `cadquery-ocp==8.0.1.1.0` and CadQuery master pinned to commit
+  d10fbbb6cb63020845a86107dd2b88279c06534b. It asserts that OCP 8.0.1 is
+  really installed, then runs the kernel defect suite only. It uses
+  `continue-on-error` until a released CadQuery supports OCCT 8. Package pins
+  do not change.
+
 ## 0.6.0 (2026-11-28)
 
 Release `v0.6.0`. Package 0.6.0; the scorer is unchanged at 0.5.0, and 0.4.0

@@ -1,6 +1,8 @@
 # Kernel trust check: design note
 
-Status: reviewed 29 November 2026; rulings D1 and D2 recorded in section 2.3. No code has changed. Every
+Status: reviewed 29 November 2026; rulings D1 and D2 recorded in section 2.3, D3 and D4 on
+30 November 2026 (same section). PR 1 and PR 5 are built on branch
+`feat/kernel-defect-suite`; the probes below predate them. Every
 number below was observed on this machine (Windows 11, Python 3.12.10,
 cadquery 2.8.0, cadquery-ocp 7.9.3.1.1, in-process as in `reuse` mode)
 with throwaway probe scripts that were deleted afterwards. Their raw output
@@ -117,7 +119,7 @@ A class without such an invariant would name a symptom, not a fault.
 | `kernel_empty_result` | a watched operation returned no solid AND either (a) the result must hold material (fuse of non-empty operands; cut with V(A) - V(B) above slack) or (b) O6 reported warnings | cut of a solid by a strictly larger coaxial one: empty, correct, no warnings (`cyl_cutrev`) | yes: sphere cut with a 1e-4 offset |
 | `kernel_invalid_shape` | result fails `BRepCheck` while every operand passed (O3) | an operation on an operand the model had already made invalid: not attributed | not produced by any probe |
 | `kernel_solid_count` | fuse of two single solids that overlap with positive volume (V(result) < V(A) + V(B) - slack) gives more than one solid; or any fuse gives more solids than its operands hold together. No rule for cut or common | cut of a box by its 0.01 degree turned copy: 4 solids, correct (`tilt_cut`); fuse of two disjoint boxes: 2 solids, correct (`fuse_disjoint`) | not produced by any probe |
-| `kernel_tolerance_inconsistent` | result fails `_boundary_consistent` while every operand passed, with no fuzzy value set, AND result max tolerance above `DR-KERNEL-TOL-JUMP` (proposed 1e-5 mm, 100 times the form tolerance; to be pinned by boundary pairs in PR 1) | a loft and `cutThruAll` (the #270 part before its fillet): valid, max tolerance 9.0e-7 mm, fails `_boundary_consistent`, and is correct B-spline geometry. Below the proposed threshold | yes: sphere common and fuse with a 1e-4 offset, max tolerance 9.17e-5 mm |
+| `kernel_tolerance_inconsistent` | result fails `_boundary_consistent` while every operand passed, with no fuzzy value set, AND result max tolerance above `DR-KERNEL-TOL-JUMP` (1e-5 mm, 100 times the form tolerance; provisional per ruling D3) | a loft and `cutThruAll` (the #270 part before its fillet): valid, max tolerance 9.0e-7 mm, fails `_boundary_consistent`, and is correct B-spline geometry. Below the threshold (provisional, ruling D3) | yes: sphere common and fuse with a 1e-4 offset, max tolerance 9.17e-5 mm |
 | `kernel_warning` (diagnostic, not a failure class) | O6 reported a warning on an operation that said done | none needed: it never decides a verdict on its own (section 2.3) | yes: 16 warnings on each sphere case, 0 on 159 operations of 20 real answers |
 
 Not in the taxonomy: an operation that says not done (fillet r = 1.5 raised
@@ -206,6 +208,28 @@ With these rulings, the verdict column for `kernel_tolerance_inconsistent`
 is "partial R9 score plus label", and `kernel_warning` stays a recorded
 event.
 
+Rulings (Bilal, 30 November 2026):
+
+- **D3. `DR-KERNEL-TOL-JUMP` stays at 1e-5 mm, provisional.** It is
+  revisited after PR 2's replay of saved answers. No score depends on it
+  (D1, D2). The PR 1 self-test pins the comparison (strictly above: just
+  under and at are not flagged, just over is); the value itself rests on two
+  data points only (9.0e-7 mm on a correct part, 9.17e-5 mm on the wrong
+  sphere results).
+- **D4. `fillet_3` has no valid result.** On the #270 part the land between
+  adjacent slots is 3 mm (slot pitch 10 mm, slots 7 mm); a 3 mm fillet on
+  the slot rims cannot fit it, so the only correct kernel outcome is an
+  error. If OCCT ever returns a shape for `fillet_3`, the verdict is
+  `kernel_invalid_shape`, never "correct" and never judged by volume. A
+  crash stays `kernel_crash`. In the defect suite the case allows exactly
+  those two labels (a crash must happen inside the fillet), and the
+  kernel's own "not done" (`StdFail_NotDone`) is its correct answer. Any
+  other exception is a harness error until it has been seen and ruled on:
+  none has been observed (r 1.5 and r 2 give `StdFail_NotDone`, r 3
+  crashes).
+  This attribution comes from construction knowledge the suite has; a
+  scorer hook cannot know it for an arbitrary answer.
+
 ## 3. Where it hooks in, and what it costs
 
 Measured on 20 real answers: the saved Qwen3.5-9B screening run on the dev
@@ -280,10 +304,10 @@ breadcrumbs) does not exist yet and the cell states what it is designed to do.
 | `tilt_cut` (control) | solid count | yes | yes | 4 | error -1.1e-13 mm3; 4 slivers are correct | no | correctly NOT flagged (no count rule for cut) |
 | `tilt_common` | | yes | yes | 1 | error +3.4e-13 mm3 | no | no false flag |
 | `fuse_disjoint` two boxes 10, 10 mm apart (control) | solid count | yes | yes | 2 | 2000.0 vs 2000 mm3; 2 solids are correct | no | correctly NOT flagged (no overlap, so the one-solid rule does not apply) |
-| `fillet_3` CQ-editor #270 | crash | no answer: process ends with 0xC0000005 | n/a | n/a | n/a | crash, not silent | by design, not run: `kernel_crash` through the breadcrumb. Observed today: 0, "scorer worker died while executing model code" after one retry |
+| `fillet_3` CQ-editor #270 | crash | no answer: process ends with 0xC0000005 | n/a | n/a | n/a | crash, not silent | by design, not run: `kernel_crash` through the breadcrumb. Observed today: 0, "scorer worker died while executing model code" after one retry. Ruling D4: infeasible (3 mm fillet on a 3 mm land), so a kernel error is correct and any returned shape is `kernel_invalid_shape` |
 | `fillet_1.5` same part | not done | no: `StdFail_NotDone` | n/a | n/a | n/a | no (loud) | out of scope, stays a model failure |
 | `fillet_1` same part | | yes | yes | 1 | no analytic truth | unknown | no symptom raised |
-| `fillet_input` loft + cutThruAll (control) | tolerance | yes | yes | 1 | max tolerance 9.0e-7 mm, fails `_boundary_consistent` | no (correct B-spline geometry) | not flagged under the PROPOSED 1e-5 mm threshold, which sits between the only two data points (9.0e-7 correct, 9.17e-5 wrong) and still needs boundary pairs |
+| `fillet_input` loft + cutThruAll (control) | tolerance | yes | yes | 1 | max tolerance 9.0e-7 mm, fails `_boundary_consistent` | no (correct B-spline geometry) | not flagged under the 1e-5 mm threshold (provisional, ruling D3), which sits between the only two data points (9.0e-7 correct, 9.17e-5 wrong) |
 | `null_bool` (simulated kernel null inside `_bool_op`) | null | n/a | null | n/a | n/a | misattributed | by design, not run: `kernel_null_result` (the null raises inside the watched call). Observed today: "execution failed [raised in cadquery: shapetype]: ValueError: Null TopoDS_Shape object", blamed on the model |
 | `null_cast` (control: model builds the null) | null | n/a | null | n/a | n/a | correct attribution | by design, not run: stays a model failure (null made outside a watched operation). Observed today: same label as `null_bool` |
 
@@ -333,7 +357,9 @@ commit) or from a nightly wheel, with `cadquery-ocp==8.0.1.1.0`. That stack
 is unreleased, so the lane:
 
 - runs the kernel defect suite and reports, per case, "correct", "named
-  failure" or "unlabelled wrong" (the only failing outcome);
+  failure" or one of the failing verdicts ("unlabelled wrong", the outcome
+  the suite exists to catch; "false flag", "path mismatch", "wrong label"
+  and "harness error" as built in PR 1);
 - may replay saved answers for information (count of reward differences),
   never as a pass or fail gate: recorded verdicts belong to OCCT 7.9.3 (P-03);
 - is non-blocking (`continue-on-error`) until a CadQuery release supports
@@ -382,8 +408,9 @@ Smallest ordered PRs. Each is one branch and leaves `main` green.
 1. **Kernel defect suite** (`scripts/kernel_defect_suite.py`,
    `scripts/test_kernel_defect_suite.py`, CI step, CHANGELOG). The pairs in
    4.2, run in subprocesses, expectations "correct or named failure",
-   per-case report with the OCCT version. Pins `DR-KERNEL-TOL-JUMP` with
-   boundary pairs (just under, at, just over). In this PR the classifier is
+   per-case report with the OCCT version. Pins the `DR-KERNEL-TOL-JUMP`
+   comparison with a boundary triplet (just under, at, just over); the value
+   stays provisional (ruling D3). In this PR the classifier is
    a reference implementation inside the script; no package change.
 2. **Offline attribution replay** (`scripts/kernel_replay.py` and its
    self-test). Re-runs saved dev and train answers with the hooks and reports
