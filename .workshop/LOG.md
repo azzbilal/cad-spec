@@ -18,3 +18,8 @@
 - 2026-11-27 correction: G2 is not only a false refusal; one cut order gave ok with D 1.8e-9 mm from a face (final blind review, H1). Owner ruled: D check over every face of the through holes, now in observation version 2
 - 2026-11-27 decision: final verdict, M1 audited once fix/l5-m1-audit is merged (audit/l5-m1-v4-audit.md section 13)
 - 2026-11-27 decision: pocket deviation (extra pocket or slot is form_violation, not out_of_scope) approved by Bilal; 12 pocket variants probed, none ok
+- 2026-11-29 finding: OCCT BRepAlgoAPI Build() raises the stored tolerances of its operands in place (sphere cut, 7.9.3: operand A 1e-7 to 5.0e-5 mm); describe operands before the build and re-run on copies (codex review, defect suite)
+- 2026-11-29 finding: OCCT builders start with FuzzyValue() = 1e-7 mm (Precision::Confusion), never 0; "no fuzzy value set" means none above that default
+- 2026-11-29 finding: kernel defect suite 15 of 15 on OCCT 7.9.3 and 8.0.1 (Windows); sphere 1e-4 booleans and #270 fillet r 3 named, all look-alikes unlabelled; not yet run on Linux
+- 2026-11-30 decision: DR-KERNEL-TOL-JUMP kept at 1e-5 mm, provisional until PR 2's replay; no score depends on it (ruling D3, Bilal)
+- 2026-11-30 decision: fillet_3 (#270, r 3 on a 3 mm land) has no valid result; a kernel error is correct, a returned shape is kernel_invalid_shape, never judged by volume (ruling D4, Bilal)

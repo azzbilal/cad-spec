@@ -35,6 +35,9 @@ jobs:
       - name: Hand-labelled cases for scorer 0.5.0 (strict contract)
         working-directory: .
         run: python scripts/test_rubric_050.py
+      - name: Kernel defect suite self-test (includes a real crash in a child process, on each OS)
+        working-directory: .
+        run: python scripts/test_kernel_defect_suite.py
       - name: Adversarial rubric harness
         working-directory: .
         run: python scripts/test_rubric.py
@@ -116,6 +119,19 @@ jobs:
       - name: L5 observation map, adversarial suite (milestone M1 gate)
         working-directory: .
         run: python scripts/test_l5_observation.py
+      - name: Kernel defect suite self-test (truth, classifier, verdicts, crash isolation)
+        working-directory: .
+        run: python scripts/test_kernel_defect_suite.py
+      # Observed on Windows only so far (the #270 crash among them). Non-blocking until
+      # one Linux run is recorded; then remove continue-on-error. The self-test blocks.
+      - name: Kernel defect suite on OCCT 7.9.3 (every case correct or a named kernel failure)
+        working-directory: .
+        continue-on-error: true
+        run: python scripts/kernel_defect_suite.py --out /tmp/kernel/occt-7.9.3.md
+      - name: Kernel defect suite table to the job summary
+        if: always()
+        working-directory: .
+        run: if [ -f /tmp/kernel/occt-7.9.3.md ]; then cat /tmp/kernel/occt-7.9.3.md >> "$GITHUB_STEP_SUMMARY"; fi
       - name: Scoring gate with the system GL libraries (reference, L4 failure, full rollout, 64 at once)
         working-directory: .
         run: python scripts/gl_fallback_check.py --expect system --system-gl-note present --out /tmp/gl/system-gl
@@ -209,6 +225,30 @@ jobs:
           assert min(got["L3"]) == 1.0, got  # parser-template solves L3
           print({t: sum(v) / len(v) for t, v in got.items()})
           PY
+
+  # OCCT 8 lane (docs/design/trust-check.md, sections 5 and 7, PR 5). No
+  # released CadQuery accepts OCCT 8, so CadQuery master is installed at a
+  # pinned commit with cadquery-ocp 8.0.1.1. Runs the kernel defect suite only.
+  # Non-blocking until a CadQuery release supports OCCT 8; the package pins
+  # (cadquery-ocp 7.9.3.1.1) do not change, and recorded verdicts belong to 7.9.3.
+  occt8:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    env:
+      CADQUERY_COMMIT: d10fbbb6cb63020845a86107dd2b88279c06534b  # CadQuery master on 29 November 2026
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "cadquery-ocp==8.0.1.1.0" "cadquery @ git+https://github.com/CadQuery/cadquery.git@${CADQUERY_COMMIT}"
+      - name: The lane really runs OCP 8.0.1 (a resolver fallback to 7.9.3 must fail here)
+        run: python -c "import OCP, cadquery; print(OCP.__version__, cadquery.__version__); assert OCP.__version__.startswith('8.0.1'), OCP.__version__"
+      - name: Kernel defect suite on OCCT 8.0.1
+        run: python scripts/kernel_defect_suite.py --out /tmp/kernel/occt-8.0.1.md
+      - name: Kernel defect suite table to the job summary
+        if: always()
+        run: if [ -f /tmp/kernel/occt-8.0.1.md ]; then cat /tmp/kernel/occt-8.0.1.md >> "$GITHUB_STEP_SUMMARY"; fi
 
   docker:
     runs-on: ubuntu-latest
