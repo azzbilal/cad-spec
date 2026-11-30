@@ -35,7 +35,7 @@ jobs:
       - name: Hand-labelled cases for scorer 0.5.0 (strict contract)
         working-directory: .
         run: python scripts/test_rubric_050.py
-      - name: Kernel defect suite self-test (includes a real crash in a child process, on each OS)
+      - name: Kernel defect suite self-test (includes a real crash and a real chain case in child processes, on each OS)
         working-directory: .
         run: python scripts/test_kernel_defect_suite.py
       - name: Adversarial rubric harness
@@ -119,7 +119,7 @@ jobs:
       - name: L5 observation map, adversarial suite (milestone M1 gate)
         working-directory: .
         run: python scripts/test_l5_observation.py
-      - name: Kernel defect suite self-test (truth, classifier, verdicts, crash isolation)
+      - name: Kernel defect suite self-test (truth, classifier, verdicts, chains, volume bounds, crash isolation)
         working-directory: .
         run: python scripts/test_kernel_defect_suite.py
       # Observed on Windows only so far (the #270 crash among them). Non-blocking until

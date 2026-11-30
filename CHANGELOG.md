@@ -5,6 +5,93 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### Kernel defect suite: hunt cases and cross-bore controls (`scripts/`, docs; no package or scorer change)
+- 19 new cases in `scripts/kernel_defect_suite.py`, built by the new
+  `scripts/kernel_suite_parts.py` (construction vendored read-only from
+  occt-hunt commit `cfad533`). The three occt-hunt silent failures appear
+  as the defective call and as the delivered part, each with a nominal
+  twin: touching port chamfers, a cross drilling not opened, and bolt holes
+  grazing a fillet. The correct controls are six cross-bore parts and the
+  occt-hunt nominal manifold, pump housing and bracket. These cases are
+  chains: every kernel call of the build is observed and classified, as the
+  per-operation hooks would see it, and the delivered shape is judged.
+  Truths are closed forms in plain Python (Pappus by edges, bicylinder
+  quadrature checked against elliptic integrals in the self-test). The
+  copied manifold3d values agree within their stated error. The three parts
+  without a closed form carry occt-hunt's SDF volume, run here at a finer
+  leaf (0.05 mm) with its own code, with provenance and an accuracy
+  estimate. `Truth` gains `accuracy` and `source`; the public-path
+  comparison keeps the numerical slack.
+- `DR-KERNEL-TOL-JUMP` is relative (ruling D5, 30 November 2026). A
+  boundary flip is attributed to the kernel when the call raises the
+  largest stored tolerance by more than 1e-5 mm over the largest operand
+  tolerance. The absolute form had flagged two correct parts, the nominal
+  manifold and case 1's nominal twin, through an inherited 3.34e-5 mm
+  vertex tolerance. Both now clear, and every wrong case caught before is
+  still caught by the same class. The self-test pins the increase with an
+  exact triplet.
+- On OCCT 7.9.3 (Windows), 34 of 34 cases pass and the suite exits 0: 7
+  named failures, 2 known misses, 25 correct.
+  - Case 1 is named `kernel_invalid_shape`, the first trigger for that
+    class.
+  - Case 2 is named `kernel_tolerance_inconsistent`.
+  - Case 3 is valid and boundary consistent; no class and no final-shape
+    check names it.
+  - Case 3 is ruled a documented known miss (ruling D6). A new verdict,
+    "known miss", passes only for an unlabelled wrong result that matches
+    the ruled observation (one solid, the pinned volume within the numerical
+    slack); a crash or any other wrong result still fails. Every report lists
+    known misses in their own section.
+- Volume-bound prototype (ruling D6). For every boolean, from the volumes
+  already measured, with no extra kernel work:
+  - a cut removes at most the tool;
+  - a common is no larger than either operand;
+  - a fuse lies between the larger operand and the sum.
+
+  The tolerance is 1e-9 x max(VA, VB), from BRepGProp's 1e-10. Results:
+  0 false flags on 24 correct parts and 79 calls; 1 of 8 wrong parts caught
+  (case 1, downstream of its invalid shape); case 3 not caught (margin
+  +63.6 mm3). So no `kernel_volume_bound` class was added. It is the same
+  check the design round found caught nothing on the sphere probes. Every
+  wrong answer there is a geometrically possible volume, which necessary
+  bounds cannot reject (`docs/design/trust-check.md` 8.10).
+- The additivity identity is removed as a detector (ruling D7); its
+  negative result is kept in design note 8.6. It caught 2 of 8, cost about
+  9 ms per call, and the likely reason is a shared General Fuse split.
+- New report sections: the scoring-time view (per-operation label, final
+  layer, volume bounds, max tolerance and max edge tolerance), the walk of
+  every call of each chain, the boundary flips with each call's tolerance
+  increase, the volume bounds, and the known misses.
+- `docs/design/trust-check.md` section 8 pins the evidence: the rebuilt
+  cross-bore parts, which differ from the deleted probe parts, and rulings
+  D5 to D8.
+- The smallest coaxial counterbore step R9 resolves lies between 4e-7 and
+  5e-7 mm deep.
+  Steps of 1.5e-7 and 2e-7 mm can score full reward under 0.5.0; the
+  scorer is unchanged.
+- Ruling D8 makes that resolution cad-spec's floor and adds CLAUDE.md
+  rule 9: generators never produce a feature smaller than 1e-6 mm. Today
+  they use 0.5 mm steps.
+- Self-test: hand and elliptic-integral checks of every new closed form,
+  closed form against copied truth, the chain classifier and verdicts, the
+  relative tolerance rule and the volume bounds (exact triplets), the
+  known-miss verdict (pinned to the ruled observation), crash and null handling of chains, and every builder
+  run end to end in child processes on its correct configuration (about
+  20 s).
+- Review rounds (Codex and blind-checker, design note 8.9):
+  - the shell is observed at the call that builds it;
+  - a null result ends a chain as `kernel_null_result`;
+  - completed calls survive a later crash;
+  - an earlier path mismatch is not hidden by a later not-done call;
+  - the SDF truths were re-paired.
+  - on Windows a child silences hard-error dialogs (`SetErrorMode`), so a
+    crashing case can no longer block on a popup under the Codex sandbox
+    account; exit codes are unchanged.
+  - OCP 8 binds `TopoDS.Edge`/`TopoDS.Face` (no `_s` statics): the vendored
+    edge and face helpers use whichever exists, so the pump and bracket
+    build on OCCT 8.0.1. Both kernels give 34 of 34 with identical
+    verdicts, volumes and tolerances (design note 8.11).
+
 ### Kernel defect suite (`scripts/`, CI only; no package or scorer change)
 - `scripts/kernel_defect_suite.py`: PR 1 of `docs/design/trust-check.md`
   section 7. Each case asks whether OCCT gives the correct result or a named
