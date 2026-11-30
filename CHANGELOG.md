@@ -87,6 +87,10 @@ Scores are only comparable within one scorer version
   - on Windows a child silences hard-error dialogs (`SetErrorMode`), so a
     crashing case can no longer block on a popup under the Codex sandbox
     account; exit codes are unchanged.
+  - OCP 8 binds `TopoDS.Edge`/`TopoDS.Face` (no `_s` statics): the vendored
+    edge and face helpers use whichever exists, so the pump and bracket
+    build on OCCT 8.0.1. Both kernels give 34 of 34 with identical
+    verdicts, volumes and tolerances (design note 8.11).
 
 ### Kernel defect suite (`scripts/`, CI only; no package or scorer change)
 - `scripts/kernel_defect_suite.py`: PR 1 of `docs/design/trust-check.md`

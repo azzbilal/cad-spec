@@ -338,17 +338,24 @@ def _edge_info(e: Any) -> tuple[str, tuple[float, ...], tuple[float, ...], tuple
     return kind, (p0.X(), p0.Y(), p0.Z()), (p1.X(), p1.Y(), p1.Z()), (pm.X(), pm.Y(), pm.Z())
 
 
+def _downcast(kind: str) -> Any:
+    """TopoDS downcast to an edge or a face on either binding: OCP 7.9 has the static `TopoDS.Edge_s`,
+    OCP 8 (OCCT 8 made TopoDS a namespace) has the function `TopoDS.Edge` and no `Edge_s`."""
+    from OCP.TopoDS import TopoDS
+
+    return getattr(TopoDS, f"{kind}_s", None) or getattr(TopoDS, kind)
+
+
 def _edges_of(shape: Any) -> list[Any]:
     """parts/common.py `edges_of`: unique edges in explorer order."""
     from OCP.TopAbs import TopAbs_EDGE
     from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-
+    to_edge = _downcast("Edge")
     ex = TopExp_Explorer(shape, TopAbs_EDGE)
     seen: set[int] = set()
     out = []
     while ex.More():
-        e = TopoDS.Edge_s(ex.Current())
+        e = to_edge(ex.Current())
         h = e.__hash__()
         if h not in seen:
             seen.add(h)
@@ -376,8 +383,8 @@ def build_pump_housing(ops: Any) -> Any:
     from OCP.GProp import GProp_GProps
     from OCP.TopAbs import TopAbs_FACE
     from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
 
+    to_face = _downcast("Face")
     p = PUMP_NOMINAL
     big_r, h, t = p["R"], p["H"], p["t"]
     body = cylinder_occ((0, 0, 0), (0, 0, 1), big_r, h)
@@ -385,7 +392,7 @@ def build_pump_housing(ops: Any) -> Any:
     bottom = []
     ex = TopExp_Explorer(body, TopAbs_FACE)
     while ex.More():
-        f = TopoDS.Face_s(ex.Current())
+        f = to_face(ex.Current())
         g = GProp_GProps()
         BRepGProp.SurfaceProperties_s(f, g)
         kind = str(BRepAdaptor_Surface(f).GetType()).split(".")[-1]

@@ -891,6 +891,25 @@ next scorer version.
 Suite on OCCT 7.9.3 after D5 to D8: **34 of 34 pass, exit 0**. That is 7
 named failures, 2 known misses (case 3), and 25 correct.
 
+### 8.11 OCCT 8.0.1 lane (30 November 2026)
+
+PR #43's non-blocking `occt8` job (CadQuery master d10fbbb,
+`cadquery-ocp==8.0.1.1.0`) failed with 32 of 34. `part_pump` and
+`part_bracket` were harness errors. The cause was the vendored edge and
+face helpers in `scripts/kernel_suite_parts.py`, which called
+`TopoDS.Edge_s` and `TopoDS.Face_s`. OCCT 8 made `TopoDS` a namespace, so
+OCP 8 binds the functions `TopoDS.Edge` and `TopoDS.Face`; the builders
+raised `AttributeError` before any kernel call. This is not a kernel
+difference. A downcast helper now picks whichever the binding has.
+
+Reproduced and rerun locally in a throwaway venv with the same pins: OCCT
+8.0.1 gives 34 of 34, and OCCT 7.9.3 gives 34 of 34. Across all 34 cases,
+the verdict, delivered volume (to 1e-9 relative) and max tolerance are
+identical on both kernels. The only change is the last printed digit of
+`hunt3_full`'s volume, 511227.170156131 against 511227.17015613103. That
+includes the case 3 known miss: its pinned volume holds on both, so no
+per-version expectation is needed. The self-test also passes on 8.0.1.
+
 ## Appendix: raw probe output (copied before the probes were deleted)
 
 Boolean probes (`probe_case.py`, one process per case; `done` from
