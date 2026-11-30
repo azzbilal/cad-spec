@@ -85,6 +85,12 @@ piece for RL-environment and evaluation work.
    `results/l5/m1-observation-suite.md` with the command named in rule 3 is
    not verification and writes over that file on purpose. Verification runs
    of the gate write `--out` to a temporary folder.
+9. **Feature floor.** Task and spec generators (plate sampling, L4 change
+   orders, L5 items, any script that writes specs) never produce a
+   feature, step, offset, gap or dimension change smaller than 1e-6 mm.
+   The smallest coaxial step the form check (R9) resolves lies between
+   4e-7 and 5e-7 mm, cad-spec's resolution floor (ruling D8, 30 November 2026;
+   `docs/design/trust-check.md` 8.5 and 8.10).
 
 ## Expert skills (metrology reasoning layer)
 
