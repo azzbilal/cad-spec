@@ -1,0 +1,171 @@
+"""Self-test for scripts/cq_shim.py (the manifold3d stand-in for CadQuery), on hand-written programs.
+
+Every expected value is a hand derivation, never a run of OCCT or of the shim itself (P31):
+
+- volumes at one meshing level n are exact polygon volumes: a circle of radius r is an inscribed n-gon of
+  area A_n = (n / 2) r^2 sin(2 pi / n), with vertex 0 on local +x, so a quarter of it is exactly A_n / 4;
+- CadQuery semantics that decide where a feature lands: a workplane on a face takes the projected origin
+  by default (a hole at the plate's corner removes a quarter cylinder) and the face's centre with
+  centerOption="CenterOfMass" (a full hole in the middle);
+- face grouping: a plate drilled with four through holes has 10 faces (top, bottom, 4 sides, 4 bores);
+- selectors: ">Z", "<Z", "|Z", "#Z", "+Z" on a box; a key at a cluster boundary is refused;
+- the call log: a hole is one "cut", a union one "fuse", a thru-all cut one "dprism";
+- refusals: unsupported calls raise NotSupported, and model code cannot swallow it with `except Exception`.
+
+    python scripts/test_cq_shim.py
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import cq_shim as cq
+
+FAILURES: list[str] = []
+N = 256
+
+
+def check(name: str, condition: bool, detail: Any = "") -> None:
+    if not condition:
+        FAILURES.append(f"{name}: {detail}")
+
+
+def area_n(r: float, n: int = N) -> float:
+    return 0.5 * n * r * r * math.sin(2 * math.pi / n)
+
+
+def close(a: float, b: float, rel: float = 1e-9) -> bool:
+    return abs(a - b) <= rel * max(1.0, abs(b))
+
+
+def run(code: str, n: int = N) -> tuple[Any, list[dict[str, Any]]]:
+    cq.set_level(n)
+    ns: dict[str, Any] = {"cq": cq}
+    exec(compile(code, "<test>", "exec"), ns)
+    return ns["result"], list(cq.LOG)
+
+
+def volume(result: Any) -> float:
+    return sum(p.volume() for s in result.vals() if isinstance(s, cq.Solid) for p in s.parts)
+
+
+def test_plate_with_four_holes() -> None:
+    code = ('result = cq.Workplane("XY").box(80, 60, 6).faces(">Z").workplane()'
+            '.rect(64, 44, forConstruction=True).vertices().hole(6.5)')
+    for n in (64, 256, 1024):
+        res, log = run(code, n)
+        want = 80 * 60 * 6 - 4 * 6 * area_n(3.25, n)
+        check(f"plate volume at n={n}", close(volume(res), want), (volume(res), want))
+    check("plate: one cut call", [c["kind"] for c in log] == ["cut"], log)
+    check("plate: the cut's argument is the box", close(log[0]["va"], 28800.0), log[0])
+    faces = res.faces().vals()
+    check("plate: 10 faces", len(faces) == 10, len(faces))
+    check("plate: 4 cylindrical faces", sum(f.kind == "cylinder" for f in faces) == 4, [f.kind for f in faces])
+    bottom = res.faces("<Z").vals()
+    check("plate: <Z is one face at z = -3", len(bottom) == 1 and abs(bottom[0].centre[2] + 3) < 1e-9, bottom)
+
+
+def test_projected_origin_and_centre_of_mass() -> None:
+    base = 'p = cq.Workplane("XY").box(50, 40, 5).translate((25, 20, 2.5))\n'
+    res, _ = run(base + 'result = p.faces(">Z").workplane().hole(4)')
+    want = 50 * 40 * 5 - 5 * area_n(2.0) / 4  # projected origin (0, 0, 5): a quarter hole at the corner
+    check("ProjectedOrigin puts the hole at the corner", close(volume(res), want), (volume(res), want))
+    res, _ = run(base + 'result = p.faces(">Z").workplane(centerOption="CenterOfMass").hole(4)')
+    want = 50 * 40 * 5 - 5 * area_n(2.0)  # face centre (25, 20, 5): a full hole
+    check("CenterOfMass puts the hole at the face centre", close(volume(res), want), (volume(res), want))
+    res, _ = run(base + 'result = p.faces(">Z").workplane(offset=2).plane')
+    check("workplane offset along the face normal", abs(res.origin[2] - 7.0) < 1e-12, res.origin)
+
+
+def test_selectors() -> None:
+    res, _ = run('result = cq.Workplane().box(10, 20, 4)')
+    for sel, count, z in ((">Z", 1, 2.0), ("<Z", 1, -2.0), ("+Z", 1, 2.0), ("Z", 1, 2.0), ("-Z", 1, -2.0)):
+        got = res.faces(sel).vals()
+        check(f"{sel}: {count} face(s)", len(got) == count and abs(got[0].centre[2] - z) < 1e-12, got)
+    check("|Z: 2 faces", len(res.faces("|Z").vals()) == 2)
+    check("#Z: 4 faces", len(res.faces("#Z").vals()) == 4)
+    # Two box tops 1e-4 apart: CadQuery's cluster tolerance exactly; the meshing must not decide it.
+    try:
+        run('a = cq.Workplane().box(10, 10, 10)\n'
+            'b = cq.Workplane().box(4, 4, 10).translate((20, 0, 1e-4))\n'
+            'result = a.union(b).faces(">Z")')
+        check("key at a cluster boundary is refused", False, "no refusal")
+    except cq.NotSupported:
+        pass
+
+
+def test_circles_extrude_and_thru_cut() -> None:
+    res, log = run('result = cq.Workplane().box(40, 30, 5).faces(">Z").workplane()'
+                   '.pushPoints([(10, 5), (-10, -5)]).circle(2).cutThruAll()')
+    want = 40 * 30 * 5 - 2 * 5 * area_n(2.0)
+    check("thru-all cut of two circles", close(volume(res), want), (volume(res), want))
+    check("thru-all cut is logged as dprism", [c["kind"] for c in log] == ["dprism"], log)
+    res, log = run('result = cq.Workplane().box(40, 30, 5).faces(">Z").workplane().circle(5).extrude(10)')
+    want = 40 * 30 * 5 + 10 * area_n(5.0)
+    check("boss extruded from the top face", close(volume(res), want), (volume(res), want))
+    check("boss is one fuse with the base", [c["kind"] for c in log] == ["fuse"], log)
+    res, _ = run('result = cq.Workplane().rect(10, 10).circle(2).extrude(3)')
+    check("rect with a nested circle extrudes a holed prism", close(volume(res), 3 * (100 - area_n(2.0))))
+    try:
+        run('result = cq.Workplane().rect(10, 10).center(5, 0).circle(2).extrude(3)')
+        check("crossing outlines are refused", False, "no refusal")
+    except cq.NotSupported:
+        pass
+
+
+def test_union_blind_hole_and_stack() -> None:
+    res, log = run('a = cq.Workplane().box(20, 20, 5)\nb = cq.Workplane().box(5, 5, 20)\nresult = a.union(b)')
+    check("union of a box and a post", close(volume(res), 20 * 20 * 5 + 5 * 5 * 15), volume(res))
+    check("union is one fuse", [c["kind"] for c in log] == ["fuse"], log)
+    res, _ = run('result = cq.Workplane().box(40, 40, 10).faces(">Z").workplane().hole(8, 4)')
+    check("blind hole of depth 4", close(volume(res), 16000 - 4 * area_n(4.0)), volume(res))
+    res, _ = run('result = cq.Workplane().box(40, 40, 10).faces(">Z").workplane().center(10, 0)'
+                 '.rarray(10, 10, 2, 2).hole(2)')
+    check("rarray of four holes after center()", close(volume(res), 16000 - 4 * 10 * area_n(1.0)), volume(res))
+    res, log = run('result = cq.Workplane().pushPoints([(0, 0), (30, 0)]).box(10, 10, 10)')
+    check("two boxes from two points: one fuse of the compound", [c["kind"] for c in log] == ["fuse"], log)
+    check("two disjoint boxes keep two solids", log[0]["solids"] == 2, log)
+
+
+def test_refusals() -> None:
+    for code, what in (('result = cq.Workplane().box(20, 20, 5).edges("|Z").fillet(2)', "edges"),
+                       ('result = cq.Workplane().box(20, 20, 5).faces(">Z").shell(1)', "Workplane.shell"),
+                       ('result = cq.Sketch()', "cadquery.Sketch"),
+                       ('result = cq.Workplane().box(9, 9, 9).faces(">Z[1]")', "face selector")):
+        try:
+            run(code)
+            check(f"refused: {what}", False, "no refusal")
+        except cq.NotSupported as exc:
+            check(f"refusal names the call: {what}", what in str(exc), str(exc))
+    try:
+        run('try:\n    x = cq.Workplane().box(5, 5, 5).edges().fillet(1)\nexcept Exception:\n    pass\n'
+            'result = cq.Workplane().box(5, 5, 5)')
+        check("NotSupported escapes `except Exception`", False, "swallowed")
+    except cq.NotSupported:
+        pass
+    check("a refusal is recorded even if caught by a bare except", bool(cq.REFUSED), cq.REFUSED)
+
+
+def main() -> int:
+    for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
+              test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals):
+        try:
+            t()
+        except BaseException as exc:  # a crash in one test is a failure, not the end of the run
+            FAILURES.append(f"{t.__name__} raised {type(exc).__name__}: {exc}")
+    if FAILURES:
+        print("FAILED")
+        for f in FAILURES:
+            print(" -", f)
+        return 1
+    print("cq_shim self-test passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

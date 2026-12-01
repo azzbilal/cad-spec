@@ -1,0 +1,1101 @@
+"""A manifold3d-backed stand-in for the part of CadQuery that cad-spec answers use.
+
+Design note docs/design/trust-check.md, section 9.5: a saved answer is re-executed with `import cadquery`
+resolved to this module, so its booleans run in manifold3d (a mesh engine with no OCCT code) and can be
+compared with what OCCT returned for the same program. Every method mirrors the CadQuery 2.8 source of the
+same name (workplane stack, plane frames, `eachpoint`, `_combineWithBase`, `findSolid`, selectors): the
+geometry engine changes, the semantics must not. Anything not mirrored raises `NotSupported`, which
+derives from BaseException so model code cannot catch it with `except Exception`; a refusal is never a pass.
+
+Faces. CadQuery selects B-rep faces by their centre of mass. Here every triangle carries a face id naming
+the analytic surface it was built on (a plane, or a cylinder for circle chords), in the primitive's own
+frame; after any number of booleans and moves, manifold3d keeps the id and the run transform. A face is a
+connected set of triangles on one surface (as after CadQuery's default `clean()`, which unifies faces on
+the same surface). A selection that the meshing could flip (a centre within SELECT_GUARD of a cluster
+boundary) is refused.
+
+Meshing. Circles are inscribed n-gons with vertex 0 on the local +x axis; `set_level(n)` sets n. The
+caller runs a program at three levels and extrapolates (scripts/dual_engine_probe.py, section 9.1).
+
+Every boolean that CadQuery would send to `Shape._bool_op` is logged in `LOG` with its kind, the volume
+of its argument operands and of its result, and the result's solid count, in call order, so it can be
+paired with OCCT's own record of the same calls. A thru-all cut (CadQuery's `dprism`, not `_bool_op`) is
+logged with kind "dprism".
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, ClassVar
+
+import numpy as np
+
+SEGMENTS = 256          # segments per full circle; set by set_level
+CTX_TOL = 1e-4          # CadQuery's CQContext tolerance and selector tolerance
+SELECT_GUARD = 1e-6     # a selector key this close to a cluster boundary is refused (meshing could flip it)
+PLANE_TOL = 1e-7        # same-surface tolerance, as OCCT's Precision::Confusion in UnifySameDomain
+LOG: list[dict[str, Any]] = []
+REFUSED: list[str] = []
+SELECTIONS: list[str] = []  # a signature of every selection, compared across levels by the caller
+_FACE_IDS = [0]
+_SURFACES: dict[int, tuple[Any, ...]] = {}  # face id -> surface in the primitive's local frame
+
+
+class NotSupported(BaseException):
+    """The shim does not mirror this call: the program gets no second engine (a refusal, never a pass)."""
+
+    def __init__(self, what: str) -> None:
+        super().__init__(what)
+        REFUSED.append(what)
+
+
+def set_level(n: int) -> None:
+    """Start a new run at n segments per circle."""
+    global SEGMENTS
+    SEGMENTS = int(n)
+    LOG.clear()
+    REFUSED.clear()
+    SELECTIONS.clear()
+
+
+def _mf() -> Any:
+    import manifold3d
+
+    return manifold3d
+
+
+def __getattr__(name: str) -> Any:  # module level: `cq.Sketch`, `cq.Assembly`, `cq.selectors`, ...
+    if name.startswith("__"):
+        raise AttributeError(name)
+    raise NotSupported(f"cadquery.{name}")
+
+
+# --------------------------------------------------------------------------
+# Vectors and planes (CadQuery's geom.Vector and geom.Plane, in numpy)
+# --------------------------------------------------------------------------
+
+class Vector:
+    def __init__(self, *args: Any) -> None:
+        if len(args) == 1 and isinstance(args[0], Vector):
+            v = args[0].v
+        elif len(args) == 1 and isinstance(args[0], np.ndarray) and args[0].shape == (3,):
+            v = args[0]
+        elif len(args) == 1 and isinstance(args[0], (tuple, list)):
+            t = [float(a) for a in args[0]]
+            v = np.array(t + [0.0] * (3 - len(t)), dtype=float)
+        elif len(args) in (2, 3):
+            v = np.array([float(a) for a in args] + [0.0] * (3 - len(args)), dtype=float)
+        elif not args:
+            v = np.zeros(3)
+        else:
+            raise NotSupported("Vector(" + ", ".join(type(a).__name__ for a in args) + ")")
+        self.v = np.array(v, dtype=float)
+
+    x = property(lambda self: float(self.v[0]))
+    y = property(lambda self: float(self.v[1]))
+    z = property(lambda self: float(self.v[2]))
+    Length = property(lambda self: float(np.linalg.norm(self.v)))
+
+    def toTuple(self) -> tuple[float, float, float]:  # noqa: N802 (CadQuery name)
+        return (self.x, self.y, self.z)
+
+    def Center(self) -> Vector:  # noqa: N802
+        return self
+
+    def add(self, o: Any) -> Vector:
+        return Vector(self.v + _vec(o))
+
+    def sub(self, o: Any) -> Vector:
+        return Vector(self.v - _vec(o))
+
+    def multiply(self, s: float) -> Vector:
+        return Vector(self.v * float(s))
+
+    def dot(self, o: Any) -> float:
+        return float(self.v @ _vec(o))
+
+    def cross(self, o: Any) -> Vector:
+        return Vector(np.cross(self.v, _vec(o)))
+
+    def normalized(self) -> Vector:
+        return Vector(self.v / np.linalg.norm(self.v))
+
+    __add__ = add
+    __sub__ = sub
+
+    def __mul__(self, s: float) -> Vector:
+        return self.multiply(s)
+
+    __rmul__ = __mul__
+
+    def __neg__(self) -> Vector:
+        return Vector(-self.v)
+
+    def __truediv__(self, s: float) -> Vector:
+        return Vector(self.v / float(s))
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        raise NotSupported(f"Vector.{name}")
+
+
+def _vec(o: Any) -> np.ndarray:
+    if isinstance(o, Vector):
+        return o.v
+    if isinstance(o, np.ndarray):
+        return o.astype(float)
+    if isinstance(o, (tuple, list)) and len(o) in (2, 3):
+        return Vector(tuple(o)).v
+    raise NotSupported(f"vector from {type(o).__name__}")
+
+
+def _unit(v: np.ndarray) -> np.ndarray:
+    return v / np.linalg.norm(v)
+
+
+def _rotation(axis: np.ndarray, angle: float) -> np.ndarray:
+    a = _unit(axis)
+    k = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
+    return np.eye(3) + math.sin(angle) * k + (1 - math.cos(angle)) * (k @ k)
+
+
+class Plane:
+    NAMED: ClassVar[dict[str, tuple[tuple[int, int, int], tuple[int, int, int]]]] = {
+        "XY": ((1, 0, 0), (0, 0, 1)), "YZ": ((0, 1, 0), (1, 0, 0)), "ZX": ((0, 0, 1), (0, 1, 0)),
+        "XZ": ((1, 0, 0), (0, -1, 0)), "YX": ((0, 1, 0), (0, 0, -1)), "ZY": ((0, 0, 1), (-1, 0, 0)),
+        "front": ((1, 0, 0), (0, 0, 1)), "back": ((-1, 0, 0), (0, 0, -1)), "left": ((0, 0, 1), (-1, 0, 0)),
+        "right": ((0, 0, -1), (1, 0, 0)), "top": ((1, 0, 0), (0, 1, 0)), "bottom": ((1, 0, 0), (0, -1, 0)),
+    }
+
+    def __init__(self, origin: Any, xDir: Any, normal: Any) -> None:  # noqa: N803
+        z = _vec(normal)
+        if np.linalg.norm(z) == 0.0:
+            raise ValueError("normal should be non null")
+        self.zDir = _unit(z)
+        x = _vec(xDir)
+        if np.linalg.norm(x) == 0.0:
+            raise ValueError("xDir should be non null")
+        self.xDir = _unit(x)                       # CadQuery's _setPlaneDir: normalised, not orthogonalised
+        self.yDir = _unit(np.cross(self.zDir, self.xDir))
+        self.origin = _vec(origin).copy()
+
+    @classmethod
+    def named(cls, name: str, origin: Any = (0, 0, 0)) -> Plane:
+        if name not in cls.NAMED:
+            raise ValueError(f"Supported names are {list(cls.NAMED)}")
+        x, n = cls.NAMED[name]
+        return cls(origin, x, n)
+
+    def copy(self) -> Plane:
+        p = Plane.__new__(Plane)
+        p.xDir, p.yDir, p.zDir, p.origin = self.xDir.copy(), self.yDir.copy(), self.zDir.copy(), self.origin.copy()
+        return p
+
+    @property
+    def rot(self) -> np.ndarray:
+        """Columns xDir, yDir, zDir: local to global rotation (CadQuery's rG without the translation)."""
+        return np.column_stack([self.xDir, self.yDir, self.zDir])
+
+    def to_world(self, p: Any) -> np.ndarray:
+        local = _vec(p)
+        return self.origin + self.rot @ local
+
+    def to_local(self, p: np.ndarray) -> np.ndarray:
+        return np.linalg.solve(self.rot, p - self.origin)
+
+    def rotated(self, rotate: Any) -> Plane:
+        r = _vec(rotate) * math.pi / 180.0
+        t = _rotation(self.xDir, r[0]) @ _rotation(self.yDir, r[1]) @ _rotation(self.zDir, r[2])
+        return Plane(self.origin, t @ self.xDir, t @ self.zDir)
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        raise NotSupported(f"Plane.{name}")
+
+
+def _project_to_plane(p: np.ndarray, origin: np.ndarray, normal: np.ndarray) -> np.ndarray:
+    return p - normal * ((p - origin) @ normal) / (normal @ normal)
+
+
+# --------------------------------------------------------------------------
+# Primitives: prisms with tagged faces
+# --------------------------------------------------------------------------
+
+def _new_face_id(surface: tuple[Any, ...]) -> int:
+    _FACE_IDS[0] += 1
+    _SURFACES[_FACE_IDS[0]] = surface
+    return _FACE_IDS[0]
+
+
+def _circle_points(cx: float, cy: float, r: float, n: int) -> list[tuple[float, float]]:
+    return [(cx + r * math.cos(2 * math.pi * i / n), cy + r * math.sin(2 * math.pi * i / n)) for i in range(n)]
+
+
+class Loop:
+    """A closed 2D outline in a plane's local coordinates: a polygon, or a circle (an n-gon when meshed)."""
+
+    def __init__(self, kind: str, data: Any) -> None:
+        self.kind, self.data = kind, data  # "poly": list of (x, y); "circle": (cx, cy, r)
+
+    def points(self, n: int) -> list[tuple[float, float]]:
+        if self.kind == "circle":
+            cx, cy, r = self.data
+            return _circle_points(cx, cy, r, n)
+        return list(self.data)
+
+    def area(self) -> float:
+        if self.kind == "circle":
+            return math.pi * self.data[2] ** 2
+        p = self.data
+        return 0.5 * abs(sum(p[i][0] * p[(i + 1) % len(p)][1] - p[(i + 1) % len(p)][0] * p[i][1]
+                             for i in range(len(p))))
+
+
+def _prism(loops: list[Loop], z0: float, z1: float, n: int) -> Any:
+    """Even-odd region of the loops, extruded from local z0 to z1, every triangle tagged with its surface."""
+    m3 = _mf()
+    polys = [lp.points(n) for lp in loops]
+    cs = m3.CrossSection([[(float(x), float(y)) for x, y in p] for p in polys], m3.FillRule.EvenOdd)
+    if cs.area() <= 0.0:
+        raise ValueError("empty profile")
+    lo, hi = min(z0, z1), max(z0, z1)
+    man = cs.extrude(hi - lo).translate((0.0, 0.0, lo))
+    mesh = man.to_mesh64()
+    vp = np.array(mesh.vert_properties, dtype=np.float64)
+    tv = np.array(mesh.tri_verts, dtype=np.uint64)
+    tri = vp[tv.astype(np.int64)][:, :, :3]
+    normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    normals /= np.linalg.norm(normals, axis=1)[:, None]
+    cent = tri.mean(axis=1)
+    fid = np.zeros(len(tv), dtype=np.uint64)
+    cap_lo = _new_face_id(("plane", np.array([0.0, 0.0, -1.0]), np.array([0.0, 0.0, lo])))
+    cap_hi = _new_face_id(("plane", np.array([0.0, 0.0, 1.0]), np.array([0.0, 0.0, hi])))
+    is_cap = np.abs(normals[:, 2]) > 0.5
+    fid[is_cap & (cent[:, 2] < 0.5 * (lo + hi))] = cap_lo
+    fid[is_cap & (cent[:, 2] >= 0.5 * (lo + hi))] = cap_hi
+    # Side triangles: the loop edge whose segment contains the triangle's 2D centroid.
+    segs, ids = [], []
+    for lp, p in zip(loops, polys, strict=True):
+        circle_id = _new_face_id(("cylinder", np.array([lp.data[0], lp.data[1], 0.0]), np.array([0.0, 0.0, 1.0]),
+                                  lp.data[2])) if lp.kind == "circle" else None
+        for i in range(len(p)):
+            a, b = np.array(p[i], dtype=float), np.array(p[(i + 1) % len(p)], dtype=float)
+            segs.append((a, b))
+            if circle_id is not None:
+                ids.append(circle_id)
+            else:
+                d = b - a
+                ids.append(_new_face_id(("plane", np.array([d[1], -d[0], 0.0]) / np.linalg.norm(d),
+                                         np.array([a[0], a[1], 0.0]))))
+    side = np.where(~is_cap)[0]
+    if len(side):
+        a = np.array([s[0] for s in segs])
+        b = np.array([s[1] for s in segs])
+        q = cent[side, :2]
+        ab = b - a
+        t = np.clip(((q[:, None, :] - a[None]) * ab[None]).sum(-1) / (ab * ab).sum(-1)[None], 0.0, 1.0)
+        dist = np.linalg.norm(q[:, None, :] - (a[None] + t[..., None] * ab[None]), axis=-1)
+        fid[side] = np.array(ids, dtype=np.uint64)[dist.argmin(axis=1)]
+    return m3.Manifold(m3.Mesh64(vp, tv, face_id=fid))
+
+
+def _placed(man: Any, plane: Plane, point: np.ndarray) -> Any:
+    """Local geometry with the plane's axes, its local origin at a global point (CadQuery eachpoint)."""
+    m = np.column_stack([plane.rot, point])
+    return man.transform(m)
+
+
+# --------------------------------------------------------------------------
+# Shapes
+# --------------------------------------------------------------------------
+
+def _volume(parts: list[Any]) -> float:
+    return float(sum(p.volume() for p in parts))
+
+
+def _solid_count(parts: list[Any]) -> int:
+    return sum(sum(1 for c in p.decompose() if c.volume() > 0) for p in parts)
+
+
+class Shape:
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        raise NotSupported(f"{type(self).__name__}.{name}")
+
+
+class Solid(Shape):
+    """A Solid or a Compound: `parts` are its manifolds. `ordered` is False when the parts come from a
+    boolean result, whose solid order in OCCT is not known here."""
+
+    def __init__(self, parts: list[Any], ordered: bool = True) -> None:
+        self.parts = parts
+        self.ordered = ordered
+
+    def ShapeType(self) -> str:  # noqa: N802
+        return "Solid" if len(self.parts) == 1 else "Compound"
+
+    def manifold(self) -> Any:
+        if len(self.parts) == 1:
+            return self.parts[0]
+        return _mf().Manifold.compose(self.parts)
+
+    def Volume(self) -> float:  # noqa: N802
+        return _volume(self.parts)
+
+    def Center(self) -> Vector:  # noqa: N802
+        return Vector(_centre_of_mass(self.manifold()))
+
+    def translate(self, vec: Any) -> Solid:
+        d = _vec(vec)
+        return Solid([p.translate(tuple(float(c) for c in d)) for p in self.parts], self.ordered)
+
+    def clean(self) -> Solid:
+        return self
+
+    def Faces(self) -> list[Face]:  # noqa: N802
+        return _faces_of(self.manifold())
+
+    def Solids(self) -> list[Solid]:  # noqa: N802
+        out = []
+        for p in self.parts:
+            out.extend(Solid([c]) for c in p.decompose() if c.volume() > 0)
+        return out
+
+    def _bool(self, kind: str, tools: list[Solid], args: list[Any] | None = None) -> Solid:
+        """One `_bool_op` call: `args` are the argument operands (default: this shape), tools the rest."""
+        m3 = _mf()
+        a_parts = args if args is not None else self.parts
+        a = a_parts[0] if len(a_parts) == 1 else m3.Manifold.batch_boolean(a_parts, m3.OpType.Add)
+        tool_parts = [p for t in tools for p in t.parts]
+        if kind == "fuse":
+            r = m3.Manifold.batch_boolean([a, *tool_parts], m3.OpType.Add)
+        elif kind == "cut":
+            r = a - m3.Manifold.batch_boolean(tool_parts, m3.OpType.Add) if tool_parts else a
+        else:
+            raise NotSupported(f"boolean {kind}")
+        comps = [c for c in r.decompose() if abs(c.volume()) > 0]
+        out = Solid([r] if len(comps) <= 1 else comps, ordered=len(comps) <= 1)
+        LOG.append({"kind": kind, "va": _volume(a_parts), "vr": r.volume(), "solids": _solid_count([r])})
+        return out
+
+    def cut(self, *tools: Solid) -> Solid:
+        return self._bool("cut", list(tools))
+
+    def fuse(self, *tools: Solid) -> Solid:
+        return self._bool("fuse", list(tools))
+
+
+def _compound(shapes: list[Any]) -> Solid:
+    parts: list[Any] = []
+    for s in shapes:
+        if not isinstance(s, Solid):
+            raise NotSupported(f"compound of {type(s).__name__}")
+        parts.extend(s.parts)
+    return Solid(parts, ordered=all(s.ordered for s in shapes))
+
+
+def _compound_fuse(c: Solid) -> Solid:
+    """CadQuery's Compound.fuse() with no tools: its first child fused with the others, if any."""
+    if len(c.parts) <= 1:
+        return c
+    if not c.ordered:
+        LOG.append({"kind": "fuse", "unpaired": "first child of an unordered compound"})
+        r = _mf().Manifold.batch_boolean(c.parts, _mf().OpType.Add)
+        return Solid([r])
+    return c._bool("fuse", [Solid(c.parts[1:])], args=c.parts[:1])
+
+
+def _centre_of_mass(m: Any) -> np.ndarray:
+    mesh = m.to_mesh64()
+    vp = np.array(mesh.vert_properties, dtype=np.float64)[:, :3]
+    tri = vp[np.array(mesh.tri_verts, dtype=np.int64)]
+    v6 = np.einsum("ij,ij->i", tri[:, 0], np.cross(tri[:, 1], tri[:, 2]))
+    vol = v6.sum()
+    return (v6[:, None] * tri.sum(axis=1)).sum(axis=0) / (4.0 * vol)
+
+
+class Face(Shape):
+    def __init__(self, kind: str, normal: np.ndarray | None, centre: np.ndarray, area: float, key: Any) -> None:
+        self.kind, self.normal, self.centre, self.area, self.key = kind, normal, centre, area, key
+
+    def ShapeType(self) -> str:  # noqa: N802
+        return "Face"
+
+    def geomType(self) -> str:  # noqa: N802
+        return "PLANE" if self.kind == "plane" else "CYLINDER"
+
+    def Center(self) -> Vector:  # noqa: N802
+        return Vector(self.centre)
+
+
+def _world_surface(fid: int, t: np.ndarray, tri_normal: np.ndarray) -> tuple[Any, ...]:
+    s = _SURFACES[int(fid)]
+    rot, off = t[:3].T, t[3]
+    if s[0] == "plane":
+        n = _unit(rot @ s[1])
+        if n @ tri_normal < 0:
+            n = -n
+        return ("plane", n, float(n @ (rot @ s[2] + off)))
+    axis = _unit(rot @ s[2])
+    c = rot @ s[1] + off
+    c = c - axis * (c @ axis)  # the axis point nearest the origin
+    if axis[np.argmax(np.abs(axis))] < 0:
+        axis = -axis
+    return ("cylinder", axis, c, float(s[3]))
+
+
+def _same_surface(a: tuple[Any, ...], b: tuple[Any, ...]) -> bool:
+    if a[0] != b[0]:
+        return False
+    if a[0] == "plane":
+        return bool(np.linalg.norm(a[1] - b[1]) < 1e-9 and abs(a[2] - b[2]) < PLANE_TOL)
+    return bool(np.linalg.norm(a[1] - b[1]) < 1e-9 and np.linalg.norm(a[2] - b[2]) < PLANE_TOL
+                and abs(a[3] - b[3]) < PLANE_TOL)
+
+
+def _faces_of(m: Any) -> list[Face]:
+    """B-rep faces of a manifold: connected triangles on one analytic surface."""
+    mesh = m.to_mesh64()
+    vp = np.array(mesh.vert_properties, dtype=np.float64)[:, :3]
+    tv = np.array(mesh.tri_verts, dtype=np.int64)
+    if not len(tv):
+        return []
+    fid = np.array(mesh.face_id, dtype=np.int64)
+    run_index = np.array(mesh.run_index, dtype=np.int64) // 3
+    transforms = np.array(mesh.run_transform, dtype=np.float64)
+    tri = vp[tv]
+    nrm = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    area = 0.5 * np.linalg.norm(nrm, axis=1)
+    nrm = nrm / np.maximum(np.linalg.norm(nrm, axis=1), 1e-300)[:, None]
+    run_of = np.searchsorted(run_index, np.arange(len(tv)), side="right") - 1
+    # Surfaces in world coordinates, merged when equal (UnifySameDomain).
+    surfaces: list[tuple[Any, ...]] = []
+    surf_of = np.empty(len(tv), dtype=np.int64)
+    cache: dict[tuple[int, int, bool], int] = {}
+    for i in range(len(tv)):
+        t = transforms[run_of[i]]
+        probe = _world_surface(fid[i], t, nrm[i])
+        sign = bool(probe[0] == "plane" and probe[1] @ nrm[i] > 0)
+        k = (int(fid[i]), int(run_of[i]), sign)
+        if k not in cache:
+            for j, s in enumerate(surfaces):
+                if _same_surface(s, probe):
+                    cache[k] = j
+                    break
+            else:
+                surfaces.append(probe)
+                cache[k] = len(surfaces) - 1
+        surf_of[i] = cache[k]
+    # Connected components over shared edges, within one surface.
+    parent = np.arange(len(tv))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return int(x)
+
+    edge_owner: dict[tuple[int, int], int] = {}
+    for i, (a, b, c) in enumerate(tv):
+        for u, v in ((a, b), (b, c), (c, a)):
+            e = (int(min(u, v)), int(max(u, v)))
+            j = edge_owner.get(e)
+            if j is None:
+                edge_owner[e] = i
+            elif surf_of[j] == surf_of[i]:
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[ri] = rj
+    groups: dict[int, list[int]] = {}
+    for i in range(len(tv)):
+        groups.setdefault(find(i), []).append(i)
+    faces = []
+    for idx in groups.values():
+        s = surfaces[surf_of[idx[0]]]
+        w = area[idx]
+        centre = (tri[idx].mean(axis=1) * w[:, None]).sum(axis=0) / w.sum()
+        faces.append(Face(s[0], s[1] if s[0] == "plane" else None, centre, float(w.sum()),
+                          (s[0], tuple(np.round(centre, 6)))))
+    return faces
+
+
+class Wire(Shape):
+    """A closed outline on a plane: `loop` in the plane's local coordinates."""
+
+    def __init__(self, plane: Plane, loop: Loop, construction: bool) -> None:
+        self.plane, self.loop, self.forConstruction = plane, loop, construction
+
+    def ShapeType(self) -> str:  # noqa: N802
+        return "Wire"
+
+    def Center(self) -> Vector:  # noqa: N802
+        if self.loop.kind == "circle":
+            cx, cy, _ = self.loop.data
+            return Vector(self.plane.to_world((cx, cy, 0.0)))
+        p = self.loop.data
+        num, den = np.zeros(2), 0.0
+        for i in range(len(p)):
+            a, b = np.array(p[i], dtype=float), np.array(p[(i + 1) % len(p)], dtype=float)
+            length = float(np.linalg.norm(b - a))
+            num += length * (a + b) / 2
+            den += length
+        c = num / den
+        return Vector(self.plane.to_world((c[0], c[1], 0.0)))
+
+    def Vertices(self) -> list[Vertex]:  # noqa: N802
+        if self.loop.kind != "poly":
+            raise NotSupported("vertices of a circle")
+        out: list[Vertex] = []
+        for x, y in self.loop.data:
+            p = self.plane.to_world((x, y, 0.0))
+            if not any(np.allclose(p, q.p, atol=1e-9) for q in out):
+                out.append(Vertex(p))
+        return out
+
+
+class Vertex(Shape):
+    def __init__(self, p: np.ndarray) -> None:
+        self.p = p
+
+    def ShapeType(self) -> str:  # noqa: N802
+        return "Vertex"
+
+    def Center(self) -> Vector:  # noqa: N802
+        return Vector(self.p)
+
+
+# --------------------------------------------------------------------------
+# Selectors (CadQuery's StringSyntaxSelector, axis strings only)
+# --------------------------------------------------------------------------
+
+AXES = {"X": np.array([1.0, 0, 0]), "Y": np.array([0, 1.0, 0]), "Z": np.array([0, 0, 1.0])}
+
+
+def _cluster_pick(faces: list[Face], d: np.ndarray, maximum: bool) -> list[Face]:
+    """CadQuery's DirectionMinMaxSelector: sort by centre . d, cluster from each cluster's start within
+    CTX_TOL, take the last (max) or first (min) cluster. Refused if any key is within SELECT_GUARD of a
+    cluster boundary, where the meshing of a centre could change the selection."""
+    keyed = sorted(((float(f.centre @ d), i) for i, f in enumerate(faces)), key=lambda t: t[0])
+    if not keyed:
+        raise ValueError("Can not return the Nth element of an empty list")
+    clusters: list[list[int]] = [[]]
+    start = keyed[0][0]
+    for k, i in keyed:
+        gap = abs(k - start)
+        if abs(gap - CTX_TOL) <= SELECT_GUARD:
+            raise NotSupported("selector key at a cluster boundary")
+        if gap <= CTX_TOL:
+            clusters[-1].append(i)
+        else:
+            clusters.append([i])
+            start = k
+    pick = clusters[-1] if maximum else clusters[0]
+    return [faces[i] for i in sorted(pick)]
+
+
+def _select_faces(faces: list[Face], selector: str) -> list[Face]:
+    s = selector.replace(" ", "")
+    if not s or s[-1] not in AXES or len(s) > 2:
+        raise NotSupported(f"face selector {selector!r}")
+    d, op = AXES[s[-1]], (s[0] if len(s) == 2 else "")
+    if op in (">", "<"):
+        return _cluster_pick(faces, d, op == ">")
+    planar = [f for f in faces if f.kind == "plane"]
+    if op in ("", "+"):
+        return [f for f in planar if _angle(d, f.normal) < CTX_TOL]
+    if op == "-":
+        return [f for f in planar if _angle(-d, f.normal) < CTX_TOL]
+    if op == "|":
+        return [f for f in planar if np.linalg.norm(np.cross(d, f.normal)) < CTX_TOL]
+    if op == "#":
+        return [f for f in planar if abs(_angle(d, f.normal) - math.pi / 2) < CTX_TOL]
+    raise NotSupported(f"face selector {selector!r}")
+
+
+def _angle(a: np.ndarray, b: Any) -> float:
+    c = float(np.clip(a @ b / (np.linalg.norm(a) * np.linalg.norm(b)), -1.0, 1.0))
+    return math.acos(c)
+
+
+# --------------------------------------------------------------------------
+# Workplane
+# --------------------------------------------------------------------------
+
+class _Ctx:
+    def __init__(self) -> None:
+        self.pending: list[Wire] = []
+        self.tags: dict[str, Workplane] = {}
+
+
+class Workplane:
+    def __init__(self, inPlane: Any = "XY", origin: Any = (0, 0, 0), obj: Any = None) -> None:  # noqa: N803
+        if isinstance(inPlane, Plane):
+            self.plane = inPlane.copy()
+        elif isinstance(inPlane, str):
+            self.plane = Plane.named(inPlane, origin)
+        else:
+            raise NotSupported(f"Workplane({type(inPlane).__name__})")
+        if obj is not None:
+            raise NotSupported("Workplane(obj=...)")
+        self.objects: list[Any] = []
+        self.parent: Workplane | None = None
+        self.ctx = _Ctx()
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        raise NotSupported(f"Workplane.{name}")
+
+    # -- stack ----------------------------------------------------------------
+    def newObject(self, objs: Any) -> Workplane:  # noqa: N802
+        ns = Workplane.__new__(Workplane)
+        ns.plane = self.plane.copy()
+        ns.parent = self
+        ns.objects = list(objs)
+        ns.ctx = self.ctx
+        return ns
+
+    def val(self) -> Any:
+        return self.objects[0] if self.objects else Vector(self.plane.origin)
+
+    def vals(self) -> list[Any]:
+        return self.objects
+
+    def size(self) -> int:
+        return len(self.objects)
+
+    def first(self) -> Workplane:
+        return self.newObject(self.objects[0:1])
+
+    def last(self) -> Workplane:
+        return self.newObject(self.objects[-1:])
+
+    def end(self, n: int = 1) -> Workplane:
+        rv: Workplane = self
+        for _ in range(n):
+            if rv.parent is None:
+                raise ValueError("Cannot End the chain-- no parents!")
+            rv = rv.parent
+        return rv
+
+    def add(self, obj: Any) -> Workplane:
+        if isinstance(obj, list):
+            self.objects.extend(obj)
+        elif isinstance(obj, Workplane):
+            self.objects.extend(obj.objects)
+            self._merge_tags(obj)
+        else:
+            self.objects.append(obj)
+        return self
+
+    def tag(self, name: str) -> Workplane:
+        self.ctx.tags[name] = self
+        return self
+
+    def _merge_tags(self, obj: Workplane) -> None:
+        if self.ctx is not obj.ctx:
+            self.ctx.tags = {**obj.ctx.tags, **self.ctx.tags}
+
+    def _get_tagged(self, name: str) -> Workplane:
+        rv = self.ctx.tags.get(name)
+        if rv is None:
+            raise ValueError(f"No Workplane object named {name} in chain")
+        return rv
+
+    def workplaneFromTagged(self, name: str) -> Workplane:  # noqa: N802
+        tagged = self._get_tagged(name)
+        out = Workplane.__new__(Workplane)
+        out.plane, out.objects, out.parent, out.ctx = tagged.plane.copy(), list(tagged.objects), self, self.ctx
+        return out
+
+    def _find_solid(self, required: bool = True) -> Solid | None:
+        node: Workplane | None = self
+        while node is not None:
+            found: list[Any] = []
+            for o in node.objects:
+                if isinstance(o, Solid):
+                    found.extend(o.Solids() if len(o.parts) > 1 or o.ShapeType() == "Compound" else [o])
+            if found:
+                if len(found) == 1:
+                    return found[0]
+                ordered = all(o.ordered for o in node.objects if isinstance(o, Solid))
+                return Solid([p for s in found for p in s.parts], ordered=ordered and len(found) == len(
+                    [o for o in node.objects if isinstance(o, Solid)]))
+            node = node.parent
+        if required:
+            raise ValueError("Cannot find a solid on the stack or in the parent chain")
+        return None
+
+    def findSolid(self) -> Solid:  # noqa: N802
+        s = self._find_solid()
+        assert s is not None
+        return s
+
+    def solids(self, selector: Any = None) -> Workplane:
+        if selector is not None:
+            raise NotSupported("solids(selector)")
+        out: list[Any] = []
+        for o in self.objects:
+            if isinstance(o, Solid):
+                out.extend(o.Solids())
+        return self.newObject(out)
+
+    # -- points -----------------------------------------------------------------
+    def _points(self) -> list[np.ndarray]:
+        """eachpoint: global points (a Vector or a shape's centre), or the plane origin for an empty stack."""
+        if not self.objects:
+            return [self.plane.origin.copy()]
+        pts = []
+        for o in self.objects:
+            if isinstance(o, (Vector, Shape)):
+                pts.append(o.Center().v.copy())
+            else:
+                raise NotSupported(f"eachpoint over {type(o).__name__}")
+        return pts
+
+    def pushPoints(self, pntList: Any) -> Workplane:  # noqa: N802, N803
+        vecs = []
+        for p in pntList:
+            if not isinstance(p, (tuple, list, Vector)):
+                raise NotSupported(f"pushPoints({type(p).__name__})")
+            vecs.append(Vector(self.plane.to_world(p)))
+        return self.newObject(vecs)
+
+    def center(self, x: float, y: float) -> Workplane:
+        new_origin = self.plane.to_world((x, y))
+        n = self.newObject([Vector(new_origin)])
+        n.plane.origin = new_origin
+        return n
+
+    def moveTo(self, x: float = 0, y: float = 0) -> Workplane:  # noqa: N802
+        return self.newObject([Vector(self.plane.to_world((x, y, 0.0)))])
+
+    def move(self, xDist: float = 0, yDist: float = 0) -> Workplane:  # noqa: N803
+        obj = self.objects[-1] if self.objects else Vector(self.plane.origin)
+        if isinstance(obj, Vector):
+            p = obj.v
+        elif isinstance(obj, Vertex):
+            p = obj.p
+        else:
+            raise NotSupported(f"move from {type(obj).__name__}")
+        local = self.plane.to_local(p) + np.array([xDist, yDist, 0.0])
+        return self.newObject([Vector(self.plane.to_world(local))])
+
+    def rarray(self, xSpacing: float, ySpacing: float, xCount: int, yCount: int,  # noqa: N803
+               center: Any = True) -> Workplane:
+        if (xSpacing <= 0 and ySpacing <= 0) or xCount < 1 or yCount < 1:
+            raise ValueError("Spacing and count must be > 0 in at least one direction")
+        if isinstance(center, bool):
+            center = (center, center)
+        off = np.zeros(2)
+        if center[0]:
+            off[0] = -xSpacing * (xCount - 1) * 0.5
+        if center[1]:
+            off[1] = -ySpacing * (yCount - 1) * 0.5
+        pts = [(xSpacing * i + off[0], ySpacing * j + off[1]) for i in range(xCount) for j in range(yCount)]
+        return self.pushPoints(pts)
+
+    def transformed(self, rotate: Any = (0, 0, 0), offset: Any = (0, 0, 0)) -> Workplane:
+        p = self.plane.rotated(rotate)
+        p.origin = self.plane.to_world(offset)
+        ns = self.newObject([Vector(p.origin)])
+        ns.plane = p
+        return ns
+
+    # -- workplanes -------------------------------------------------------------
+    def workplane(self, offset: float = 0.0, invert: bool = False, centerOption: str = "ProjectedOrigin",  # noqa: N803
+                  origin: Any = None) -> Workplane:
+        if centerOption not in ("CenterOfMass", "ProjectedOrigin"):
+            raise NotSupported(f"workplane(centerOption={centerOption!r})")
+
+        def xdir(normal: np.ndarray) -> np.ndarray:
+            xd = np.cross(np.array([0.0, 0.0, 1.0]), normal)
+            return xd if np.linalg.norm(xd) >= CTX_TOL else np.array([1.0, 0.0, 0.0])
+
+        if len(self.objects) > 1:
+            faces = [o for o in self.objects if isinstance(o, Face)]
+            if len(faces) < len(self.objects) or not all(f.kind == "plane" for f in faces):
+                raise ValueError("If multiple objects selected, they all must be planar faces.")
+            f0 = faces[0]
+            for f in faces[1:]:
+                if not (np.any(np.abs(f0.normal - f.normal) < CTX_TOL)
+                        and abs(f0.normal @ (f0.centre - f.centre)) < CTX_TOL):
+                    raise ValueError("Selected faces must be co-planar.")
+            w = np.array([f.area for f in faces])
+            center = (np.array([f.centre for f in faces]) * w[:, None]).sum(axis=0) / w.sum()
+            normal = f0.normal.copy()
+            xd = xdir(normal)
+        else:
+            obj = self.val()
+            if isinstance(obj, Face):
+                if obj.kind != "plane":
+                    raise NotSupported("workplane on a curved face")
+                center, normal = obj.centre.copy(), obj.normal.copy()
+                xd = xdir(normal)
+            elif isinstance(obj, (Shape, Vector)):
+                center = obj.Center().v.copy()
+                pv = self.parent.val() if self.parent else None
+                if isinstance(pv, Face):
+                    if pv.kind != "plane":
+                        raise NotSupported("workplane on a curved face")
+                    normal = pv.normal.copy()
+                    xd = xdir(normal)
+                else:
+                    normal, xd = self.plane.zDir.copy(), self.plane.xDir.copy()
+            else:
+                raise ValueError("Needs a face or a vertex or point on a work plane")
+        if centerOption == "ProjectedOrigin":
+            orig = self.plane.origin if origin is None else _vec(origin)
+            center = _project_to_plane(orig, center, _unit(normal))
+        if invert:
+            normal = -normal
+        s = Workplane(Plane(center + _unit(normal) * offset, xd, normal))
+        s.parent = self
+        s.ctx = self.ctx
+        return s
+
+    def copyWorkplane(self, obj: Workplane) -> Workplane:  # noqa: N802
+        out = Workplane.__new__(Workplane)
+        out.plane, out.objects, out.parent, out.ctx = obj.plane.copy(), list(obj.objects), self, self.ctx
+        return out
+
+    # -- selection --------------------------------------------------------------
+    def faces(self, selector: Any = None, tag: Any = None) -> Workplane:
+        src = self._get_tagged(tag) if tag else self
+        faces: list[Face] = []
+        for o in src.objects:
+            if isinstance(o, Solid):
+                faces.extend(o.Faces())
+            elif isinstance(o, Face):
+                faces.append(o)
+        if selector is not None:
+            if not isinstance(selector, str):
+                raise NotSupported("selector object")
+            faces = _select_faces(faces, selector)
+        SELECTIONS.append(f"faces({selector!r}): " + ";".join(
+            f"{f.kind}@{f.centre[0]:.3f},{f.centre[1]:.3f},{f.centre[2]:.3f}" for f in faces))
+        return self.newObject(faces)
+
+    def vertices(self, selector: Any = None, tag: Any = None) -> Workplane:
+        if selector is not None:
+            raise NotSupported("vertices(selector)")
+        src = self._get_tagged(tag) if tag else self
+        out: list[Vertex] = []
+        for o in src.objects:
+            if isinstance(o, Wire):
+                for v in o.Vertices():
+                    if not any(np.allclose(v.p, q.p, atol=1e-9) for q in out):
+                        out.append(v)
+            elif isinstance(o, (Solid, Face)):
+                raise NotSupported("vertices of a face or solid")
+        return self.newObject(out)
+
+    def edges(self, selector: Any = None, tag: Any = None) -> Workplane:
+        raise NotSupported("edges")
+
+    # -- 2D ---------------------------------------------------------------------
+    def _wires(self, loop: Loop, construction: bool) -> Workplane:
+        """eachpoint for a wire: one copy per stack point, in the plane's axes (`useLocalCoordinates`)."""
+        out = []
+        for p in self._points():
+            local = self.plane.to_local(p)
+            if abs(local[2]) > 1e-9:
+                raise NotSupported("wire off the workplane")
+            if loop.kind == "circle":
+                cx, cy, r = loop.data
+                moved = Loop("circle", (cx + local[0], cy + local[1], r))
+            else:
+                moved = Loop("poly", [(x + local[0], y + local[1]) for x, y in loop.data])
+            w = Wire(self.plane.copy(), moved, construction)
+            if not construction:
+                self.ctx.pending.append(w)
+            out.append(w)
+        return self.newObject(out)
+
+    def rect(self, xLen: float, yLen: float, centered: Any = True, forConstruction: bool = False) -> Workplane:  # noqa: N803
+        if isinstance(centered, bool):
+            centered = (centered, centered)
+        ox = 0.0 if centered[0] else xLen / 2
+        oy = 0.0 if centered[1] else yLen / 2
+        pts = [(-xLen / 2 + ox, -yLen / 2 + oy), (xLen / 2 + ox, -yLen / 2 + oy), (xLen / 2 + ox, yLen / 2 + oy),
+               (-xLen / 2 + ox, yLen / 2 + oy)]
+        return self._wires(Loop("poly", pts), bool(forConstruction))
+
+    def circle(self, radius: float, forConstruction: bool = False) -> Workplane:  # noqa: N803
+        return self._wires(Loop("circle", (0.0, 0.0, float(radius))), bool(forConstruction))
+
+    def _pending_faces(self) -> tuple[Plane, list[Loop]]:
+        """CadQuery's wiresToFaces on the pending wires, as an even-odd region. Refused unless every pair of
+        outlines is disjoint or nested (OCCT's ShapeFix decides crossing outlines) and the first outline
+        contains every nested one."""
+        if any(isinstance(o, (Face,)) for o in self.objects):
+            raise NotSupported("extrude of selected faces")
+        wires = self.ctx.pending
+        self.ctx.pending = []
+        if not wires:
+            raise ValueError("No pending wires present")
+        plane = wires[0].plane
+        for w in wires[1:]:
+            if not (np.allclose(w.plane.zDir, plane.zDir, atol=1e-12)
+                    and abs((w.plane.origin - plane.origin) @ plane.zDir) < 1e-9):
+                raise NotSupported("pending wires on different planes")
+        loops = []
+        for w in wires:
+            pts_world = [w.plane.to_world((x, y, 0.0)) for x, y in w.loop.points(64)]
+            if w.loop.kind == "circle":
+                c = plane.to_local(w.plane.to_world((w.loop.data[0], w.loop.data[1], 0.0)))
+                loops.append(Loop("circle", (c[0], c[1], w.loop.data[2])))
+            else:
+                loops.append(Loop("poly", [tuple(plane.to_local(p)[:2]) for p in pts_world]))
+        _check_nesting(loops)
+        return plane, loops
+
+    # -- solids -----------------------------------------------------------------
+    def _combine(self, made: list[Solid], combine: Any) -> Workplane:
+        """_combineWithBase(mode=combine, clean=True)."""
+        if combine in (True, "a"):
+            obj = _compound(made)
+            base = self._find_solid(required=False)
+            r = base.fuse(obj) if base is not None else _compound_fuse(obj)
+            return self.newObject([r])
+        if combine in ("cut", "s"):
+            obj = _compound(made)
+            base = self._find_solid(required=False)
+            return self.newObject([base.cut(obj) if base is not None else obj])
+        if combine is False:
+            return self.newObject(made)
+        raise NotSupported(f"combine={combine!r}")
+
+    def box(self, length: float, width: float, height: float, centered: Any = True, combine: Any = True,
+            clean: bool = True) -> Workplane:
+        if clean is not True:
+            raise NotSupported("box(clean=False)")
+        if isinstance(centered, bool):
+            centered = (centered, centered, centered)
+        off = [-length / 2 if centered[0] else 0.0, -width / 2 if centered[1] else 0.0,
+               -height / 2 if centered[2] else 0.0]
+        x0, x1 = sorted((off[0], off[0] + length))
+        y0, y1 = sorted((off[1], off[1] + width))
+        z0, z1 = sorted((off[2], off[2] + height))
+        local = _prism([Loop("poly", [(x0, y0), (x1, y0), (x1, y1), (x0, y1)])], z0, z1, SEGMENTS)
+        made = [Solid([_placed(local, self.plane, p)]) for p in self._points()]
+        return self._combine(made, combine)
+
+    def extrude(self, until: Any, combine: Any = True, clean: bool = True, both: bool = False,
+                taper: Any = None) -> Workplane:
+        if taper or clean is not True or not isinstance(until, (int, float)) or isinstance(until, bool):
+            raise NotSupported("extrude(until/taper/clean)")
+        if combine in ("cut", "s"):
+            return self.cutBlind(until, clean, both)
+        r = self._extruded(float(until), both)
+        return self._combine([r], combine)
+
+    def _extruded(self, distance: float, both: bool) -> Solid:
+        plane, loops = self._pending_faces()
+        local = _prism(loops, 0.0, distance, SEGMENTS)
+        s1 = Solid([_placed(local, plane, plane.origin)])
+        if not both:
+            return s1
+        s2 = Solid([_placed(_prism(loops, 0.0, -distance, SEGMENTS), plane, plane.origin)])
+        return s1.fuse(s2)  # CadQuery: s1.fuse(s2, glue=True), one _bool_op call
+
+    def cutBlind(self, until: Any, clean: bool = True, both: bool = False, taper: Any = None) -> Workplane:  # noqa: N802
+        if taper or clean is not True or not isinstance(until, (int, float)) or isinstance(until, bool):
+            raise NotSupported("cutBlind(until/taper/clean)")
+        to_cut = self._extruded(float(until), both)
+        return self.newObject([self.findSolid().cut(to_cut)])
+
+    def cutThruAll(self, clean: bool = True, taper: float = 0) -> Workplane:  # noqa: N802
+        if taper or clean is not True:
+            raise NotSupported("cutThruAll(taper/clean)")
+        solid = self.findSolid()
+        plane, loops = self._pending_faces()
+        m = solid.manifold()
+        lo, hi = np.array(m.bounding_box()[:3]), np.array(m.bounding_box()[3:])
+        reach = float(np.linalg.norm(hi - lo)) + float(np.linalg.norm(plane.origin - (lo + hi) / 2)) + 1.0
+        tool = _placed(_prism(loops, -reach, reach, SEGMENTS), plane, plane.origin)
+        r = m - tool
+        LOG.append({"kind": "dprism", "va": solid.Volume(), "vr": r.volume(), "solids": _solid_count([r])})
+        comps = [c for c in r.decompose() if abs(c.volume()) > 0]
+        return self.newObject([Solid([r] if len(comps) <= 1 else comps, ordered=len(comps) <= 1)])
+
+    def hole(self, diameter: float, depth: Any = None, clean: bool = True) -> Workplane:
+        if clean is not True:
+            raise NotSupported("hole(clean=False)")
+        solid = self.findSolid()
+        if depth is None:
+            m = solid.manifold()
+            bb = m.bounding_box()
+            depth = float(np.linalg.norm(np.array(bb[3:]) - np.array(bb[:3])))
+        local = _prism([Loop("circle", (0.0, 0.0, diameter / 2.0))], -float(depth), 0.0, SEGMENTS)
+        tools = [Solid([_placed(local, self.plane, p)]) for p in self._points()]
+        return self.newObject([solid.cut(*tools)])
+
+    def translate(self, vec: Any) -> Workplane:
+        return self.newObject([o.translate(vec) if isinstance(o, Solid) else o for o in self.objects])
+
+    def union(self, toUnion: Any = None, clean: bool = True, glue: bool = False, tol: Any = None) -> Workplane:  # noqa: N803
+        if clean is not True or glue or tol:
+            raise NotSupported("union(clean/glue/tol)")
+        if isinstance(toUnion, Workplane):
+            new = toUnion.solids().vals()
+            if len(new) < 1:
+                raise ValueError("Workplane object must have at least one solid on the stack to union!")
+            self._merge_tags(toUnion)
+        elif isinstance(toUnion, Solid):
+            new = [toUnion]
+        elif toUnion is None:
+            new = []
+        else:
+            raise ValueError(f"Cannot union type '{type(toUnion)}'")
+        base = self._find_solid(required=False)
+        if base is not None:
+            r = base.fuse(*new)
+        elif len(new) > 1:
+            r = new[0].fuse(*new[1:])
+        else:
+            r = new[0]
+        return self.newObject([r])
+
+    def cut(self, toCut: Any, clean: bool = True, tol: Any = None) -> Workplane:  # noqa: N803
+        if clean is not True or tol:
+            raise NotSupported("cut(clean/tol)")
+        base = self.findSolid()
+        if isinstance(toCut, Workplane):
+            tools = [o for o in toCut.vals() if isinstance(o, Shape)]
+            if not all(isinstance(t, Solid) for t in tools):
+                raise NotSupported("cut by a non-solid")
+            self._merge_tags(toCut)
+        elif isinstance(toCut, Solid):
+            tools = [toCut]
+        else:
+            raise ValueError(f"Cannot cut type '{type(toCut)}'")
+        return self.newObject([base.cut(*tools)])
+
+
+def _check_nesting(loops: list[Loop]) -> None:
+    """Refuse outlines whose boundaries cross or touch, and nesting OCCT's ShapeFix might resolve otherwise."""
+    m3 = _mf()
+    n = 1024
+    secs = [m3.CrossSection([[(float(x), float(y)) for x, y in lp.points(n)]], m3.FillRule.NonZero) for lp in loops]
+    areas = [s.area() for s in secs]
+    for i in range(len(loops)):
+        for j in range(i + 1, len(loops)):
+            inter = (secs[i] ^ secs[j]).area()
+            small = min(areas[i], areas[j])
+            if inter <= 1e-12 * small:
+                if (secs[i] + secs[j]).area() < areas[i] + areas[j] - 1e-9 * small:
+                    raise NotSupported("outlines touch")
+                continue
+            if abs(inter - small) > 1e-9 * small:
+                raise NotSupported("outlines cross")
+            if i != 0:
+                raise NotSupported("nesting not under the first outline")
+
+
+class Location:
+    def __init__(self, *args: Any) -> None:
+        raise NotSupported("Location")

@@ -5,6 +5,27 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### Saved-answer replay of the dual-engine check (`scripts/`; no package or scorer change)
+- New `scripts/cq_shim.py`: a manifold3d-backed stand-in for the part of
+  CadQuery that plate answers use (design note 9.5). Each method mirrors
+  the CadQuery 2.8 source of the same name: workplanes on faces with the
+  projected origin, `rect(forConstruction=True).vertices()`, `hole`,
+  `pushPoints`, `rarray`, `center`, `translate`, `box`, `circle`,
+  `extrude`, `cutBlind`, `cutThruAll`, `union`, `cut`, tags, and axis
+  selectors on B-rep faces rebuilt from tagged triangles. Anything else
+  raises `NotSupported` (a refusal, never a pass), which model code cannot
+  catch with `except Exception`.
+- New `scripts/answer_replay.py`: runs each distinct saved dev and train
+  program through OCCT (with every `_bool_op` call recorded) and through
+  the shim at 256, 512 and 1024 segments, and compares them with the
+  probe's rule unchanged (3 E + slack, refusal below ratio 2). Per D10 the
+  volume change of each paired call, the delivered volume and the solid
+  counts decide; the Euler characteristic is recorded only. Per D9 it is
+  log only: no verdict, reward or recorded result changes.
+- Self-tests `scripts/test_cq_shim.py` and `scripts/test_answer_replay.py`
+  (hand-derived volumes, faces, selectors, the comparison rule, the
+  interval) and two CI steps.
+
 ### CI: the kernel defect suite on OCCT 7.9.3 now blocks (`.github/workflows/ci.yml`)
 - The `pinned-validation` step that runs `scripts/kernel_defect_suite.py`
   on the pinned OCCT 7.9.3 loses `continue-on-error`. Its stated condition
