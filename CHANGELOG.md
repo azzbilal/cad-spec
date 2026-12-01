@@ -5,6 +5,14 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### CI: the kernel defect suite on OCCT 7.9.3 now blocks (`.github/workflows/ci.yml`)
+- The `pinned-validation` step that runs `scripts/kernel_defect_suite.py`
+  on the pinned OCCT 7.9.3 loses `continue-on-error`. Its stated condition
+  was one recorded Linux run. Every main run since the step was added
+  passed every case: 53a559c (15 of 15), 9284575 and 892009e (34 of 34),
+  in 12 to 33 s. The `occt8` job stays non-blocking: its condition, a
+  released CadQuery that supports OCCT 8, is not met.
+
 ### Dual-engine probe: manifold3d against OCCT (`scripts/`, docs; no package or scorer change)
 - New `scripts/dual_engine_probe.py` (prototype). For every boolean of
   the kernel defect suite, the operands are rebuilt in manifold3d from the
