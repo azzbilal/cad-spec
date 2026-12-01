@@ -244,17 +244,25 @@ def occt_worker() -> None:
     def bool_op(self: Any, args: Any, tools: Any, op: Any, parallel: bool = True) -> Any:
         args, tools = list(args), list(tools)
         va = sum(volume(a.wrapped) for a in args)
+        vt = sum(volume(t.wrapped) for t in tools)
         r = orig_bool(self, args, tools, op, parallel)
-        log.append({"kind": names.get(type(op).__name__, type(op).__name__), "va": va,
+        log.append({"kind": names.get(type(op).__name__, type(op).__name__), "va": va, "vt": vt,
                     "vr": volume(r.wrapped), "solids": count(r.wrapped, TopAbs_SOLID)})
         return r
 
     shapes.Shape._bool_op = bool_op
     orig_dprism = shapes.Mixin3D.dprism
 
+    depth = [0]
+
     def dprism(self: Any, *a: Any, **k: Any) -> Any:
-        log.append({"kind": "dprism"})
-        return orig_dprism(self, *a, **k)
+        if not depth[0]:
+            log.append({"kind": "dprism"})
+        depth[0] += 1
+        try:
+            return orig_dprism(self, *a, **k)
+        finally:
+            depth[0] -= 1
 
     shapes.Mixin3D.dprism = dprism
     out = sys.stdout
@@ -272,9 +280,7 @@ def occt_worker() -> None:
             rec.update({"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300]})
         finally:
             sys.stdout = out
-        # dprism logs once per call it makes, including CadQuery's own wire-to-face re-dispatch.
-        rec["calls"] = [c for i, c in enumerate(log) if not (c["kind"] == "dprism" and i and
-                                                               log[i - 1]["kind"] == "dprism")]
+        rec["calls"] = list(log)  # dprism logs only its outer invocation (CadQuery re-dispatches inside)
         rec["seconds"] = time.perf_counter() - t0
         out.write(TAG + json.dumps(rec) + "\n")
         out.flush()
@@ -346,7 +352,10 @@ class Worker:
         self.lines: queue.Queue[str | None] = queue.Queue()
 
     def _start(self) -> None:
-        env = {**os.environ, "PYTHONIOENCODING": "utf-8",
+        keep = ("PATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR",
+                "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS", "LANG", "LC_ALL", "HOME", "USERPROFILE",
+                "LOCALAPPDATA", "APPDATA", "VIRTUAL_ENV")
+        env = {**{k: v for k, v in os.environ.items() if k.upper() in keep}, "PYTHONIOENCODING": "utf-8",
                "PYTHONPATH": os.pathsep.join([str(ROOT / "environments" / "cad_spec"), str(ROOT / "scripts")])}
         self.proc = subprocess.Popen([sys.executable, __file__, "--worker", self.engine], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
@@ -390,6 +399,33 @@ class Worker:
 # Comparison (the probe's rule)
 # --------------------------------------------------------------------------
 
+SELECTION_TOL = 0.05  # mm: mesh centroids of one face move by far less; distinct faces differ by more
+
+
+def same_selections(per_level: list[list[str]]) -> bool:
+    """True when every level made the same selections: same selectors, same face kinds, centroids within
+    SELECTION_TOL (records read "faces('>Z'): kind@x,y,z;kind@x,y,z")."""
+    def parse(rec: str) -> tuple[str, list[tuple[str, tuple[float, ...]]]]:
+        head, _, body = rec.partition(": ")
+        faces = []
+        for item in filter(None, body.split(";")):
+            kind, at, xyz = item.partition("@")
+            faces.append((kind, tuple(float(v) for v in xyz.split(",")) if at else ()))
+        return head, faces
+
+    if len({len(lv) for lv in per_level}) != 1:
+        return False
+    for recs in zip(*per_level, strict=True):
+        parsed = [parse(r) for r in recs]
+        if len({(h, tuple(k for k, _ in f)) for h, f in parsed}) != 1:
+            return False
+        for faces in zip(*[f for _, f in parsed], strict=True):
+            if any(abs(a - b) > SELECTION_TOL for (_, c1) in faces for (_, c2) in faces
+                   for a, b in zip(c1, c2, strict=True)):
+                return False
+    return True
+
+
 def compare(occt: dict[str, Any], shim: dict[str, Any]) -> dict[str, Any]:
     """Outcome of one program: agree, flag, or a refusal / failure with its reason.
 
@@ -413,12 +449,15 @@ def compare(occt: dict[str, Any], shim: dict[str, Any]) -> dict[str, Any]:
         return {"outcome": "shim failed", "why": bad.get("error")}
     if len(levels) != 3:
         return {"outcome": "harness", "why": "missing levels"}
-    if len({tuple(lv["selections"]) for lv in levels}) != 1:
+    if not same_selections([lv["selections"] for lv in levels]):
         return {"outcome": "refused", "why": "selections change between levels"}
     disagree: list[str] = []
     refusals: list[str] = []
     flagged_calls: set[int] = set()
-    vmax = max([occt["volume"], *[lv["volume"] for lv in levels]])
+    # The probe's delivered scale: the final volume and every operand volume.
+    vmax = max([occt["volume"], *[lv["volume"] for lv in levels],
+                *[abs(e.get(k, 0.0)) for e in [*occt.get("calls", []), *[c for lv in levels for c in lv["calls"]]]
+                  for k in ("va", "vt")]])
     quantities: list[tuple[str, int, Quantity]] = [
         ("delivered volume", -1, Quantity(occt["volume"], tuple(lv["volume"] for lv in levels), 1e-9 * vmax))]
     if len({(lv["solids"], lv["cavities"]) for lv in levels}) != 1:
@@ -430,26 +469,33 @@ def compare(occt: dict[str, Any], shim: dict[str, Any]) -> dict[str, Any]:
               and all(o["kind"] == c[i]["kind"] for c in sc_ for i, o in enumerate(oc)))
     compared_calls = [i for i, o in enumerate(oc) if paired and o["kind"] in ("cut", "fuse")
                       and not any("unpaired" in c[i] for c in sc_)]
+    decided: set[int] = set()
     for i in compared_calls:
         o, per = oc[i], [c[i] for c in sc_]
-        big = max(o["va"], o["vr"], *[p["va"] for p in per], *[p["vr"] for p in per])
+        # The probe's scale: the largest of argument, tool and result volumes (dual_engine_probe.py).
+        big = max(abs(e.get(k, 0.0)) for e in (o, *per) for k in ("va", "vt", "vr"))
         quantities.append((f"call {i + 1} {o['kind']} volume change", i,
                            Quantity(o["vr"] - o["va"], tuple(p["vr"] - p["va"] for p in per), 1e-9 * big)))
         if len({p["solids"] for p in per}) != 1:
             refusals.append(f"twin solid count changes between levels at call {i + 1}")
-        elif o["solids"] != per[2]["solids"]:
-            disagree.append(f"call {i + 1} {o['kind']} solids {o['solids']} vs {per[2]['solids']}")
-            flagged_calls.add(i)
+        else:
+            decided.add(i)
+            if o["solids"] != per[2]["solids"]:
+                disagree.append(f"call {i + 1} {o['kind']} solids {o['solids']} vs {per[2]['solids']}")
+                flagged_calls.add(i)
     for name, idx, q in quantities:
         if not q.established:
             refusals.append(f"{name}: convergence ratio {q.ratio}")
-        elif not q.agrees:
-            disagree.append(f"{name}: OCCT {q.occt:.6f}, twin {q.ext:.6f} (E {q.err:.2e}, tol {q.tol:.2e})")
+        else:
             if idx >= 0:
-                flagged_calls.add(idx)
+                decided.add(idx)
+            if not q.agrees:
+                disagree.append(f"{name}: OCCT {q.occt:.6f}, twin {q.ext:.6f} (E {q.err:.2e}, tol {q.tol:.2e})")
+                if idx >= 0:
+                    flagged_calls.add(idx)
     outcome = "flag" if disagree else "refused" if refusals else "agree"
     return {"outcome": outcome, "why": "; ".join(disagree or refusals), "paired": paired,
-            "calls": len(compared_calls), "call_kinds": dict(Counter(oc[i]["kind"] for i in compared_calls)),
+            "calls": len(decided), "call_kinds": dict(Counter(oc[i]["kind"] for i in decided)),
             "flagged_calls": dict(Counter(oc[i]["kind"] for i in flagged_calls)),
             "refusals": refusals if disagree else [], "euler": levels[2]["euler"],
             "e_volume": quantities[0][2].err, "diff_volume": quantities[0][2].diff}
@@ -538,7 +584,8 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
     def settled(d: dict[str, str]) -> str:
         """A verdict counts only with its third truth and its blind review written down (ruling L2)."""
         v = d.get("verdict", "")
-        return v if v in VERDICTS and str(d.get("truth", "")).strip() and str(d.get("review", "")).strip() else ""
+        ok = all(isinstance(d.get(k), str) and d[k].strip() for k in ("truth", "review"))
+        return v if v in VERDICTS and ok else ""
 
     verdict = {r["pid"]: settled(adj.get(r["pid"], {})) for r in flags}
     group = {v: [r for r in flags if verdict[r["pid"]] == v] for v in VERDICTS}
@@ -642,7 +689,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     record = json.loads(heldout.read_text(encoding="utf-8"))
     rel = heldout.relative_to(ROOT).as_posix() if heldout.is_relative_to(ROOT) else str(heldout)
-    problems = check_manifest(record, rel) + check_frozen(record)
+    problems = check_manifest(record, rel)
+    problems = problems or check_frozen(record)
     if problems:
         print("refused: the frozen held-out list or the decision code changed")
         for p in problems:
@@ -650,8 +698,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     from importlib.metadata import version
 
-    label = (f"{rel}, blob {git_blobs([rel])[rel][:12]}; cadquery {version('cadquery')}, "
-             f"cadquery-ocp {version('cadquery-ocp')}, manifold3d {version('manifold3d')}")
+    engines = {m: version(m) for m in ("cadquery", "cadquery-ocp", "manifold3d")}
+    provenance = {"list": git_blobs([rel])[rel], "code": record["code"], "levels": list(LEVELS), "engines": engines}
+    label = f"{rel}, blob {provenance['list'][:12]}; " + ", ".join(f"{m} {v}" for m, v in engines.items())
     out = args.out or Path(tempfile.mkdtemp(prefix="answer-replay-")) / "answer-replay.md"
     sidecar = out.with_suffix(".jsonl")
     if out.suffix != ".md" or out.exists() or (sidecar.exists() and not args.rows) or (
@@ -665,6 +714,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.rows:
         raw = args.rows.read_bytes()
         rows = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line.strip()]
+        head = rows.pop(0) if rows and "provenance" in rows[0] else {}
+        if head.get("provenance") != provenance:
+            print("refused: the rows were produced by another list, decision code, levels or engine versions")
+            return 1
         want = {p.pid: len(p.answers) for p in progs}
         got = {r["pid"]: r["answers"] for r in rows}
         if len(got) != len(rows) or got != want:
@@ -677,7 +730,7 @@ def main(argv: list[str] | None = None) -> int:
         rows = static + run([p for p in progs if p.tier != "refused"], args.jobs)
     out.parent.mkdir(parents=True, exist_ok=True)
     if not args.rows:
-        data = "".join(json.dumps(r) + "\n" for r in rows).encode("utf-8")
+        data = "".join(json.dumps(r) + "\n" for r in [{"provenance": provenance}, *rows]).encode("utf-8")
         sidecar.write_bytes(data)
         label += f"; rows {sidecar.name} sha256 {hashlib.sha256(data).hexdigest()[:16]}"
     with out.open("w", encoding="utf-8", newline="\n") as f:

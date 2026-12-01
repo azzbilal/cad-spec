@@ -18,7 +18,8 @@ Scores are only comparable within one scorer version
 - New `scripts/answer_replay.py`: runs each distinct saved dev and train
   program through OCCT (with every `_bool_op` call recorded) and through
   the shim at 256, 512 and 1024 segments, and compares them with the
-  probe's rule unchanged (3 E + slack, refusal below ratio 2). Per D10 the
+  probe's tolerance and refusal rule (3 E + slack, refusal below ratio 2;
+  a flag outranks a refusal). Per D10 the
   volume change of each paired call, the delivered volume and the solid
   counts decide; the Euler characteristic is recorded only. Per D9 it is
   log only: no verdict, reward or recorded result changes.

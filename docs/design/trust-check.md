@@ -1341,6 +1341,24 @@ decided, not what the tolerance is:
 - Trust: the workers run saved model code in plain subprocesses (no sandbox on Windows).
   Each program already ran on this machine when the scorer built it.
 
+Review round 2 (the last; blind checker SHIP, Codex findings fixed after it and not
+reviewed again):
+
+- The slack scale is the probe's: the largest of argument, tool and result volumes per
+  call, and of the final and operand volumes for the delivered shape.
+- A call counts as compared only if one of its deciding quantities was compared.
+  Selections are compared by face kind and centroid within 0.05 mm, not as strings.
+- Rows carry their provenance (list blob, decision-code blobs, levels, engine versions)
+  and a re-render refuses rows from another run. The run stops on a bad list before it
+  hashes any listed file. Evidence must be non-blank strings.
+- The OCCT log keeps one `dprism` entry per call. Workers get a minimal environment, not
+  the caller's.
+- The shim refuses `first()`/`last()` of several faces, the legacy positional taper of
+  `cutBlind`, and outlines closer than 1e-3 mm; `union()` of one solid logs no fuse.
+- Left as is: a change of selections between levels refuses before the delivered solid
+  counts are compared (the twin built different geometry at each level); workers are not
+  sandboxed (see the trust note above).
+
 Coverage is part of the result. A refused or failed program says nothing about false
 flags, so the report gives compared answers over all held-out answers (unbuilt ones
 included) beside the rate.

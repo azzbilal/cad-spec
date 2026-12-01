@@ -56,6 +56,7 @@ def set_level(n: int) -> None:
     LOG.clear()
     REFUSED.clear()
     SELECTIONS.clear()
+    _SURFACES.clear()
 
 
 def _mf() -> Any:
@@ -385,7 +386,8 @@ class Solid(Shape):
         if any(c.volume() < 0 for c in comps):
             raise NotSupported("enclosed cavity")
         out = Solid([r] if len(comps) <= 1 else comps, ordered=len(comps) <= 1)
-        entry = {"kind": kind, "va": _volume(a_parts), "vr": r.volume(), "solids": _solid_count([r])}
+        entry = {"kind": kind, "va": _volume(a_parts), "vt": _volume(tool_parts), "vr": r.volume(),
+                 "solids": _solid_count([r])}
         if kind == "fuse" and args is None and len(self.parts) > 1:
             # CadQuery's Compound.fuse passes only the first child as the argument; the shim cannot know
             # which child that is, so this call is not compared (Codex r1).
@@ -680,9 +682,13 @@ class Workplane:
         return len(self.objects)
 
     def first(self) -> Workplane:
+        if len(self.objects) > 1 and any(isinstance(o, Face) for o in self.objects):
+            raise NotSupported("first() of several faces (CadQuery's face order is not reproduced)")
         return self.newObject(self.objects[0:1])
 
     def last(self) -> Workplane:
+        if len(self.objects) > 1 and any(isinstance(o, Face) for o in self.objects):
+            raise NotSupported("last() of several faces (CadQuery's face order is not reproduced)")
         return self.newObject(self.objects[-1:])
 
     def end(self, n: int = 1) -> Workplane:
@@ -1023,6 +1029,8 @@ class Workplane:
     def cutBlind(self, until: Any, clean: bool = True, both: bool = False, taper: Any = None) -> Workplane:  # noqa: N802
         if taper or clean is not True or not isinstance(until, (int, float)) or isinstance(until, bool):
             raise NotSupported("cutBlind(until/taper/clean)")
+        if not isinstance(both, bool):
+            raise NotSupported("cutBlind legacy positional taper")
         to_cut = self._extruded(float(until), both, for_cut=True)
         return self.newObject([self.findSolid().cut(to_cut)])
 
@@ -1072,7 +1080,9 @@ class Workplane:
         else:
             raise ValueError(f"Cannot union type '{type(toUnion)}'")
         base = self._find_solid(required=False)
-        if base is not None:
+        if base is not None and not new and len(base.parts) == 1:
+            r = base  # CadQuery returns the single solid without a _bool_op call
+        elif base is not None:
             r = base.fuse(*new)
         elif len(new) > 1:
             r = new[0].fuse(*new[1:])
@@ -1118,6 +1128,9 @@ def _check_nesting(loops: list[Loop]) -> None:
             small = min(areas[i], areas[j])
             if inter <= 1e-12 * small:
                 if (secs[i] + secs[j]).area() < areas[i] + areas[j] - 1e-9 * small:
+                    raise NotSupported("outlines touch")
+                grown = secs[i].offset(1e-3, m3.JoinType.Round)  # polygon sagitta at 1024 segments is below this
+                if (grown ^ secs[j]).area() > 0.0:
                     raise NotSupported("outlines touch")
                 continue
             if abs(inter - small) > 1e-9 * small:

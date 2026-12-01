@@ -145,7 +145,13 @@ def test_refusals() -> None:
                        ('result = cq.Workplane().pushPoints([(-10, 0), (10, 0)]).circle(2).extrude(3)',
                         "several disjoint profiles"),
                        ('result = cq.Workplane().rect(6, 4).transformed(rotate=(30, 0, 0)).extrude(3)',
-                        "extrusion direction")):
+                        "extrusion direction"),
+                       # Review round 2.
+                       ('result = cq.Workplane().box(20, 10, 4).faces().first()', "first() of several faces"),
+                       ('result = cq.Workplane().box(10, 10, 4).faces(">Z").workplane().rect(4, 4)'
+                        '.cutBlind(-2, True, 15.0)', "legacy positional taper"),
+                       ('result = cq.Workplane().box(20, 20, 4).faces(">Z").workplane()'
+                        '.pushPoints([(-2, 0), (2, 0)]).circle(2).cutBlind(-1)', "outlines touch")):
         try:
             run(code)
             check(f"refused: {what}", False, "no refusal")

@@ -126,6 +126,19 @@ def test_compare() -> None:
     s["levels"][1]["cavities"] = 1
     r = ar.compare(occt(1000.0), s)
     check("unstable topology alone is a refusal", r["outcome"] == "refused" and "topology" in r["why"], r)
+    # Review round 2: centroids within SELECTION_TOL are the same selection; a face swap is not.
+    near = [["faces('>Z'): plane@0.000,-1.108,2.000"], ["faces('>Z'): plane@0.000,-1.109,2.000"],
+            ["faces('>Z'): plane@0.000,-1.109,2.000"]]
+    check("a moving mesh centroid is the same selection", ar.same_selections(near))
+    swap = [near[0], near[1], ["faces('>Z'): plane@0.000,1.108,2.000"]]
+    check("a different face is a different selection", not ar.same_selections(swap))
+    # OCCT delta -4 + 4e-6; twin deltas converge to -4 with E 1e-6. Tol 3e-6 + 1e-9 x 5000 (tool) = 8e-6 > 4e-6;
+    # without the tool volume the scale would be 10 and the call would flag.
+    tw_v = (6.0 - 16e-6, 6.0 - 4e-6, 6.0 - 1e-6)
+    big = [[{"kind": "cut", "va": 10.0, "vt": 5000.0, "vr": v, "solids": 1}] for v in tw_v]
+    r = ar.compare(occt(6.0, calls=[{"kind": "cut", "va": 10.0, "vt": 5000.0, "vr": 6.0 + 4e-6, "solids": 1}]),
+                   shim([6.0 - 16e-6, 6.0 - 4e-6, 6.0 - 1e-6], calls=big))
+    check("slack scales with the tool volume, as in the probe", r["outcome"] == "agree" and r["calls"] == 1, r)
     check("OCCT harness failure is a harness outcome",
           ar.compare({"ok": False, "harness": "timeout"}, {})["outcome"] == "harness")
     check("occt failure", ar.compare({"ok": False, "error": "x"}, {})["outcome"] == "occt failed")
@@ -269,7 +282,7 @@ def test_render() -> None:
     check("independence note", "come from 5 distinct programs (the largest carries 5 answers)" in text, text)
     # Clopper-Pearson of 2 in 9, from the beta quantiles (scipy.stats.beta.ppf, outside this code).
     check("interval is Clopper-Pearson of 2 in 9", "0.0281 to 0.6001" in text, text)
-    bare = {k: {"verdict": v["verdict"]} for k, v in adj.items()}
+    bare = {k: {"verdict": v["verdict"], "truth": None, "review": None} for k, v in adj.items()}
     text2 = ar.render(rows, progs, "list", ar.Counter(), bare)
     check("a verdict without truth and review stays pending", "NOT FINAL: 3" in text2, text2)
     text = ar.render(rows, progs, "list", ar.Counter(), {})
