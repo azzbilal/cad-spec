@@ -39,7 +39,10 @@ piece for RL-environment and evaluation work.
   60 lines, and rewritten (never appended) at the end of every task.
   Sections: Now (branch, task, next step; at most 5 lines), Open PRs,
   Waiting on Bilal, Done (last 5; older ones go to LOG.md), Active traps
-  (at most 10 one-liners naming LESSONS.md ids), Updated.
+  (at most 10 one-liners naming LESSONS.md ids), Updated. Branches cut
+  before 1 December 2026 still track NOW.md: checking one out overwrites
+  the local copy and leaving it deletes it, so copy NOW.md out of the tree
+  before such a checkout and restore it after (L-020).
   `LESSONS.md` is tracked, one entry of at most 4 lines per problem (Cause,
   Fix, Guard). Never read it in full: search it by keyword when something
   fails. `LOG.md` is the archive, not read at start. `PROMISES.md` holds the

@@ -3,7 +3,8 @@
 The notes are the handoff between sessions. They only work while they stay
 short and clean, so this check fails when:
 
-- `NOW.md` (the hot shelf, git-ignored) is over 60 lines, or its "Active
+- `NOW.md` (the hot shelf, git-ignored) is over 60 lines or 6000 characters
+  (what the session-start hook loads), or its "Active
   traps" section has more than 10 entries, or a trap names no lesson id, an
   id that `LESSONS.md` does not hold, or a lesson whose Guard is not "none"
   (an enforced lesson is no longer a trap);
@@ -28,6 +29,9 @@ import sys
 from pathlib import Path
 
 NOW_MAX_LINES = 60
+# The agent-workshop session-start hook loads only the first 6000 characters
+# of NOW.md (hooks/session-start.mjs), about the 1,500-token handoff budget.
+NOW_MAX_CHARS = 6000
 TRAPS_MAX = 10
 LESSON_MAX_LINES = 4
 EXCLUDED = {"local.md"}
@@ -37,13 +41,15 @@ EM_DASH = chr(0x2014)
 _USERS = "Us" + "ers"
 HOME_PATH = re.compile(
     r"(?:\b[A-Z]:[\\/]+" + _USERS + r"[\\/]+[^\\/\s]+"  # C:\Users\name, C:/Users/name
-    r"|/[a-z]/" + _USERS + r"/[^/\s]+"  # /c/Users/name (Git Bash)
-    r"|(?<![\w.])/home/(?!runner/)[^/\s]+"  # /home/name (not the CI runner)
+    r"|(?<![\w./])/[a-z]/" + _USERS + r"/[^/\s]+"  # /c/Users/name (Git Bash)
+    r"|(?<![\w.])/home/(?!runner\b)[^/\s]+"  # /home/name (not the CI runner)
     r"|(?<![\w.])/" + _USERS + r"/[^/\s]+)",  # /Users/name (macOS)
     re.IGNORECASE,
 )
 LESSON_HEAD = re.compile(r"^## (L-\d{3}) \[[^\]]+\] \S")
-LESSON_LIKE = re.compile(r"^#+\s*L-\d")
+LESSON_LIKE = re.compile(r"^\s*#+\s*L-\d")
+HEADING = re.compile(r"^ {0,3}#{1,6}\s")
+GUARD_NONE = re.compile(r"^none\b", re.IGNORECASE)
 TRAP_ID = re.compile(r"\bL-\d{3}\b")
 BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
 
@@ -77,7 +83,7 @@ def check_lessons(path: Path) -> tuple[list[str], dict[str, bool]]:
         if lid in ids:
             problems.append(f"{where}: duplicate id {lid}")
         guard = next((line[len("Guard:"):].strip() for line in entry[1:] if line.startswith("Guard:")), "")
-        ids[lid] = guard.lower().startswith("none")
+        ids[lid] = bool(GUARD_NONE.match(guard))
         if len(entry) > LESSON_MAX_LINES:
             problems.append(f"{where}: {lid} has {len(entry)} lines (max {LESSON_MAX_LINES})")
         for field in ("Cause:", "Fix:", "Guard:"):
@@ -90,8 +96,8 @@ def _section(lines: list[str], title: str) -> list[str]:
     out: list[str] = []
     inside = False
     for line in lines:
-        if line.startswith("#"):
-            inside = line.lstrip("#").strip().lower().startswith(title.lower())
+        if HEADING.match(line):
+            inside = line.strip().lstrip("#").strip().lower().startswith(title.lower())
             continue
         if inside and line.strip():
             out.append(line)
@@ -100,9 +106,12 @@ def _section(lines: list[str], title: str) -> list[str]:
 
 def check_now(path: Path, lessons: dict[str, bool]) -> list[str]:
     problems: list[str] = []
-    lines = path.read_text(encoding="utf-8").splitlines()
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines()
     if len(lines) > NOW_MAX_LINES:
         problems.append(f"{path.name}: {len(lines)} lines (max {NOW_MAX_LINES})")
+    if len(text) > NOW_MAX_CHARS:
+        problems.append(f"{path.name}: {len(text)} characters (max {NOW_MAX_CHARS}, the session-start load)")
     traps = [line for line in _section(lines, "Active traps") if BULLET.match(line)]
     if len(traps) > TRAPS_MAX:
         problems.append(f"{path.name}: {len(traps)} active traps (max {TRAPS_MAX})")

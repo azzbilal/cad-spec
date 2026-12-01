@@ -104,7 +104,7 @@ Guard: none (active trap) until test_cq_shim.py (branch loop/answer-replay) is m
 ## L-020 [git, workshop] Untracking NOW.md makes checkouts overwrite or delete it
 Cause: branches that still track .workshop/NOW.md write it on checkout and delete it when you leave them.
 Fix: copy NOW.md outside the tree before every checkout and restore it after.
-Guard: none (active trap) until every branch descends from the commit that untracks it.
+Guard: CLAUDE.md notes paragraph (backup step); a trap until every branch descends from the untracking commit.
 
 ## L-021 [text, rule7] An em dash landed in a test file
 Cause: a literal em dash was typed into a test string.
