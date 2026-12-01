@@ -1,0 +1,525 @@
+{
+ "rulings": "L1 to L4, 1 December 2026 (docs/design/trust-check.md 9.10)",
+ "held_out": "every saved answer of the dev (eval) and train splits; test and replication sealed",
+ "code": {
+  "scripts/answer_replay.py": "15ac2b572e13e8087174c85ebb8c0650ab37e8b8",
+  "scripts/cq_shim.py": "3b34176db7904a72372220b9abd351ac2e0bdfdb",
+  "scripts/dual_engine_probe.py": "9b188801323309b670330acd371b5eddbde6909e",
+  "scripts/shim_coverage.py": "bfae4acf784509ad5c5a720b50a6e9558852f8db",
+  "environments/cad_spec/cad_spec/measure.py": "98576401fd8bd601236a631158bfe260eae9290e"
+ },
+ "answers": 11270,
+ "files": [
+  {
+   "path": "results/archive/0.3.0/20260923T141020Z_reference.jsonl",
+   "split": "eval",
+   "provider": "reference",
+   "answers": 150,
+   "blob": "887fd192e7d9cbf754d2d6e7388d3de82693492b"
+  },
+  {
+   "path": "results/archive/0.3.0/20260923T141032Z_parser-copy.jsonl",
+   "split": "eval",
+   "provider": "parser-copy",
+   "answers": 150,
+   "blob": "8aa93a92c2cee8d7aef4253b4de40bf25a86d94a"
+  },
+  {
+   "path": "results/archive/0.3.0/20260923T141039Z_parser-derive.jsonl",
+   "split": "eval",
+   "provider": "parser-derive",
+   "answers": 150,
+   "blob": "84633b26f5a2d43ea8e74527596c02502d45c914"
+  },
+  {
+   "path": "results/archive/0.3.0/20260923T141048Z_rev-a.jsonl",
+   "split": "eval",
+   "provider": "rev-a",
+   "answers": 30,
+   "blob": "93733679972775e26c7211112fc8ab2baa2d254b"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260923T164833Z_qwen2.5-coder_1.5b.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "00342b1062404b559b8a57bd080133ebc69b3ae0"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260924T002523Z_qwen_qwen3-30b-a3b-instruct-2507.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "e836cb770a7aa822a8cdb5b2be15d97d632c64f9"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260924T004105Z_qwen_qwen3-coder-30b-a3b-instruct.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "64c89617534f3631174cfa91fefbaadf33afe50c"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260924T005722Z_qwen_qwen3-235b-a22b-2507.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "1bbadb3dda8a15650fb4165b8a97a1545046e815"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260924T011250Z_qwen_qwen3-coder-next.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "c455d484b97496819059ce2af28e7015dd66c0c0"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260924T014246939577Z-b20c28_reference.jsonl",
+   "split": "eval",
+   "provider": "reference",
+   "answers": 150,
+   "blob": "077cd1c360cc4886c1aaac4a36a5e0a9e8ce5c2f"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260924T014255930125Z-a81d11_parser-copy.jsonl",
+   "split": "eval",
+   "provider": "parser-copy",
+   "answers": 150,
+   "blob": "e65e28eda58a7cb3df9f6c456a8a4e236e6513c4"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260924T014301005908Z-e85cef_parser-derive.jsonl",
+   "split": "eval",
+   "provider": "parser-derive",
+   "answers": 150,
+   "blob": "57e620951e5bf16d9421354c1d5e2652b9ffa7a7"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260924T014307308560Z-a7c484_parser-template.jsonl",
+   "split": "eval",
+   "provider": "parser-template",
+   "answers": 150,
+   "blob": "273fe623460de0004048672a6de5d1c1d5b6b229"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260924T014314840580Z-eab302_rev-a.jsonl",
+   "split": "eval",
+   "provider": "rev-a",
+   "answers": 30,
+   "blob": "6b5a88088d4fc7030b9f16dca29bddf0f78ec378"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260924T014436Z_meta-llama_llama-3.3-70b-instruct.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "213b6cd35c9b594fbd62bdeab338d75ce2d8a9a8"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260924T021321Z_google_gemma-3-27b-it.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "22d598f927636c077589ac37a29970b01898c445"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260924T025329Z_mistralai_mistral-small-3.2-24b-instruct.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "7f6609c07defba221d293506c78ec146a8284f27"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260924T030042Z_microsoft_phi-4.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "be2f74d90bcbb618e4a49093a30d7ee39b13dd14"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260924T031430Z_openai_gpt-4.1-nano.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "3198b4c024a69fd09ce5afa35044e60281eb6722"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260924T032121Z_openai_gpt-4o-mini.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "f0d67b8c927b8efb575881326b50247a537016fb"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260924T032942Z_meta-llama_llama-4-maverick.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "e0b817ec6ee090a8f689b595e17bf779deb3de35"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260924T034121Z_mistralai_codestral-2508.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "c8eca330ecc923667073789143eb6cad738cfcfc"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260924T034542Z_deepseek_deepseek-chat-v3-0324.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "4a00f3934ba8ed4e0b89bf3aab9ec40df0f7157f"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260924T074549092729Z-aa3b44_microsoft_phi-4.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 30,
+   "blob": "082d0b866ed3ae7ca5cd365113e7a2d068946ac8"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260924T074913223630Z-9a0d90_meta-llama_llama-3.1-8b-instruct.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "68579d8c80a533e3e9ddc2386d8e3edb12c0d3c4"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260924T145836816612Z-9a9e12_google_gemma-3-4b-it.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "54ebe177f431f11f3c403c0d8318215bdbcc7cb5"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260926T001320876412Z-c345d3_google_gemma-3-27b-it.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 120,
+   "blob": "d0ffaee6a49fcd8cc1872bd4d0e21ecc3fdcda5d"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260926T002324281551Z-25f31d_google_gemma-3-27b-it.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 120,
+   "blob": "fed6a097e3d3a4251972e79d9b550194bcd36b9c"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260926T003838370890Z-ae9892_mistralai_codestral-2508.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 120,
+   "blob": "2422b9fcbc1e73257fd182826d4815f294699699"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260926T004151434089Z-5a5d4e_mistralai_codestral-2508.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 120,
+   "blob": "0928337ee5b8283f8e042218727a1c676a751314"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260926T004555354593Z-4cd32c_meta-llama_llama-3.3-70b-instruct.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 120,
+   "blob": "5d58bdb4f0abdddd8dc8b05364e1a69531a42541"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260926T005944098825Z-c890bb_meta-llama_llama-3.3-70b-instruct.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 120,
+   "blob": "ed6fff94cb30de64519b50e2094550fe3e39f929"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260926T012438925915Z-de1074_mistralai_mistral-small-3.2-24b-instruct.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 120,
+   "blob": "32d772abd94c81f1443b86066b55d158c94f019d"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260926T013111810594Z-65787e_mistralai_mistral-small-3.2-24b-instruct.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 120,
+   "blob": "e2a0e6c5acc098b27cb3d2d7911218f469c5d9d6"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260926T014223057178Z-a081b6_openai_gpt-4o-mini.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 120,
+   "blob": "3a3c612c8fba951dbdbc2f4c7a3ebe2dfbff6331"
+  },
+  {
+   "path": "results/rescored/0.4.0/20260926T014710124476Z-a5aec3_openai_gpt-4o-mini.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 120,
+   "blob": "357a9229c11e14efabe01361ddd0b1aeaf5464b8"
+  },
+  {
+   "path": "results/runs/20260923T164833Z_qwen2.5-coder_1.5b.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "dd54d3b733df980fb95dcb09e772442fdc49c701"
+  },
+  {
+   "path": "results/runs/20260924T002523Z_qwen_qwen3-30b-a3b-instruct-2507.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "b8cb7f2c070b7cf8a46060865133a76305c2cf9c"
+  },
+  {
+   "path": "results/runs/20260924T004105Z_qwen_qwen3-coder-30b-a3b-instruct.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "56fe18c58506769be63cd4fe355c695ffe8c52f6"
+  },
+  {
+   "path": "results/runs/20260924T005722Z_qwen_qwen3-235b-a22b-2507.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "c8e607afeffc5d28ded9e5fa76372f13c139495b"
+  },
+  {
+   "path": "results/runs/20260924T011250Z_qwen_qwen3-coder-next.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "e4be3185a34d5c4fef942b1ff8a3b0094b2ca5d2"
+  },
+  {
+   "path": "results/runs/20260924T014246939577Z-b20c28_reference.jsonl",
+   "split": "eval",
+   "provider": "reference",
+   "answers": 150,
+   "blob": "e46c42fb1b06d69ad030829b7b91449513dd4004"
+  },
+  {
+   "path": "results/runs/20260924T014255930125Z-a81d11_parser-copy.jsonl",
+   "split": "eval",
+   "provider": "parser-copy",
+   "answers": 150,
+   "blob": "97c6b1bf04ea959e40d47f75f264a4f3aaae9c73"
+  },
+  {
+   "path": "results/runs/20260924T014301005908Z-e85cef_parser-derive.jsonl",
+   "split": "eval",
+   "provider": "parser-derive",
+   "answers": 150,
+   "blob": "155cb2d8531368dfeedfb92ed4f70a6780e41a60"
+  },
+  {
+   "path": "results/runs/20260924T014307308560Z-a7c484_parser-template.jsonl",
+   "split": "eval",
+   "provider": "parser-template",
+   "answers": 150,
+   "blob": "f6fd2fefcca7ce207d2fe3ac3911b9a7a61962eb"
+  },
+  {
+   "path": "results/runs/20260924T014314840580Z-eab302_rev-a.jsonl",
+   "split": "eval",
+   "provider": "rev-a",
+   "answers": 30,
+   "blob": "016c7560e248e8f94fdb1c9c9d53711e4c6bebfd"
+  },
+  {
+   "path": "results/runs/20260924T014436Z_meta-llama_llama-3.3-70b-instruct.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "380340af96be1b11d56da3bd1a36468f3e582cc5"
+  },
+  {
+   "path": "results/runs/20260924T021321Z_google_gemma-3-27b-it.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "e9dbc1d78e53bd5b82dbbbd1df2d50105f55ee03"
+  },
+  {
+   "path": "results/runs/20260924T025329Z_mistralai_mistral-small-3.2-24b-instruct.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "5305507872ff0e2c6dc1c40aac3557e70a3851f5"
+  },
+  {
+   "path": "results/runs/20260924T030042Z_microsoft_phi-4.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "1fb9f659385111a5b3994fdce645298b9ae7f9e9"
+  },
+  {
+   "path": "results/runs/20260924T031430Z_openai_gpt-4.1-nano.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "e433d18352a24400d7484f96f2c924814c5e50c5"
+  },
+  {
+   "path": "results/runs/20260924T032121Z_openai_gpt-4o-mini.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "aa442b93c786752c504d40fd467bd09f46957851"
+  },
+  {
+   "path": "results/runs/20260924T032942Z_meta-llama_llama-4-maverick.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "41a3c521cf5fb6dbc867100e888ae41516a2e828"
+  },
+  {
+   "path": "results/runs/20260924T034121Z_mistralai_codestral-2508.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "81c2fbd03413c4852164e258820e98f898d4d3e0"
+  },
+  {
+   "path": "results/runs/20260924T034542Z_deepseek_deepseek-chat-v3-0324.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "3269e80e4901b3c211f523cf1700ee8642ea276b"
+  },
+  {
+   "path": "results/runs/20260924T074549092729Z-aa3b44_microsoft_phi-4.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 30,
+   "blob": "1f7be46a2a69e0606e77ea0f15c94ef6d04b4d28"
+  },
+  {
+   "path": "results/runs/20260924T074913223630Z-9a0d90_meta-llama_llama-3.1-8b-instruct.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "ac215c27135bcaf2a9d53f049ac55bbf184dc707"
+  },
+  {
+   "path": "results/runs/20260924T145836816612Z-9a9e12_google_gemma-3-4b-it.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 150,
+   "blob": "4ed52b166cf03558a918b23481a70ef3fb269779"
+  },
+  {
+   "path": "results/runs/20260926T001320876412Z-c345d3_google_gemma-3-27b-it.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 120,
+   "blob": "e5d687f735dbaf86f3ddfd8c7ce1b5c434661d32"
+  },
+  {
+   "path": "results/runs/20260926T002324281551Z-25f31d_google_gemma-3-27b-it.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 120,
+   "blob": "55293c875ccb056d20f1e9432e82a55303c2d42d"
+  },
+  {
+   "path": "results/runs/20260926T003838370890Z-ae9892_mistralai_codestral-2508.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 120,
+   "blob": "4bdb678794e413be48e3de67807aa305cd530462"
+  },
+  {
+   "path": "results/runs/20260926T004151434089Z-5a5d4e_mistralai_codestral-2508.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 120,
+   "blob": "ef45b6d8eb9f34c8e67630028de3127d2d0b6ca8"
+  },
+  {
+   "path": "results/runs/20260926T004555354593Z-4cd32c_meta-llama_llama-3.3-70b-instruct.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 120,
+   "blob": "1e0c7ba025308119a10229402595575bc8d42b54"
+  },
+  {
+   "path": "results/runs/20260926T005944098825Z-c890bb_meta-llama_llama-3.3-70b-instruct.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 120,
+   "blob": "e4e4b8dc0df612ee36c179ddf69274f6a3f6f9fc"
+  },
+  {
+   "path": "results/runs/20260926T012438925915Z-de1074_mistralai_mistral-small-3.2-24b-instruct.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 120,
+   "blob": "da00c91caba8365a633b255e0d182dca76f502d1"
+  },
+  {
+   "path": "results/runs/20260926T013111810594Z-65787e_mistralai_mistral-small-3.2-24b-instruct.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 120,
+   "blob": "0737a7de1d83f138e81a20633f59570cd04b77a9"
+  },
+  {
+   "path": "results/runs/20260926T014223057178Z-a081b6_openai_gpt-4o-mini.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 120,
+   "blob": "d9b07338e08105df1aaf57fbd32d3ae404bb2425"
+  },
+  {
+   "path": "results/runs/20260926T014710124476Z-a5aec3_openai_gpt-4o-mini.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 120,
+   "blob": "1ddeee1d0598ae263d132835e33a830277d03253"
+  },
+  {
+   "path": "results/runs/20261004T142153317892Z-e3874a_parser-edit.jsonl",
+   "split": "train",
+   "provider": "parser-edit",
+   "answers": 200,
+   "blob": "fc3fdf355693fdfadb765239479d39899e750a26"
+  },
+  {
+   "path": "results/runs/20261004T142202786274Z-c185e0_parser-edit.jsonl",
+   "split": "eval",
+   "provider": "parser-edit",
+   "answers": 30,
+   "blob": "f316ba72d14982f1a765f538daefdd21b5aaec16"
+  },
+  {
+   "path": "results/training/screening/qwen3.5-9b-greedy.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 120,
+   "blob": "4d12e879a1987cde9bda2ae9e1616ee5e6afe596"
+  },
+  {
+   "path": "results/training/screening/qwen3.5-9b-t0.7-x8-2k.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 960,
+   "blob": "9fb3155149591493435613efd0d8fff371ee4a0e"
+  },
+  {
+   "path": "results/training/screening/qwen3.5-9b-t1.0-x8.jsonl",
+   "split": "eval",
+   "provider": "openai",
+   "answers": 960,
+   "blob": "598c3b79c4237b4fe2189f130ca753858fd38be7"
+  }
+ ]
+}
