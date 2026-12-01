@@ -34,9 +34,14 @@ piece for RL-environment and evaluation work.
 - Since v0.5.0, merged and unreleased: L5 M1 and the metrology reasoning
   layer (`research/`, `.claude/skills/cad-spec-*`, PR #36). See CHANGELOG
   "Unreleased".
-- Working notes for agents: `.workshop/NOW.md` (what is true now) and
-  `.workshop/PROMISES.md` (confirmed promises), loaded by the agent-workshop
-  plugin.
+- Working notes for agents, in `.workshop/`. `NOW.md` is the handoff: the
+  agent-workshop plugin loads it at session start. It is git-ignored, at most
+  60 lines, and rewritten (never appended) at the end of every task.
+  `LESSONS.md` is tracked, one entry of at most 4 lines per problem (Cause,
+  Fix, Guard). Never read it in full: search it by keyword when something
+  fails. `LOG.md` is the archive, not read at start. `PROMISES.md` holds the
+  confirmed promises. A lesson is an active trap in NOW.md only while nothing
+  enforces it. `python scripts/check_workshop_notes.py` checks the notes.
 
 ## Rules that are never broken
 
@@ -77,8 +82,10 @@ piece for RL-environment and evaluation work.
    `CHANGELOG.md`, and a change in meaning bumps `OBSERVATION_VERSION`. The
    exception does not cover `measure.py`, `rubric.py`, `environment.py`,
    `tasks.py` or any scorer version.
-6. **Git.** One branch per task, never commit on `main`, never push, merge,
-   rebase or force anything. Bilal pushes and opens the pull request. Leave
+6. **Git.** One branch per task, never commit on `main`, never merge, rebase
+   or force anything, never push to `main`. A loop may push its `loop/*`
+   branches and open the pull request (ruling L0, 1 December 2026); Bilal
+   merges. Any other branch: Bilal pushes and opens the pull request. Leave
    these untracked paths alone: `audit/scratch/run1-breps/`,
    `audit/scratch/run1-perturbations/`, `results/baselines.md`,
    `results/superseded/`.
@@ -140,11 +147,22 @@ ruff check scripts
 python scripts/test_rubric.py
 for t in scripts/test_*.py; do python "$t" > /dev/null || echo "FAILED $t"; done
 python scripts/check_release.py
+python scripts/check_workshop_notes.py
 ```
 
 A new script gets a self-test `scripts/test_<name>.py` that uses synthetic
 data, and a step in `.github/workflows/ci.yml`. Every user-visible change
 gets a `CHANGELOG.md` entry under "Unreleased".
+
+## Session budget
+
+- Plan each task to fit under 200k tokens of context.
+- At 250k: finish the current step, rewrite `.workshop/NOW.md`, send the
+  ping "lane1: clear me" (command in `.workshop/local.md`), and stop.
+- At 350k: stop at once.
+- Never compact.
+- If D: disappears or the usage limit hits, write the state to NOW.md (or,
+  if D: is gone, into the reply) and stop.
 
 ## Map
 
