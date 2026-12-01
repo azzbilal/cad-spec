@@ -49,6 +49,10 @@ piece for RL-environment and evaluation work.
    evaluated once. Never run a model on them, and never use them to choose a
    prompt, a threshold, a tolerance, a checkpoint or a task. Local
    deterministic code may read them. Develop on train and dev only.
+   Sealed (ruling L4, 1 December 2026): no new evaluation, replay, count
+   or scan opens the test or replication answers until the final honest
+   score. Existing record checks (manifest hashes, release checks, the
+   frozen comparison scripts) keep reading them unchanged.
 3. **Registered documents and results.** Files under `docs/experiments/` and
    `results/` are records. Never rewrite them. A correction is a dated
    section appended below, with the original text kept. Any change to a

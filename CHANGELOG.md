@@ -34,6 +34,13 @@ Scores are only comparable within one scorer version
 - Self-tests `scripts/test_cq_shim.py` and `scripts/test_answer_replay.py`
   (hand-derived volumes, faces, selectors, the comparison rule, the
   interval, the freeze and the counting) and two CI steps.
+- Result (trust-check.md 9.11): 5397 of 7010 held-out answers compared;
+  31 flags, all false (a twin defect: unfused `.add` stacks counted as one
+  solid); false-flag rate 0.0057, 95% interval 0.0039 to 0.0081; no real
+  OCCT failure found.
+- CLAUDE.md rule 2: test and replication answers are sealed for any new
+  evaluation, replay, count or scan until the final honest score (ruling
+  L4).
 
 ### CI: the kernel defect suite on OCCT 7.9.3 now blocks (`.github/workflows/ci.yml`)
 - The `pinned-validation` step that runs `scripts/kernel_defect_suite.py`

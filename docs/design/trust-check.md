@@ -1365,6 +1365,47 @@ included) beside the rate.
 Zero false flags on this set is evidence about plate answers of these splits, not about
 every part (P26).
 
+### 9.11 Replay result (2 December 2026)
+
+One run on the frozen list (`docs/experiments/answer-replay-heldout.json`, committed in
+5dde094 before the run), cadquery 2.8.0, cadquery-ocp 7.9.3.1.1, manifold3d 3.5.5,
+`--jobs 2`, 1277 s, run by Bilal in his own terminal. An earlier start (`--jobs 3`) was
+stopped by Claude Code for low system memory before it wrote anything; the code and the
+list did not change between the two.
+
+| Outcome | Programs | Answers |
+|---|---|---|
+| agree | 3169 | 5366 |
+| flag | 31 | 31 |
+| refused | 181 | 187 |
+| shim failed | 29 | 31 |
+| harness | 2 | 3 |
+
+Coverage: 5397 of 7010 held-out answers compared (77.0%); 1392 did not build in the
+scorer. Adjudication (L2): 0 true flags, 31 false flags, 0 unresolved. False-flag rate per
+saved answer (L3): 31 of 5397 = 0.0057, exact 95% interval 0.0039 to 0.0081.
+Per operation: cut 0 flagged of 4641 paired calls, fuse 0 of 81.
+
+All 31 flags have one cause, in the twin. Each program leaves N separate solids on the
+stack with `.add(...)` (N from 2 to 37), unfused and overlapping. OCCT counts N; the twin
+composes the stack (`Manifold.compose`, which unions overlapping inputs) and counts 1.
+Third truth: the count read from the source and the exact volume derived by hand, which
+equals OCCT's volume to a relative 5.4e-15 or better in all 31; a blind-checker review
+confirmed each one. Codex raised this exact defect in review round 1 ("count delivered
+stack solids without fusing them"); the fix was planned and left out of the patch by
+mistake, and the round-2 notes above did not list it. It is not fixed here: the code is
+frozen, and a fix chosen after seeing these flags would be fitted to the same parts
+(9.3). A next run on fresh held-out data should count the twin's delivered solids per
+stack object.
+
+What the claim covers. The 181 refused programs (86 with selections that change between
+mesh levels, the rest calls the shim does not model) and the 29 shim failures (25 CadQuery
+features the shim lacks, such as iterating or adding Workplanes, and 4 MemoryErrors while
+another job used the machine) were not compared; they are neither flags nor agreements.
+The rate is a statement about the 77% of held-out answers the twin could compare, which
+are not a random sample of all answers: programs the shim cannot model may behave
+differently. No real OCCT failure was found in this set.
+
 ## Appendix: raw probe output (copied before the probes were deleted)
 
 Boolean probes (`probe_case.py`, one process per case; `done` from
