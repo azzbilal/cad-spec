@@ -127,3 +127,5 @@ State file of the integrator loop. Untracked; not part of any PR.
 ##### Notes
 
 - No local training running at setup (GPU 0%, 57 MiB).
+- 2026-12-01 decision: PR #46 opened (handoff system, LESSONS.md, notes check); loop stopped at 2 open PRs; L4 (test and replication splits in the replay) asked
+- 2026-12-01 decision: L4 ruled (a) by Bilal; test and replication splits sealed until the final honest score.
