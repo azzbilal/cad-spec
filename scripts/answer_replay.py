@@ -5,8 +5,13 @@ until zero false flags are confirmed on held-out data. This script is that measu
 verdict, no reward and no recorded result: it reads saved answers and writes a report to a temporary
 folder (or --out).
 
-For every distinct program among the saved answers of the dev ("eval") and train splits (CLAUDE.md rule 2:
-test and replication files are skipped past their meta line), two worker processes run the same code:
+The held-out set (rulings L1 and L4, 1 December 2026; trust-check.md 9.10) is every saved answer of the dev
+("eval") and train splits: none was used to build, tune or fix the check (the 34 suite cases and the three
+occt-hunt parts are not saved answers). The test and replication splits are sealed until the final honest
+score. The list is frozen before the first run in `docs/experiments/answer-replay-heldout.json`: each file
+by its git blob id, plus the blob ids of the code that decides. A run opens only the files in that list and
+refuses to start if any blob id differs. For every distinct program among those answers, two worker
+processes run the same code:
 
 - OCCT: real CadQuery, as the scorer runs it (`cad_spec.measure._exec_result`, `_result_topods`), with
   `Shape._bool_op` wrapped to record every boolean call (kind, argument volume, result volume, solid count);
@@ -20,11 +25,15 @@ solid counts; the Euler characteristic and cavities are recorded only. Calls are
 kind; if the two call lists differ, the per-call comparison is refused and the delivered shape is still
 compared. A refusal is never counted as agreement.
 
-    python scripts/answer_replay.py --set tune               # report to a new temporary folder
-    python scripts/answer_replay.py --set holdout --out FILE.md --jobs 8
+Counting (rulings L2 and L3): a flag is a false flag only when a third truth (an exact volume or an SDF)
+and a blind-checker review say the answer's shape is right; a flag that cannot be settled is unresolved,
+reported on its own line and counted neither way. The headline is the false-flag rate per saved answer
+with its exact 95% Clopper-Pearson interval; per-operation counts are a secondary line. Adjudications are
+read from a JSON file (`--adjudication`); until every flag has one, the headline says it is not final.
 
-Which programs are in "tune" and "holdout" (a hash of the code text) and how flags are counted are open
-rulings (.workshop/DECISIONS.md, L1 to L3); see `bucket` and `render`.
+    python scripts/answer_replay.py --freeze                 # once, before the first run; never rewritten
+    python scripts/answer_replay.py --out FILE.md --jobs 4   # the run (report, plus FILE.jsonl rows)
+    python scripts/answer_replay.py --rows FILE.jsonl --adjudication ADJ.json --out FILE2.md   # re-render
 """
 
 from __future__ import annotations
@@ -51,7 +60,11 @@ ROOT = Path(__file__).resolve().parents[1]
 LEVELS = (256, 512, 1024)
 TIMEOUT_S = {"occt": 60.0, "shim": 180.0}
 TAG = "@@REPLAY "
-HOLDOUT_BUCKETS = 5     # pending ruling L1: one bucket in five is the tune set
+HELDOUT = ROOT / "docs" / "experiments" / "answer-replay-heldout.json"
+# The code that decides an outcome: frozen with the list, checked before every run.
+CODE_FILES = ("scripts/answer_replay.py", "scripts/cq_shim.py", "scripts/dual_engine_probe.py",
+              "scripts/shim_coverage.py", "environments/cad_spec/cad_spec/measure.py")
+VERDICTS = ("false flag", "true flag", "unresolved")
 
 
 # --------------------------------------------------------------------------
@@ -62,6 +75,7 @@ HOLDOUT_BUCKETS = 5     # pending ruling L1: one bucket in five is the tune set
 class Program:
     code: str
     tier: str
+    why: str = ""
     answers: list[dict[str, Any]] = field(default_factory=list)
 
     @property
@@ -69,21 +83,63 @@ class Program:
         return hashlib.sha256(self.code.encode("utf-8")).hexdigest()[:16]
 
 
-def bucket(code: str) -> str:
-    """Pending ruling L1: "tune" for one hash bucket in HOLDOUT_BUCKETS, else "holdout"."""
-    h = int(hashlib.sha256(code.encode("utf-8")).hexdigest()[:8], 16)
-    return "tune" if h % HOLDOUT_BUCKETS == 0 else "holdout"
+def git_blobs(paths: list[str], root: Path = ROOT) -> dict[str, str]:
+    """Git blob id of each working-tree file (line endings normalised as git stores them, so the id is the
+    same on Windows and Linux)."""
+    if not paths:
+        return {}
+    out = subprocess.run(["git", "hash-object", "--stdin-paths"], cwd=root, input="\n".join(paths) + "\n",
+                         capture_output=True, text=True, check=True).stdout.split()
+    return dict(zip(paths, out, strict=True))
 
 
-def programs(root: Path = ROOT) -> tuple[list[Program], Counter[str]]:
-    """Distinct programs of the built dev and train answers, each answer once (as shim_coverage counts)."""
+def freeze(root: Path = ROOT) -> dict[str, Any]:
+    """The held-out list (rulings L1, L4): every tracked dev and train answer file with its blob id and answer
+    count, and the blob ids of CODE_FILES. Only the meta line of a test or replication file is read, to
+    leave it out."""
+    import shim_coverage as sc
+
+    tracked = set(subprocess.run(["git", "ls-files", "results"], cwd=root, capture_output=True, text=True,
+                                 check=True).stdout.split())
+    entries = []
+    for path, meta in sc.answer_files(root):
+        rel = path.relative_to(root).as_posix()
+        if rel in tracked:
+            entries.append({"path": rel, "split": meta.get("split", ""), "provider": meta.get("provider", ""),
+                            "answers": sum(1 for _ in sc.answers(path))})
+    blobs = git_blobs([e["path"] for e in entries] + list(CODE_FILES), root)
+    for e in entries:
+        e["blob"] = blobs[e["path"]]
+    return {"rulings": "L1 to L4, 1 December 2026 (docs/design/trust-check.md 9.10)",
+            "held_out": "every saved answer of the dev (eval) and train splits; test and replication sealed",
+            "code": {f: blobs[f] for f in CODE_FILES},
+            "answers": sum(e["answers"] for e in entries), "files": entries}
+
+
+def check_frozen(record: dict[str, Any], root: Path = ROOT) -> list[str]:
+    """Problems that stop a run: any listed file or decision code whose blob id differs from the frozen one."""
+    want = {e["path"]: e["blob"] for e in record["files"]} | dict(record["code"])
+    missing = [p for p in want if not (root / p).is_file()]
+    have = git_blobs([p for p in want if p not in missing], root)
+    return [f"{p}: missing" for p in missing] + [f"{p}: blob {have[p][:12]} differs from the frozen "
+                                                  f"{want[p][:12]}" for p in have if have[p] != want[p]]
+
+
+def frozen_files(record: dict[str, Any], root: Path = ROOT) -> list[tuple[Path, dict[str, Any]]]:
+    return [(root / e["path"], {"split": e["split"], "provider": e["provider"]}) for e in record["files"]]
+
+
+def programs(root: Path = ROOT, files: list[tuple[Path, dict[str, Any]]] | None = None,
+             ) -> tuple[list[Program], Counter[str]]:
+    """Distinct programs of the built answers in `files` (default: every dev and train file), each answer
+    once (as shim_coverage counts)."""
     import shim_coverage as sc
 
     api = sc.cadquery_names()
     seen: set[tuple[str, ...]] = set()
     by_code: dict[str, Program] = {}
     skipped: Counter[str] = Counter()
-    files = sorted(sc.answer_files(root), key=lambda f: "rescored" in f[0].parts)
+    files = sorted(sc.answer_files(root) if files is None else files, key=lambda f: "rescored" in f[0].parts)
     for path, meta in files:
         for r in sc.answers(path):
             key = sc.answer_key(r)
@@ -97,8 +153,8 @@ def programs(root: Path = ROOT) -> tuple[list[Program], Counter[str]]:
             code = sc.code_of(str(r.get("completion") or ""))
             prog = by_code.get(code)
             if prog is None:
-                tier, _ = sc.classify(code, api)
-                prog = by_code[code] = Program(code, tier)
+                tier, reasons = sc.classify(code, api)
+                prog = by_code[code] = Program(code, tier, "; ".join(reasons))
             prog.answers.append({"split": meta.get("split", ""), "provider": meta.get("provider", ""),
                                  "file": path.relative_to(root).as_posix(), "key": list(key),
                                  "reward": r.get("reward"), "tier": r.get("tier"), "spec_id": r.get("spec_id")})
@@ -320,6 +376,7 @@ def compare(occt: dict[str, Any], shim: dict[str, Any]) -> dict[str, Any]:
     quantities.append(("delivered volume", Quantity(occt["volume"], tuple(lv["volume"] for lv in levels),
                                                     1e-9 * vmax)))
     disagree: list[str] = []
+    flagged_calls: set[int] = set()
     if occt["solids"] != levels[2]["solids"]:
         disagree.append(f"delivered solids {occt['solids']} vs {levels[2]['solids']}")
     oc, sc_ = occt.get("calls", []), [lv["calls"] for lv in levels]
@@ -336,18 +393,24 @@ def compare(occt: dict[str, Any], shim: dict[str, Any]) -> dict[str, Any]:
                 return {"outcome": "refused", "why": f"twin solid count changes between levels at call {i + 1}"}
             if o["solids"] != per[2]["solids"]:
                 disagree.append(f"call {i + 1} {o['kind']} solids {o['solids']} vs {per[2]['solids']}")
-    for name, q in quantities:
+                flagged_calls.add(i)
+    for qi, (name, q) in enumerate(quantities):
         if not q.established:
             return {"outcome": "refused", "why": f"{name}: convergence ratio {q.ratio}"}
         if not q.agrees:
             disagree.append(f"{name}: OCCT {q.occt:.6f}, twin {q.ext:.6f} (E {q.err:.2e}, tol {q.tol:.2e})")
+            if qi > 0:
+                flagged_calls.add(qi - 1)
+    kinds = Counter(o["kind"] for o in oc) if paired else Counter()
+    flagged = Counter(oc[i]["kind"] for i in flagged_calls)
     return {"outcome": "flag" if disagree else "agree", "why": "; ".join(disagree), "paired": paired,
-            "calls": len(oc) if paired else 0, "euler": levels[2]["euler"],
+            "calls": len(oc) if paired else 0, "call_kinds": dict(kinds), "flagged_calls": dict(flagged),
+            "euler": levels[2]["euler"],
             "e_volume": quantities[0][1].err, "diff_volume": quantities[0][1].diff}
 
 
 # --------------------------------------------------------------------------
-# Interval (pending ruling L3: exact Clopper-Pearson)
+# Interval (ruling L3: exact Clopper-Pearson, one unit per saved answer)
 # --------------------------------------------------------------------------
 
 def _binom_cdf(k: int, n: int, p: float) -> float:
@@ -415,63 +478,97 @@ def run(progs: list[Program], jobs: int, levels: tuple[int, ...] = LEVELS) -> li
                 w.close()
 
 
-def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped: Counter[str]) -> str:
+def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped: Counter[str],
+           adjudication: dict[str, dict[str, str]] | None = None) -> str:
+    """The report. Rulings L2 (a false flag needs a third truth and a blind review; unresolved is counted
+    neither way) and L3 (Clopper-Pearson per saved answer; per-operation counts secondary)."""
+    adj = adjudication or {}
     by_pid = {p.pid: p for p in progs}
-    out = Counter(r["outcome"] for r in rows)
+
+    def answers(rs: list[dict[str, Any]]) -> int:
+        return sum(r["answers"] for r in rs)
+
     compared = [r for r in rows if r["outcome"] in ("agree", "flag")]
     flags = [r for r in compared if r["outcome"] == "flag"]
-    n_ans = sum(r["answers"] for r in compared)
-    k_ans = sum(r["answers"] for r in flags)
-    n_calls = sum(r.get("calls", 0) for r in compared)
+    verdict = {r["pid"]: adj.get(r["pid"], {}).get("verdict", "") for r in flags}
+    group = {v: [r for r in flags if verdict[r["pid"]] == v] for v in VERDICTS}
+    pending = [r for r in flags if verdict[r["pid"]] not in VERDICTS]
+    n_all, n_cmp = answers(rows), answers(compared)
+    biggest = max((r["answers"] for r in rows), default=0)
     lines = [
         "# Dual-engine replay of saved answers",
         "",
-        "Generated by `scripts/answer_replay.py` (design note `docs/design/trust-check.md`, section 9; ruling D9:",
-        "log only). Saved answers of the dev and train splits that built in the scorer; each distinct program",
-        f"run once by OCCT and by the manifold3d shim at {LEVELS} segments. Set: {label}.",
+        "Generated by `scripts/answer_replay.py` (design note `docs/design/trust-check.md`, sections 9 and 9.10;",
+        "ruling D9: log only). Held-out set (rulings L1, L4): every saved answer of the dev and train splits,",
+        f"frozen by blob id ({label}). Each distinct program run once by OCCT and by the manifold3d shim at",
+        f"{LEVELS} segments; tolerance 3 E + 1e-9 x volume, refusal below convergence ratio 2.",
         "",
         "| Outcome | Programs | Answers |",
         "|---|---|---|",
     ]
     for name in ("agree", "flag", "refused", "shim failed", "occt failed", "harness"):
         rs = [r for r in rows if r["outcome"] == name]
-        lines.append(f"| {name} | {len(rs)} | {sum(r['answers'] for r in rs)} |")
-    lines += ["", "Flags among compared programs (exact Clopper-Pearson, 95%; pending ruling L3). Unadjudicated",
-              "flags are counted as false flags (pending ruling L2), so the rate is an upper bound.", "",
-              "| Unit | Flags | Compared | Rate | 95% interval |", "|---|---|---|---|---|"]
-    for unit, k, n in (("distinct program", len(flags), len(compared)), ("answer", k_ans, n_ans)):
-        lo, hi = clopper_pearson(k, n)
-        rate = f"{k / n:.4f}" if n else "n/a"
-        lines.append(f"| {unit} | {k} | {n} | {rate} | {lo:.4f} to {hi:.4f} |")
-    lines += ["", f"Paired boolean calls compared: {n_calls}; programs with calls paired: "
-              f"{sum(1 for r in compared if r.get('paired'))} of {len(compared)}.", ""]
+        lines.append(f"| {name} | {len(rs)} | {answers(rs)} |")
+    cov = f"{n_cmp / n_all:.1%}" if n_all else "n/a"
+    lines += ["", f"Coverage: {n_cmp} of {n_all} held-out answers compared ({cov}); the rest were refused or "
+              "failed and say nothing about false flags.", ""]
+    k = answers(group["false flag"]) + answers(pending)
+    n = n_cmp - answers(group["unresolved"])
+    lo, hi = clopper_pearson(k, n)
+    rate = f"{k / n:.4f}" if n else "n/a"
+    if pending:
+        lines.append(f"NOT FINAL: {len(pending)} flagged programs ({answers(pending)} answers) await adjudication "
+                     "(ruling L2). They are counted as false flags below, so the rate is an upper bound.")
+    else:
+        lines.append("Every flag is adjudicated (ruling L2).")
+    lines += ["", "| Unit | False flags | Compared, less unresolved | Rate | 95% exact interval |",
+              "|---|---|---|---|---|",
+              f"| saved answer | {k} | {n} | {rate} | {lo:.4f} to {hi:.4f} |", "",
+              f"Flags: {len(group['true flag'])} true (the third truth says OCCT's shape is wrong), "
+              f"{len(group['false flag'])} false, {len(group['unresolved'])} unresolved "
+              f"({answers(group['unresolved'])} answers, counted neither way), {len(pending)} pending.", ""]
+    kinds: Counter[str] = Counter()
+    flagged: Counter[str] = Counter()
+    for r in compared:
+        kinds.update(r.get("call_kinds", {}))
+        flagged.update(r.get("flagged_calls", {}))
+    per_op = ", ".join(f"{kd} {flagged[kd]} flagged of {kinds[kd]}" for kd in sorted(kinds)) or "none paired"
+    lines += [f"Per operation (secondary, ruling L3; paired boolean calls in compared programs): {per_op}.",
+              f"Programs with calls paired: {sum(1 for r in compared if r.get('paired'))} of {len(compared)}.", "",
+              f"Independence: the {n_all} answers come from {len(rows)} distinct programs (the largest carries "
+              f"{biggest} answers). Answers that share a program are not independent; the interval treats each "
+              "saved answer as one unit, as ruling L3 asks.", ""]
     for name in ("flag", "refused", "shim failed", "occt failed", "harness"):
         rs = [r for r in rows if r["outcome"] == name]
         if not rs:
             continue
         lines += [f"## {name} ({len(rs)})", ""]
         if name == "flag":
-            lines += ["| Program | Answers | First answer | What disagrees |", "|---|---|---|---|"]
+            lines += ["| Program | Answers | First answer | What disagrees | Adjudication |", "|---|---|---|---|---|"]
             for r in rs:
                 a = by_pid[r["pid"]].answers[0]
+                d = adj.get(r["pid"], {})
+                note = f"{d.get('verdict', 'pending')}: {d.get('truth', '')} {d.get('review', '')}".strip()
                 lines.append(f"| `{r['pid']}` | {r['answers']} | {a['file']} {a['spec_id']} r{a['key'][3]} | "
-                             f"{r['why']} |")
+                             f"{r['why']} | {note} |")
         else:
             reasons = Counter(str(r["why"])[:120] for r in rs)
             lines += ["| Reason | Programs |", "|---|---|"]
-            lines += [f"| {why} | {n} |" for why, n in reasons.most_common(25)]
+            lines += [f"| {why} | {c} |" for why, c in reasons.most_common(25)]
         lines.append("")
-    lines += [f"Answers not replayed: {dict(skipped)}. Outcome counts: {dict(out)}.", ""]
+    lines += [f"Answers not replayed: {dict(skipped)}.", ""]
     return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--worker", choices=("occt", "shim"), help=argparse.SUPPRESS)
-    ap.add_argument("--set", choices=("tune", "holdout"), help="which hash bucket to run (ruling L1)")
+    ap.add_argument("--freeze", action="store_true", help="write the held-out list (once; refuses to overwrite)")
+    ap.add_argument("--heldout", type=Path, default=HELDOUT, help="frozen held-out list")
     ap.add_argument("--out", type=Path, help="markdown path (default: a new temporary folder)")
     ap.add_argument("--jobs", type=int, default=4)
-    ap.add_argument("--limit", type=int, default=0, help="first N programs only (development)")
+    ap.add_argument("--rows", type=Path, help="re-render saved rows (.jsonl) instead of running")
+    ap.add_argument("--adjudication", type=Path, help="JSON: program id -> {verdict, truth, review} (ruling L2)")
     args = ap.parse_args(argv)
     if args.worker == "occt":
         occt_worker()
@@ -479,24 +576,44 @@ def main(argv: list[str] | None = None) -> int:
     if args.worker == "shim":
         shim_worker()
         return 0
-    if args.set is None:
-        ap.error("--set is required")
-    progs, skipped = programs()
-    static_refused = [p for p in progs if p.tier == "refused"]
-    chosen = [p for p in progs if p.tier != "refused" and bucket(p.code) == args.set]
-    chosen.sort(key=lambda p: p.pid)
-    if args.limit:
-        chosen = chosen[:args.limit]
-    skipped["statically refused programs (all sets)"] = len(static_refused)
+    heldout = args.heldout.resolve()
+    if args.freeze:
+        if heldout.exists():
+            print(f"refused: {heldout} exists; a frozen list is never rewritten")
+            return 1
+        record = freeze()
+        heldout.parent.mkdir(parents=True, exist_ok=True)
+        with heldout.open("w", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(record, indent=1) + "\n")
+        print(f"froze {len(record['files'])} files, {record['answers']} answers: {heldout}")
+        return 0
+    record = json.loads(heldout.read_text(encoding="utf-8"))
+    problems = check_frozen(record)
+    if problems:
+        print("refused: the frozen held-out list or the decision code changed")
+        for p in problems:
+            print(" -", p)
+        return 1
+    rel = heldout.relative_to(ROOT).as_posix() if heldout.is_relative_to(ROOT) else str(heldout)
+    label = f"{rel}, blob {git_blobs([rel])[rel][:12]}" if heldout.is_relative_to(ROOT) else rel
+    adjudication = json.loads(args.adjudication.read_text(encoding="utf-8")) if args.adjudication else {}
+    progs, skipped = programs(ROOT, frozen_files(record))
+    progs.sort(key=lambda p: p.pid)
     t0 = time.perf_counter()
-    rows = run(chosen, args.jobs)
+    if args.rows:
+        rows = [json.loads(line) for line in args.rows.read_text(encoding="utf-8").splitlines() if line.strip()]
+    else:
+        static = [{"pid": p.pid, "tier": p.tier, "answers": len(p.answers), "outcome": "refused",
+                   "why": f"static: {p.why}"} for p in progs if p.tier == "refused"]
+        rows = static + run([p for p in progs if p.tier != "refused"], args.jobs)
     out = args.out or Path(tempfile.mkdtemp(prefix="answer-replay-")) / "answer-replay.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", encoding="utf-8", newline="\n") as f:
-        f.write(render(rows, chosen, args.set, skipped))
-    with out.with_suffix(".jsonl").open("w", encoding="utf-8", newline="\n") as f:
-        for r in rows:
-            f.write(json.dumps(r) + "\n")
+        f.write(render(rows, progs, label, skipped, adjudication))
+    if not args.rows:
+        with out.with_suffix(".jsonl").open("w", encoding="utf-8", newline="\n") as f:
+            for r in rows:
+                f.write(json.dumps(r) + "\n")
     print(" ".join(f"{k}: {v}" for k, v in Counter(r["outcome"] for r in rows).items()),
           f"({len(rows)} programs, {time.perf_counter() - t0:.0f} s)")
     print(f"report: {out}")

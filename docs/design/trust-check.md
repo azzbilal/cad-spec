@@ -1288,6 +1288,42 @@ Limits. The twins were written by hand for these 32 cases, and the role of each 
 (`DEFECTIVE_CALL`) is a hand ruling. E is an estimate from three levels, not a bound.
 The numbers come from one Windows machine.
 
+### 9.10 Replay rulings L1 to L4 encoded (1 December 2026)
+
+Bilal's rulings for the saved-answer replay (D9's held-out confirmation), encoded in
+`scripts/answer_replay.py` before its first run.
+
+- **L1 (held out).** Every saved answer that was not used to build, tune or fix the
+  dual-engine check. The 34 suite cases and the three occt-hunt parts are not saved
+  answers, and no saved answer was run through the shim or the replay before the list
+  was frozen (self-tests use synthetic programs only). One disclosure:
+  `scripts/shim_coverage.py` read the dev and train answers' code with `ast`, never ran
+  it, to count which CadQuery calls the shim must cover (9.6). The list is frozen in
+  `docs/experiments/answer-replay-heldout.json`: each tracked answer file by its git blob
+  id and answer count, plus the blob ids of the decision code (`answer_replay.py`,
+  `cq_shim.py`, `dual_engine_probe.py`, `shim_coverage.py`, `measure.py`). It is
+  committed and pushed before the first run; a run refuses to start if any blob id
+  differs, so the rule cannot change after the outcome is seen.
+- **L2 (false flag).** A flag is a false flag when a third truth (an exact volume or an
+  SDF volume) and a blind-checker review say the answer's shape, as OCCT built it, is
+  right. When the third truth says OCCT's shape is wrong, the flag is a true flag. A flag
+  that cannot be settled is unresolved: reported on its own line and counted neither
+  way (out of the numerator and the denominator). Until every flag is adjudicated the
+  report says NOT FINAL and counts pending flags as false (an upper bound).
+- **L3 (interval).** The headline is the false-flag rate per saved answer with its exact
+  95% Clopper-Pearson interval. Per-operation counts (paired cut and fuse calls,
+  compared and flagged) are a secondary line. Answers that share a program are not
+  independent; the report states how many distinct programs carry the answers.
+- **L4 (splits).** Held out means dev and train only. The test and replication splits
+  stay sealed: never used for anything until the final honest score. The freeze reads
+  only the meta line of a test or replication file, to leave it out; a run opens only
+  the files in the frozen list.
+
+Coverage is part of the result. A refused or failed program says nothing about false
+flags, so the report gives compared answers over all held-out answers beside the rate.
+Zero false flags on this set is evidence about plate answers of these splits, not about
+every part (P26).
+
 ## Appendix: raw probe output (copied before the probes were deleted)
 
 Boolean probes (`probe_case.py`, one process per case; `done` from

@@ -7,7 +7,12 @@
 - clopper_pearson(): closed forms at the ends, 1 - (0.025)^(1/n) for 0 of n and its mirror;
 - the answer walk: only built dev ("eval") and train answers are replayed; test files, unbuilt answers and
   re-scored copies are skipped; equal code is one program;
-- bucket(): deterministic, about one program in five in the tune set;
+- freeze() and check_frozen() (rulings L1, L4): only tracked dev and train files are listed, by git blob id
+  with their answer counts; a changed answer file or decision file stops the run; a run reads only the
+  listed files, so a sealed test file is never opened for answers;
+- render() (rulings L2, L3): the per-answer headline with every flag adjudicated (false flags counted,
+  unresolved counted neither way, true flags in the denominator), the NOT FINAL upper bound while a flag
+  is pending, coverage, and the per-operation secondary line. Expected numbers are set by the rows;
 - end to end: three synthetic programs through both worker processes (agree, OCCT failure, refusal) and
   the report (LF only, no em dash).
 
@@ -18,6 +23,7 @@ from __future__ import annotations
 
 import json
 import math
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -80,6 +86,8 @@ def test_compare() -> None:
     r = ar.compare(occt(1000.0, calls=[{"kind": "cut", "va": 1012.0, "vr": 1000.0, "solids": 1}]),
                    shim(levels(1000.0, c), calls=tw))
     check("paired call volume change flags", r["outcome"] == "flag" and "call 1 cut" in r["why"], r)
+    check("the flagged call is counted by kind", r["flagged_calls"] == {"cut": 1} and r["call_kinds"] == {"cut": 1},
+          r)
     r = ar.compare(occt(1000.0, calls=[{"kind": "fuse", "va": 1010.0, "vr": 1000.0, "solids": 1}]),
                    shim(levels(1000.0, c), calls=tw))
     check("kinds differ: unpaired, delivered still compared", r["outcome"] == "agree" and not r["paired"], r)
@@ -140,11 +148,81 @@ def test_programs() -> None:
         check("re-scored copy skipped", skipped["re-scored copy"] == 1, skipped)
 
 
-def test_bucket() -> None:
-    codes = [f"result = {i}\n" for i in range(2000)]
-    tune = sum(ar.bucket(c) == "tune" for c in codes)
-    check("about one in five in tune", 300 <= tune <= 500, tune)
-    check("deterministic", all(ar.bucket(c) == ar.bucket(c) for c in codes[:50]))
+def git(root: Path, *args: str) -> None:
+    subprocess.run(["git", "-c", "core.autocrlf=false", *args], cwd=root, check=True, capture_output=True)
+
+
+def test_freeze() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        git(root, "init", "-q")
+        write(root, "runs/a.jsonl", "eval", [rec("a", "s1", PLATE), rec("a", "s2", PLATE)])
+        write(root, "runs/b.jsonl", "train", [rec("b", "s1", PLATE)])
+        write(root, "runs/t.jsonl", "test", [rec("t", "s1", "import cadquery as cq\nresult = 7\n")])
+        write(root, "runs/u.jsonl", "eval", [rec("u", "s1", PLATE)])      # untracked: not a record
+        for f in ar.CODE_FILES:
+            (root / f).parent.mkdir(parents=True, exist_ok=True)
+            (root / f).write_text(f"# {f}\n", encoding="utf-8")
+        git(root, "add", "results/runs/a.jsonl", "results/runs/b.jsonl", "results/runs/t.jsonl")
+        record = ar.freeze(root)
+        paths = [e["path"] for e in record["files"]]
+        check("freeze lists the tracked dev and train files only", paths == ["results/runs/a.jsonl",
+                                                                              "results/runs/b.jsonl"], paths)
+        check("freeze counts answers", [e["answers"] for e in record["files"]] == [2, 1] and record["answers"] == 3,
+              record)
+        blob = subprocess.run(["git", "hash-object", "results/runs/a.jsonl"], cwd=root, capture_output=True,
+                              text=True, check=True).stdout.strip()
+        check("freeze stores the git blob id", record["files"][0]["blob"] == blob, record["files"][0])
+        check("freeze stores every decision file", sorted(record["code"]) == sorted(ar.CODE_FILES), record["code"])
+        check("unchanged tree passes", ar.check_frozen(record, root) == [], ar.check_frozen(record, root))
+        progs, _ = ar.programs(root, ar.frozen_files(record, root))
+        files = {a["file"] for p in progs for a in p.answers}
+        check("a run reads only the listed files", files == {"results/runs/a.jsonl", "results/runs/b.jsonl"}, files)
+        with (root / "results/runs/a.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec("a", "s9", PLATE)) + "\n")
+        bad = ar.check_frozen(record, root)
+        check("a changed answer file stops the run", len(bad) == 1 and "a.jsonl" in bad[0], bad)
+        (root / ar.CODE_FILES[1]).write_text("# changed\n", encoding="utf-8")
+        check("a changed decision file stops the run", len(ar.check_frozen(record, root)) == 2)
+        (root / "results/runs/b.jsonl").unlink()
+        check("a missing file stops the run", any("missing" in x for x in ar.check_frozen(record, root)))
+
+
+def row(pid: str, outcome: str, answers: int, **kw: Any) -> dict[str, Any]:
+    return {"pid": pid, "tier": "core", "answers": answers, "outcome": outcome, "why": kw.pop("why", "x"), **kw}
+
+
+def test_render() -> None:
+    rows = [row("p_agree", "agree", 3, paired=True, calls=2, call_kinds={"cut": 2}, flagged_calls={}),
+            row("p_false", "flag", 2, paired=True, calls=1, call_kinds={"cut": 1}, flagged_calls={"cut": 1}),
+            row("p_unres", "flag", 1, paired=True, calls=1, call_kinds={"fuse": 1}, flagged_calls={"fuse": 1}),
+            row("p_true", "flag", 4, paired=False, calls=0, call_kinds={}, flagged_calls={}),
+            row("p_ref", "refused", 5, why="static: imports OCP")]
+    progs = []
+    for r in rows:
+        p = ar.Program(r["pid"], "core")
+        p.answers.append({"file": "results/runs/x.jsonl", "spec_id": "s", "key": ["r", "L1", "s", "0", "0"]})
+        progs.append(p)
+    by = {p.code: p.pid for p in progs}
+    for r in rows:
+        r["pid"] = by[r["pid"]]
+    adj = {by["p_false"]: {"verdict": "false flag", "truth": "exact volume 1000", "review": "blind checker"},
+           by["p_unres"]: {"verdict": "unresolved"}, by["p_true"]: {"verdict": "true flag"}}
+    text = ar.render(rows, progs, "list", ar.Counter(), adj)
+    # Compared answers 3 + 2 + 1 + 4 = 10 of 15; false flags 2; unresolved 1 leaves 9 in the denominator.
+    check("final headline: 2 false of 9", "| saved answer | 2 | 9 | 0.2222 |" in text, text)
+    check("final: every flag adjudicated", "Every flag is adjudicated" in text and "NOT FINAL" not in text)
+    check("coverage 10 of 15", "Coverage: 10 of 15 held-out answers compared (66.7%)" in text, text)
+    check("flag split", "1 true" in text and "1 false" in text and "1 unresolved (1 answers" in text, text)
+    check("per operation", "cut 1 flagged of 3, fuse 1 flagged of 1" in text, text)
+    check("independence note", "come from 5 distinct programs (the largest carries 5 answers)" in text, text)
+    lo, hi = ar.clopper_pearson(2, 9)
+    check("interval is Clopper-Pearson of 2 in 9", f"{lo:.4f} to {hi:.4f}" in text, (lo, hi))
+    text = ar.render(rows, progs, "list", ar.Counter(), {})
+    # Pending flags count as false: 2 + 1 + 4 = 7 of 10, upper bound.
+    check("pending: upper bound 7 of 10", "| saved answer | 7 | 10 | 0.7000 |" in text and "NOT FINAL: 3" in text,
+          text)
+    check("report LF only and no em dash", "\r" not in text and chr(0x2014) not in text)
 
 
 def test_end_to_end() -> None:
@@ -166,7 +244,7 @@ def test_end_to_end() -> None:
 
 
 def main() -> int:
-    for t in (test_compare, test_interval, test_programs, test_bucket, test_end_to_end):
+    for t in (test_compare, test_interval, test_programs, test_freeze, test_render, test_end_to_end):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run
