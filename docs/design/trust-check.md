@@ -1398,6 +1398,17 @@ frozen, and a fix chosen after seeing these flags would be fitted to the same pa
 (9.3). A next run on fresh held-out data should count the twin's delivered solids per
 stack object.
 
+Evidence: `docs/experiments/answer-replay-run1/` holds the run's report, its rows
+(`answer-replay.jsonl`, sha256 d7f99243483a48e2 in its LF form as stored by git), the
+adjudication file and the adjudicated report (`--rows` plus `--adjudication`). The
+hand-derived volumes are in the blind-checker review, summarised above.
+
+Review of the PR (Codex, after the run) found more twin defects of the same family, open
+for the next run and not fixed here: cuts on an unfused stack union the base first;
+`.solids().first()` on unordered results; per-operation totals drop decided calls of
+refused programs; vertex deduplication uses a relative tolerance; adjudications bind to
+the program id, not to the flagged discrepancy; and the workers are not sandboxed.
+
 What the claim covers. The 181 refused programs (86 with selections that change between
 mesh levels, the rest calls the shim does not model) and the 29 shim failures (25 CadQuery
 features the shim lacks, such as iterating or adding Workplanes, and 4 MemoryErrors while
