@@ -5,6 +5,19 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### Agent notes: handoff, lessons and a notes check (`.workshop/`, `scripts/`, CLAUDE.md; no package or scorer change)
+- `.workshop/NOW.md` is now the git-ignored handoff (at most 60 lines,
+  rewritten every task). `.workshop/LESSONS.md` (tracked) holds one entry
+  of at most 4 lines per problem: Cause, Fix and Guard.
+- New `scripts/check_workshop_notes.py` with self-test
+  `scripts/test_check_workshop_notes.py` and a CI step in job `test`. It
+  fails on a NOW.md over 60 lines, more than 10 active traps, a trap that
+  names an unknown or already guarded lesson, a lesson over 4 lines or
+  without Guard, and an em dash or home-folder path in the notes.
+- CLAUDE.md rule 6 (ruling L0, 1 December 2026): a loop may push its
+  `loop/*` branches and open the pull request; Bilal merges; never push to
+  `main`. A session budget section is added.
+
 ### Dual-engine probe: manifold3d against OCCT (`scripts/`, docs; no package or scorer change)
 - New `scripts/dual_engine_probe.py` (prototype). For every boolean of
   the kernel defect suite, the operands are rebuilt in manifold3d from the

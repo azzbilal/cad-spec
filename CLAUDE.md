@@ -37,6 +37,9 @@ piece for RL-environment and evaluation work.
 - Working notes for agents, in `.workshop/`. `NOW.md` is the handoff: the
   agent-workshop plugin loads it at session start. It is git-ignored, at most
   60 lines, and rewritten (never appended) at the end of every task.
+  Sections: Now (branch, task, next step; at most 5 lines), Open PRs,
+  Waiting on Bilal, Done (last 5; older ones go to LOG.md), Active traps
+  (at most 10 one-liners naming LESSONS.md ids), Updated.
   `LESSONS.md` is tracked, one entry of at most 4 lines per problem (Cause,
   Fix, Guard). Never read it in full: search it by keyword when something
   fails. `LOG.md` is the archive, not read at start. `PROMISES.md` holds the
