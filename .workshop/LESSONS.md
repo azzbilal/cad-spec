@@ -110,3 +110,8 @@ Guard: CLAUDE.md notes paragraph (backup step); a trap until every branch descen
 Cause: a literal em dash was typed into a test string.
 Fix: build the character with chr(0x2014); no em dash in code, docs, notes or commits.
 Guard: CLAUDE.md rule 7; scripts/check_workshop_notes.py for the notes.
+
+## L-022 [gh, pr] A PR opened with a stale body after the body-file write failed
+Cause: the write of the body file and `gh pr create --body-file` ran in one parallel batch; the write failed, the PR used the old file.
+Fix: write the body file, confirm it, then push and create in a later step; `gh pr edit N --body-file` repairs it.
+Guard: none (active trap).
