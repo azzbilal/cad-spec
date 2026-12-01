@@ -17,13 +17,18 @@ processes run the same code:
   `Shape._bool_op` wrapped to record every boolean call (kind, argument volume, result volume, solid count);
 - the shim: `scripts/cq_shim.py` installed as `cadquery`, at the three meshing levels of the probe.
 
-The comparison rule is the probe's, unchanged (scripts/dual_engine_probe.py, section 9.1): Richardson
+The tolerance and refusal rule are the probe's (scripts/dual_engine_probe.py, section 9.1): Richardson
 extrapolation over 256, 512 and 1024 segments, tolerance 3 E + 1e-9 x volume, refusal when the observed
 convergence ratio is below 2 or the twin's topology or selections change between levels. Per ruling D10
 the deciding quantities are the volume change of each paired boolean call, the delivered volume, and the
-solid counts; the Euler characteristic and cavities are recorded only. Calls are paired by order and
-kind; if the two call lists differ, the per-call comparison is refused and the delivered shape is still
-compared. A refusal is never counted as agreement.
+solid counts; the Euler characteristic and cavities are recorded only. As in the probe, a flag outranks a
+refusal. Calls are paired by index when both engines logged the same kinds in the same order; if the call
+lists differ, only the delivered shape is compared (the probe has the construction and never meets this
+case). A refusal is never counted as agreement.
+
+Trust: the workers run saved model code in plain subprocesses (no sandbox on Windows). Every program in
+the list already ran on this machine when the scorer built it (`reuse` mode), so the replay adds no new
+code; it is still model code, and the run belongs on a machine where that is acceptable.
 
 Counting (rulings L2 and L3): a flag is a false flag only when a third truth (an exact volume or an SDF)
 and a blind-checker review say the answer's shape is right; a flag that cannot be settled is unresolved,
@@ -125,6 +130,35 @@ def check_frozen(record: dict[str, Any], root: Path = ROOT) -> list[str]:
                                                   f"{want[p][:12]}" for p in have if have[p] != want[p]]
 
 
+def check_manifest(record: dict[str, Any], rel: str, root: Path = ROOT) -> list[str]:
+    """Problems with the list itself: not committed or changed since HEAD, a decision file missing from it,
+    or an entry that is not a dev or train file (its meta line is re-read; nothing else of it is)."""
+    import shim_coverage as sc
+
+    problems = []
+    git = ["git", "-c", "core.quotepath=off"]
+    if subprocess.run([*git, "ls-files", "--error-unmatch", rel], cwd=root, capture_output=True).returncode:
+        problems.append(f"{rel}: not committed")
+    elif subprocess.run([*git, "diff", "--quiet", "HEAD", "--", rel], cwd=root, capture_output=True).returncode:
+        problems.append(f"{rel}: changed since HEAD")
+    if set(record.get("code", {})) != set(CODE_FILES):
+        problems.append(f"{rel}: decision files {sorted(record.get('code', {}))} are not {sorted(CODE_FILES)}")
+    for e in record["files"]:
+        path = root / e["path"]
+        if e.get("split") not in sc.SPLITS:
+            problems.append(f"{e['path']}: split {e.get('split')!r} is sealed or unknown")
+        elif path.is_file():
+            with path.open(encoding="utf-8") as fh:
+                first = fh.readline()
+            try:
+                split = json.loads(first).get("meta", {}).get("split")
+            except json.JSONDecodeError:
+                split = None
+            if split != e["split"]:
+                problems.append(f"{e['path']}: meta split {split!r} differs from the list's {e['split']!r}")
+    return problems
+
+
 def frozen_files(record: dict[str, Any], root: Path = ROOT) -> list[tuple[Path, dict[str, Any]]]:
     return [(root / e["path"], {"split": e["split"], "provider": e["provider"]}) for e in record["files"]]
 
@@ -134,6 +168,9 @@ def programs(root: Path = ROOT, files: list[tuple[Path, dict[str, Any]]] | None 
     """Distinct programs of the built answers in `files` (default: every dev and train file), each answer
     once (as shim_coverage counts)."""
     import shim_coverage as sc
+
+    sys.path.insert(0, str(ROOT / "environments" / "cad_spec"))
+    from cad_spec.measure import extract_code
 
     api = sc.cadquery_names()
     seen: set[tuple[str, ...]] = set()
@@ -147,10 +184,12 @@ def programs(root: Path = ROOT, files: list[tuple[Path, dict[str, Any]]] | None 
                 skipped["re-scored copy"] += 1
                 continue
             seen.add(key)
+            if str(r.get("spec_id", "")).startswith(("test-", "rep-")):
+                raise ValueError(f"{path}: answer of a sealed split ({r.get('spec_id')})")
             if not sc.built(r):
                 skipped["did not build in the scorer"] += 1
                 continue
-            code = sc.code_of(str(r.get("completion") or ""))
+            code = extract_code(str(r.get("completion") or ""))  # the scorer's own extraction
             prog = by_code.get(code)
             if prog is None:
                 tier, reasons = sc.classify(code, api)
@@ -352,7 +391,14 @@ class Worker:
 # --------------------------------------------------------------------------
 
 def compare(occt: dict[str, Any], shim: dict[str, Any]) -> dict[str, Any]:
-    """Outcome of one program: agree, flag, or a refusal / failure with its reason."""
+    """Outcome of one program: agree, flag, or a refusal / failure with its reason.
+
+    As in the probe (dual_engine_probe.py), every quantity that can be compared is compared, and a flag
+    outranks a refusal: a disagreement found on one quantity is not hidden because another quantity's
+    meshing error is not established. Calls are paired by index when both engines logged the same kinds in
+    the same order at every level; within a paired list only cut and fuse entries that neither side marks
+    "unpaired" are compared (a dprism entry is skipped on its own). When the call lists differ, only the
+    delivered shape is compared (the probe has the construction and never meets this case)."""
     from dual_engine_probe import Quantity
 
     if occt.get("harness") or shim.get("harness"):
@@ -369,44 +415,44 @@ def compare(occt: dict[str, Any], shim: dict[str, Any]) -> dict[str, Any]:
         return {"outcome": "harness", "why": "missing levels"}
     if len({tuple(lv["selections"]) for lv in levels}) != 1:
         return {"outcome": "refused", "why": "selections change between levels"}
-    if len({(lv["solids"], lv["cavities"]) for lv in levels}) != 1:
-        return {"outcome": "refused", "why": "twin topology changes between levels"}
-    quantities: list[tuple[str, Quantity]] = []
-    vmax = max([occt["volume"], *[lv["volume"] for lv in levels]])
-    quantities.append(("delivered volume", Quantity(occt["volume"], tuple(lv["volume"] for lv in levels),
-                                                    1e-9 * vmax)))
     disagree: list[str] = []
+    refusals: list[str] = []
     flagged_calls: set[int] = set()
-    if occt["solids"] != levels[2]["solids"]:
+    vmax = max([occt["volume"], *[lv["volume"] for lv in levels]])
+    quantities: list[tuple[str, int, Quantity]] = [
+        ("delivered volume", -1, Quantity(occt["volume"], tuple(lv["volume"] for lv in levels), 1e-9 * vmax))]
+    if len({(lv["solids"], lv["cavities"]) for lv in levels}) != 1:
+        refusals.append("twin topology changes between levels")
+    elif occt["solids"] != levels[2]["solids"]:
         disagree.append(f"delivered solids {occt['solids']} vs {levels[2]['solids']}")
     oc, sc_ = occt.get("calls", []), [lv["calls"] for lv in levels]
-    paired = (len({len(c) for c in sc_}) == 1 and len(oc) == len(sc_[0])
-              and all(o["kind"] == s["kind"] for o, s in zip(oc, sc_[0], strict=True))
-              and all(o["kind"] in ("cut", "fuse") and "unpaired" not in s for o, s in zip(oc, sc_[0], strict=True)))
-    if paired:
-        for i, o in enumerate(oc):
-            per = [c[i] for c in sc_]
-            big = max(o["va"], o["vr"], *[p["va"] for p in per], *[p["vr"] for p in per])
-            quantities.append((f"call {i + 1} {o['kind']} volume change",
-                               Quantity(o["vr"] - o["va"], tuple(p["vr"] - p["va"] for p in per), 1e-9 * big)))
-            if len({p["solids"] for p in per}) != 1:
-                return {"outcome": "refused", "why": f"twin solid count changes between levels at call {i + 1}"}
-            if o["solids"] != per[2]["solids"]:
-                disagree.append(f"call {i + 1} {o['kind']} solids {o['solids']} vs {per[2]['solids']}")
-                flagged_calls.add(i)
-    for qi, (name, q) in enumerate(quantities):
+    paired = (all(len(c) == len(oc) for c in sc_)
+              and all(o["kind"] == c[i]["kind"] for c in sc_ for i, o in enumerate(oc)))
+    compared_calls = [i for i, o in enumerate(oc) if paired and o["kind"] in ("cut", "fuse")
+                      and not any("unpaired" in c[i] for c in sc_)]
+    for i in compared_calls:
+        o, per = oc[i], [c[i] for c in sc_]
+        big = max(o["va"], o["vr"], *[p["va"] for p in per], *[p["vr"] for p in per])
+        quantities.append((f"call {i + 1} {o['kind']} volume change", i,
+                           Quantity(o["vr"] - o["va"], tuple(p["vr"] - p["va"] for p in per), 1e-9 * big)))
+        if len({p["solids"] for p in per}) != 1:
+            refusals.append(f"twin solid count changes between levels at call {i + 1}")
+        elif o["solids"] != per[2]["solids"]:
+            disagree.append(f"call {i + 1} {o['kind']} solids {o['solids']} vs {per[2]['solids']}")
+            flagged_calls.add(i)
+    for name, idx, q in quantities:
         if not q.established:
-            return {"outcome": "refused", "why": f"{name}: convergence ratio {q.ratio}"}
-        if not q.agrees:
+            refusals.append(f"{name}: convergence ratio {q.ratio}")
+        elif not q.agrees:
             disagree.append(f"{name}: OCCT {q.occt:.6f}, twin {q.ext:.6f} (E {q.err:.2e}, tol {q.tol:.2e})")
-            if qi > 0:
-                flagged_calls.add(qi - 1)
-    kinds = Counter(o["kind"] for o in oc) if paired else Counter()
-    flagged = Counter(oc[i]["kind"] for i in flagged_calls)
-    return {"outcome": "flag" if disagree else "agree", "why": "; ".join(disagree), "paired": paired,
-            "calls": len(oc) if paired else 0, "call_kinds": dict(kinds), "flagged_calls": dict(flagged),
-            "euler": levels[2]["euler"],
-            "e_volume": quantities[0][1].err, "diff_volume": quantities[0][1].diff}
+            if idx >= 0:
+                flagged_calls.add(idx)
+    outcome = "flag" if disagree else "refused" if refusals else "agree"
+    return {"outcome": outcome, "why": "; ".join(disagree or refusals), "paired": paired,
+            "calls": len(compared_calls), "call_kinds": dict(Counter(oc[i]["kind"] for i in compared_calls)),
+            "flagged_calls": dict(Counter(oc[i]["kind"] for i in flagged_calls)),
+            "refusals": refusals if disagree else [], "euler": levels[2]["euler"],
+            "e_volume": quantities[0][2].err, "diff_volume": quantities[0][2].diff}
 
 
 # --------------------------------------------------------------------------
@@ -464,8 +510,7 @@ def run(progs: list[Program], jobs: int, levels: tuple[int, ...] = LEVELS) -> li
             shim = ws.run({"id": p.pid, "code": p.code, "levels": list(levels)}) if occt.get("ok") else {}
         finally:
             pool.put((wo, ws))
-        res = compare(occt, shim) if occt.get("ok") else {"outcome": "occt failed",
-                                                          "why": occt.get("error") or occt.get("harness")}
+        res = compare(occt, shim)
         return {"pid": p.pid, "tier": p.tier, "answers": len(p.answers), **res,
                 "occt_seconds": occt.get("seconds"), "shim_seconds": shim.get("seconds")}
 
@@ -490,7 +535,12 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
 
     compared = [r for r in rows if r["outcome"] in ("agree", "flag")]
     flags = [r for r in compared if r["outcome"] == "flag"]
-    verdict = {r["pid"]: adj.get(r["pid"], {}).get("verdict", "") for r in flags}
+    def settled(d: dict[str, str]) -> str:
+        """A verdict counts only with its third truth and its blind review written down (ruling L2)."""
+        v = d.get("verdict", "")
+        return v if v in VERDICTS and str(d.get("truth", "")).strip() and str(d.get("review", "")).strip() else ""
+
+    verdict = {r["pid"]: settled(adj.get(r["pid"], {})) for r in flags}
     group = {v: [r for r in flags if verdict[r["pid"]] == v] for v in VERDICTS}
     pending = [r for r in flags if verdict[r["pid"]] not in VERDICTS]
     n_all, n_cmp = answers(rows), answers(compared)
@@ -509,9 +559,11 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
     for name in ("agree", "flag", "refused", "shim failed", "occt failed", "harness"):
         rs = [r for r in rows if r["outcome"] == name]
         lines.append(f"| {name} | {len(rs)} | {answers(rs)} |")
-    cov = f"{n_cmp / n_all:.1%}" if n_all else "n/a"
-    lines += ["", f"Coverage: {n_cmp} of {n_all} held-out answers compared ({cov}); the rest were refused or "
-              "failed and say nothing about false flags.", ""]
+    unbuilt = skipped.get("did not build in the scorer", 0)
+    cov = f"{n_cmp / (n_all + unbuilt):.1%}" if n_all + unbuilt else "n/a"
+    lines += ["", f"Coverage: {n_cmp} of {n_all + unbuilt} held-out answers compared ({cov}); {unbuilt} did not "
+              "build in the scorer and the rest were refused or failed; none of those says anything about "
+              "false flags.", ""]
     k = answers(group["false flag"]) + answers(pending)
     n = n_cmp - answers(group["unresolved"])
     lo, hi = clopper_pearson(k, n)
@@ -533,6 +585,7 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
         kinds.update(r.get("call_kinds", {}))
         flagged.update(r.get("flagged_calls", {}))
     per_op = ", ".join(f"{kd} {flagged[kd]} flagged of {kinds[kd]}" for kd in sorted(kinds)) or "none paired"
+    per_op += " (flagged calls of any verdict)"
     lines += [f"Per operation (secondary, ruling L3; paired boolean calls in compared programs): {per_op}.",
               f"Programs with calls paired: {sum(1 for r in compared if r.get('paired'))} of {len(compared)}.", "",
               f"Independence: the {n_all} answers come from {len(rows)} distinct programs (the largest carries "
@@ -588,32 +641,47 @@ def main(argv: list[str] | None = None) -> int:
         print(f"froze {len(record['files'])} files, {record['answers']} answers: {heldout}")
         return 0
     record = json.loads(heldout.read_text(encoding="utf-8"))
-    problems = check_frozen(record)
+    rel = heldout.relative_to(ROOT).as_posix() if heldout.is_relative_to(ROOT) else str(heldout)
+    problems = check_manifest(record, rel) + check_frozen(record)
     if problems:
         print("refused: the frozen held-out list or the decision code changed")
         for p in problems:
             print(" -", p)
         return 1
-    rel = heldout.relative_to(ROOT).as_posix() if heldout.is_relative_to(ROOT) else str(heldout)
-    label = f"{rel}, blob {git_blobs([rel])[rel][:12]}" if heldout.is_relative_to(ROOT) else rel
+    from importlib.metadata import version
+
+    label = (f"{rel}, blob {git_blobs([rel])[rel][:12]}; cadquery {version('cadquery')}, "
+             f"cadquery-ocp {version('cadquery-ocp')}, manifold3d {version('manifold3d')}")
+    out = args.out or Path(tempfile.mkdtemp(prefix="answer-replay-")) / "answer-replay.md"
+    sidecar = out.with_suffix(".jsonl")
+    if out.suffix != ".md" or out.exists() or (sidecar.exists() and not args.rows) or (
+            out.resolve().is_relative_to(ROOT / "results")):
+        print(f"refused: --out must be a new .md file outside results/ (and {sidecar.name} must not exist)")
+        return 1
     adjudication = json.loads(args.adjudication.read_text(encoding="utf-8")) if args.adjudication else {}
     progs, skipped = programs(ROOT, frozen_files(record))
     progs.sort(key=lambda p: p.pid)
     t0 = time.perf_counter()
     if args.rows:
-        rows = [json.loads(line) for line in args.rows.read_text(encoding="utf-8").splitlines() if line.strip()]
+        raw = args.rows.read_bytes()
+        rows = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line.strip()]
+        want = {p.pid: len(p.answers) for p in progs}
+        got = {r["pid"]: r["answers"] for r in rows}
+        if len(got) != len(rows) or got != want:
+            print("refused: the rows do not match the frozen list (programs or answer counts differ)")
+            return 1
+        label += f"; rows {args.rows.name} sha256 {hashlib.sha256(raw).hexdigest()[:16]}"
     else:
         static = [{"pid": p.pid, "tier": p.tier, "answers": len(p.answers), "outcome": "refused",
                    "why": f"static: {p.why}"} for p in progs if p.tier == "refused"]
         rows = static + run([p for p in progs if p.tier != "refused"], args.jobs)
-    out = args.out or Path(tempfile.mkdtemp(prefix="answer-replay-")) / "answer-replay.md"
     out.parent.mkdir(parents=True, exist_ok=True)
+    if not args.rows:
+        data = "".join(json.dumps(r) + "\n" for r in rows).encode("utf-8")
+        sidecar.write_bytes(data)
+        label += f"; rows {sidecar.name} sha256 {hashlib.sha256(data).hexdigest()[:16]}"
     with out.open("w", encoding="utf-8", newline="\n") as f:
         f.write(render(rows, progs, label, skipped, adjudication))
-    if not args.rows:
-        with out.with_suffix(".jsonl").open("w", encoding="utf-8", newline="\n") as f:
-            for r in rows:
-                f.write(json.dumps(r) + "\n")
     print(" ".join(f"{k}: {v}" for k, v in Counter(r["outcome"] for r in rows).items()),
           f"({len(rows)} programs, {time.perf_counter() - t0:.0f} s)")
     print(f"report: {out}")

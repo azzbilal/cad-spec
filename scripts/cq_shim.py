@@ -293,11 +293,16 @@ def _prism(loops: list[Loop], z0: float, z1: float, n: int) -> Any:
     if len(side):
         a = np.array([s[0] for s in segs])
         b = np.array([s[1] for s in segs])
-        q = cent[side, :2]
         ab = b - a
-        t = np.clip(((q[:, None, :] - a[None]) * ab[None]).sum(-1) / (ab * ab).sum(-1)[None], 0.0, 1.0)
-        dist = np.linalg.norm(q[:, None, :] - (a[None] + t[..., None] * ab[None]), axis=-1)
-        fid[side] = np.array(ids, dtype=np.uint64)[dist.argmin(axis=1)]
+        ab2 = (ab * ab).sum(-1)[None]
+        id_arr = np.array(ids, dtype=np.uint64)
+        step = max(1, 2_000_000 // max(1, len(segs)))     # about 32 MB per temporary
+        for k in range(0, len(side), step):
+            rows = side[k:k + step]
+            q = cent[rows, :2]
+            t = np.clip(((q[:, None, :] - a[None]) * ab[None]).sum(-1) / ab2, 0.0, 1.0)
+            dist = np.linalg.norm(q[:, None, :] - (a[None] + t[..., None] * ab[None]), axis=-1)
+            fid[rows] = id_arr[dist.argmin(axis=1)]
     return m3.Manifold(m3.Mesh64(vp, tv, face_id=fid))
 
 
@@ -377,8 +382,15 @@ class Solid(Shape):
         else:
             raise NotSupported(f"boolean {kind}")
         comps = [c for c in r.decompose() if abs(c.volume()) > 0]
+        if any(c.volume() < 0 for c in comps):
+            raise NotSupported("enclosed cavity")
         out = Solid([r] if len(comps) <= 1 else comps, ordered=len(comps) <= 1)
-        LOG.append({"kind": kind, "va": _volume(a_parts), "vr": r.volume(), "solids": _solid_count([r])})
+        entry = {"kind": kind, "va": _volume(a_parts), "vr": r.volume(), "solids": _solid_count([r])}
+        if kind == "fuse" and args is None and len(self.parts) > 1:
+            # CadQuery's Compound.fuse passes only the first child as the argument; the shim cannot know
+            # which child that is, so this call is not compared (Codex r1).
+            entry["unpaired"] = True
+        LOG.append(entry)
         return out
 
     def cut(self, *tools: Solid) -> Solid:
@@ -876,7 +888,8 @@ class Workplane:
                 raise NotSupported("selector object")
             faces = _select_faces(faces, selector)
         SELECTIONS.append(f"faces({selector!r}): " + ";".join(
-            f"{f.kind}@{f.centre[0]:.3f},{f.centre[1]:.3f},{f.centre[2]:.3f}" for f in faces))
+            f"{f.kind}@" + ",".join(f"{(round(float(c), 3) + 0.0) or 0.0:.3f}" for c in f.centre[:3])
+            for f in faces))
         return self.newObject(faces)
 
     def vertices(self, selector: Any = None, tag: Any = None) -> Workplane:
@@ -993,8 +1006,13 @@ class Workplane:
         r = self._extruded(float(until), both)
         return self._combine([r], combine)
 
-    def _extruded(self, distance: float, both: bool) -> Solid:
+    def _extruded(self, distance: float, both: bool, for_cut: bool = False) -> Solid:
         plane, loops = self._pending_faces()
+        if not np.allclose(self.plane.zDir, plane.zDir, atol=1e-9):
+            raise NotSupported("extrusion direction differs from the profile's plane")
+        if (both or not for_cut) and _has_disjoint_outlines(loops):
+            # CadQuery extrudes each profile on its own (and fuses both directions per profile).
+            raise NotSupported("several disjoint profiles in one extrude")
         local = _prism(loops, 0.0, distance, SEGMENTS)
         s1 = Solid([_placed(local, plane, plane.origin)])
         if not both:
@@ -1005,7 +1023,7 @@ class Workplane:
     def cutBlind(self, until: Any, clean: bool = True, both: bool = False, taper: Any = None) -> Workplane:  # noqa: N802
         if taper or clean is not True or not isinstance(until, (int, float)) or isinstance(until, bool):
             raise NotSupported("cutBlind(until/taper/clean)")
-        to_cut = self._extruded(float(until), both)
+        to_cut = self._extruded(float(until), both, for_cut=True)
         return self.newObject([self.findSolid().cut(to_cut)])
 
     def cutThruAll(self, clean: bool = True, taper: float = 0) -> Workplane:  # noqa: N802
@@ -1035,7 +1053,9 @@ class Workplane:
         return self.newObject([solid.cut(*tools)])
 
     def translate(self, vec: Any) -> Workplane:
-        return self.newObject([o.translate(vec) if isinstance(o, Solid) else o for o in self.objects])
+        if any(not isinstance(o, Solid) for o in self.objects):
+            raise NotSupported("translate of a selection that is not solids")
+        return self.newObject([o.translate(vec) for o in self.objects])
 
     def union(self, toUnion: Any = None, clean: bool = True, glue: bool = False, tol: Any = None) -> Workplane:  # noqa: N803
         if clean is not True or glue or tol:
@@ -1074,6 +1094,16 @@ class Workplane:
         else:
             raise ValueError(f"Cannot cut type '{type(toCut)}'")
         return self.newObject([base.cut(*tools)])
+
+
+def _has_disjoint_outlines(loops: list[Loop]) -> bool:
+    """True when some outline lies outside the first one (a second profile, not a hole)."""
+    if len(loops) < 2:
+        return False
+    m3 = _mf()
+    secs = [m3.CrossSection([[(float(x), float(y)) for x, y in lp.points(256)]], m3.FillRule.NonZero)
+            for lp in loops]
+    return any((secs[0] ^ s).area() <= 1e-12 * min(secs[0].area(), s.area()) for s in secs[1:])
 
 
 def _check_nesting(loops: list[Loop]) -> None:

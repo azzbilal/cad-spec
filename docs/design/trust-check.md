@@ -1319,8 +1319,31 @@ Bilal's rulings for the saved-answer replay (D9's held-out confirmation), encode
   only the meta line of a test or replication file, to leave it out; a run opens only
   the files in the frozen list.
 
+Review round 1 (blind checker and Codex, before the freeze) changed how outcomes are
+decided, not what the tolerance is:
+
+- As in the probe, a flag outranks a refusal: every quantity that can be compared is
+  compared, and a disagreement is not hidden because another quantity is not established.
+- Calls pair by index when both engines logged the same kinds in the same order; a
+  `dprism` entry is skipped on its own, and a fuse whose base is a several-part compound
+  is not compared (CadQuery passes only its first child as the argument). When the call
+  lists differ, only the delivered shape is compared; the probe never meets this case.
+- A verdict counts only with its third truth and its blind review written down; until
+  then the flag is pending. Re-rendered rows must match the frozen programs and answer
+  counts, and the report prints the rows' sha256 and the cadquery, OCP and manifold3d
+  versions.
+- The run checks that the list is committed and unchanged since HEAD, names every
+  decision file, and that each entry's meta line says dev or train.
+- The shim refuses what it would build differently from OCCT: an enclosed cavity, a
+  translated selection that is not solids, several disjoint profiles in one extrude,
+  and an extrusion off the profile's plane. Programs are extracted with the scorer's
+  `extract_code`.
+- Trust: the workers run saved model code in plain subprocesses (no sandbox on Windows).
+  Each program already ran on this machine when the scorer built it.
+
 Coverage is part of the result. A refused or failed program says nothing about false
-flags, so the report gives compared answers over all held-out answers beside the rate.
+flags, so the report gives compared answers over all held-out answers (unbuilt ones
+included) beside the rate.
 Zero false flags on this set is evidence about plate answers of these splits, not about
 every part (P26).
 

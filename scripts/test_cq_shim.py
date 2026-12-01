@@ -136,7 +136,16 @@ def test_refusals() -> None:
     for code, what in (('result = cq.Workplane().box(20, 20, 5).edges("|Z").fillet(2)', "edges"),
                        ('result = cq.Workplane().box(20, 20, 5).faces(">Z").shell(1)', "Workplane.shell"),
                        ('result = cq.Sketch()', "cadquery.Sketch"),
-                       ('result = cq.Workplane().box(9, 9, 9).faces(">Z[1]")', "face selector")):
+                       ('result = cq.Workplane().box(9, 9, 9).faces(">Z[1]")', "face selector"),
+                       # Review round 1: cases where the shim would build a different shape than OCCT.
+                       ('result = cq.Workplane().box(10, 10, 10).cut(cq.Workplane().box(2, 2, 2))',
+                        "enclosed cavity"),
+                       ('result = cq.Workplane().box(10, 10, 2).faces(">Z").translate((1, 0, 0))',
+                        "translate of a selection"),
+                       ('result = cq.Workplane().pushPoints([(-10, 0), (10, 0)]).circle(2).extrude(3)',
+                        "several disjoint profiles"),
+                       ('result = cq.Workplane().rect(6, 4).transformed(rotate=(30, 0, 0)).extrude(3)',
+                        "extrusion direction")):
         try:
             run(code)
             check(f"refused: {what}", False, "no refusal")

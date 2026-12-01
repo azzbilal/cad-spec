@@ -93,7 +93,41 @@ def test_compare() -> None:
     check("kinds differ: unpaired, delivered still compared", r["outcome"] == "agree" and not r["paired"], r)
     dp = [[{"kind": "dprism"}] for _ in range(3)]
     r = ar.compare(occt(1000.0, calls=[{"kind": "dprism"}]), shim(levels(1000.0, c), calls=dp))
-    check("dprism calls are not paired", r["outcome"] == "agree" and not r["paired"], r)
+    check("a dprism call is skipped, not compared", r["outcome"] == "agree" and r["calls"] == 0, r)
+    # Review round 1: a dprism entry no longer hides a later matching cut.
+    tw2 = [[{"kind": "dprism"}, {"kind": "cut", "va": 1010.0, "vr": v, "solids": 1}] for v in levels(1000.0, c)]
+    oc2 = [{"kind": "dprism"}, {"kind": "cut", "va": 1012.0, "vr": 1000.0, "solids": 1}]
+    r = ar.compare(occt(1000.0, calls=oc2), shim(levels(1000.0, c), calls=tw2))
+    check("a cut after a dprism is compared", r["outcome"] == "flag" and r["calls"] == 1 and "call 2 cut" in r["why"],
+          r)
+    un = [[{"kind": "fuse", "va": 1010.0, "vr": v, "solids": 1, "unpaired": True}] for v in levels(1000.0, c)]
+    r = ar.compare(occt(1000.0, calls=[{"kind": "fuse", "va": 999.0, "vr": 1000.0, "solids": 1}]),
+                   shim(levels(1000.0, c), calls=un))
+    check("an unpaired fuse is not compared", r["outcome"] == "agree" and r["calls"] == 0, r)
+    # Review round 1: a flag outranks a refusal (as in the probe). A: delivered volume 5 off, call 1 at
+    # ratio 1.5; B: delivered solids 2 vs 1, twin call solids unstable; C: volume 100 off, twin cavities
+    # unstable.
+    slow = [[{"kind": "cut", "va": 1010.0, "vr": v, "solids": 1}] for v in (990.0, 992.0, 993.0 + 1 / 3)]
+    r = ar.compare(occt(1005.0, calls=[{"kind": "cut", "va": 1010.0, "vr": 1000.0, "solids": 1}]),
+                   shim(levels(1000.0, c), calls=slow))
+    check("A: a volume flag beats a call refusal", r["outcome"] == "flag" and "delivered volume" in r["why"]
+          and r["refusals"], r)
+    wob = [[{"kind": "cut", "va": 1010.0, "vr": v, "solids": s}] for v, s in zip(levels(1000.0, c), (1, 2, 1),
+                                                                               strict=True)]
+    r = ar.compare(occt(1000.0, solids=2, calls=[{"kind": "cut", "va": 1010.0, "vr": 1000.0, "solids": 1}]),
+                   shim(levels(1000.0, c), calls=wob))
+    check("B: a solid flag beats an unstable call", r["outcome"] == "flag" and "delivered solids" in r["why"], r)
+    s = shim(levels(1000.0, c))
+    s["levels"][1]["cavities"] = 1
+    r = ar.compare(occt(1100.0), s)
+    check("C: a volume flag beats unstable twin topology", r["outcome"] == "flag" and "delivered volume" in r["why"],
+          r)
+    s = shim(levels(1000.0, c))
+    s["levels"][1]["cavities"] = 1
+    r = ar.compare(occt(1000.0), s)
+    check("unstable topology alone is a refusal", r["outcome"] == "refused" and "topology" in r["why"], r)
+    check("OCCT harness failure is a harness outcome",
+          ar.compare({"ok": False, "harness": "timeout"}, {})["outcome"] == "harness")
     check("occt failure", ar.compare({"ok": False, "error": "x"}, {})["outcome"] == "occt failed")
     refused = {"levels": [{"ok": False, "refused": "edges"}]}
     check("shim refusal", ar.compare(occt(1.0), refused)["outcome"] == "refused")
@@ -109,6 +143,9 @@ def test_interval() -> None:
         check(f"0 of {n}", lo == 0.0 and math.isclose(hi, want, rel_tol=1e-9), (hi, want))
         lo, hi = ar.clopper_pearson(n, n)
         check(f"{n} of {n}", hi == 1.0 and math.isclose(lo, 0.025 ** (1 / n), rel_tol=1e-9), lo)
+    lo, hi = ar.clopper_pearson(1, 2)
+    check("1 of 2 by hand", math.isclose(lo, 1 - math.sqrt(0.975), rel_tol=1e-9)
+          and math.isclose(hi, math.sqrt(0.975), rel_tol=1e-9), (lo, hi))
     lo, hi = ar.clopper_pearson(5, 10)
     check("5 of 10 symmetric", math.isclose(lo, 1 - hi, rel_tol=1e-9), (lo, hi))
     check("no trials", ar.clopper_pearson(0, 0) == (0.0, 1.0))
@@ -141,8 +178,9 @@ def test_programs() -> None:
         progs, skipped = ar.programs(root)
         by_code = {p.code: p for p in progs}
         check("two distinct programs", len(progs) == 2, [p.code for p in progs])
-        check("equal code is one program with two answers", len(by_code[PLATE].answers) == 2,
-              by_code.get(PLATE))
+        # The scorer's extract_code dedents and strips the block.
+        check("equal code is one program with two answers", len(by_code[PLATE.strip()].answers) == 2,
+              by_code.get(PLATE.strip()))
         check("test split not read", all(a["file"] != "results/runs/t.jsonl" for p in progs for a in p.answers))
         check("unbuilt answer skipped", skipped["did not build in the scorer"] == 1, skipped)
         check("re-scored copy skipped", skipped["re-scored copy"] == 1, skipped)
@@ -184,6 +222,18 @@ def test_freeze() -> None:
         check("a changed answer file stops the run", len(bad) == 1 and "a.jsonl" in bad[0], bad)
         (root / ar.CODE_FILES[1]).write_text("# changed\n", encoding="utf-8")
         check("a changed decision file stops the run", len(ar.check_frozen(record, root)) == 2)
+        check("manifest: not committed", ar.check_manifest(record, "m.json", root) == ["m.json: not committed"],
+              ar.check_manifest(record, "m.json", root))
+        sealed = {**record, "files": [*record["files"], {"path": "results/runs/t.jsonl", "split": "test",
+                                                          "provider": "", "answers": 1, "blob": "x"}]}
+        check("manifest: a sealed entry is refused",
+              any("sealed" in x for x in ar.check_manifest(sealed, "m.json", root)))
+        lying = {**record, "files": [{**record["files"][1], "path": "results/runs/t.jsonl"}]}
+        check("manifest: the meta line is re-read",
+              any("meta split 'test'" in x for x in ar.check_manifest(lying, "m.json", root)))
+        partial = {**record, "code": {k: v for k, v in record["code"].items() if "measure" not in k}}
+        check("manifest: every decision file is required",
+              any("decision files" in x for x in ar.check_manifest(partial, "m.json", root)))
         (root / "results/runs/b.jsonl").unlink()
         check("a missing file stops the run", any("missing" in x for x in ar.check_frozen(record, root)))
 
@@ -207,7 +257,8 @@ def test_render() -> None:
     for r in rows:
         r["pid"] = by[r["pid"]]
     adj = {by["p_false"]: {"verdict": "false flag", "truth": "exact volume 1000", "review": "blind checker"},
-           by["p_unres"]: {"verdict": "unresolved"}, by["p_true"]: {"verdict": "true flag"}}
+           by["p_unres"]: {"verdict": "unresolved", "truth": "SDF inconclusive", "review": "blind checker"},
+           by["p_true"]: {"verdict": "true flag", "truth": "exact volume 990", "review": "blind checker"}}
     text = ar.render(rows, progs, "list", ar.Counter(), adj)
     # Compared answers 3 + 2 + 1 + 4 = 10 of 15; false flags 2; unresolved 1 leaves 9 in the denominator.
     check("final headline: 2 false of 9", "| saved answer | 2 | 9 | 0.2222 |" in text, text)
@@ -216,8 +267,11 @@ def test_render() -> None:
     check("flag split", "1 true" in text and "1 false" in text and "1 unresolved (1 answers" in text, text)
     check("per operation", "cut 1 flagged of 3, fuse 1 flagged of 1" in text, text)
     check("independence note", "come from 5 distinct programs (the largest carries 5 answers)" in text, text)
-    lo, hi = ar.clopper_pearson(2, 9)
-    check("interval is Clopper-Pearson of 2 in 9", f"{lo:.4f} to {hi:.4f}" in text, (lo, hi))
+    # Clopper-Pearson of 2 in 9, from the beta quantiles (scipy.stats.beta.ppf, outside this code).
+    check("interval is Clopper-Pearson of 2 in 9", "0.0281 to 0.6001" in text, text)
+    bare = {k: {"verdict": v["verdict"]} for k, v in adj.items()}
+    text2 = ar.render(rows, progs, "list", ar.Counter(), bare)
+    check("a verdict without truth and review stays pending", "NOT FINAL: 3" in text2, text2)
     text = ar.render(rows, progs, "list", ar.Counter(), {})
     # Pending flags count as false: 2 + 1 + 4 = 7 of 10, upper bound.
     check("pending: upper bound 7 of 10", "| saved answer | 7 | 10 | 0.7000 |" in text and "NOT FINAL: 3" in text,
