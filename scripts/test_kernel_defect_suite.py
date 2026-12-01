@@ -641,6 +641,18 @@ def test_real_chains() -> None:
     check("real chain: both calls observed", [c.get("op") for c in xb.get("chain") or []]
           == ["cut bore A", "cut bore B"])
     check("real chain: max edge tolerance recorded", "max_edge_tol" in (xb.get("final") or {}))
+    # Topology fields (record only), expected values by hand: two through bores that cross make one passage
+    # with four mouths, genus 3, so V - E + 2F - L = 2 - 2 x 3 = -4; the block after bore A alone is genus 1
+    # (0). hunt3_full_nom: six through holes, genus 6, so -10. Each hole edge is tangent to the fillet foot
+    # circle on the flange top; the two loops sharing that vertex bound ONE hole of that face, so the
+    # tangency does not change the count (a count of wires instead of connected loops gave -16; blind review).
+    fin = xb.get("final") or {}
+    check("real chain: topology of crossed bores (shells 1, Euler -4)",
+          (fin.get("shells"), fin.get("euler")) == (1, -4), fin)
+    check("real chain: topology after one through bore (Euler 0)",
+          [c["result"].get("euler") for c in xb.get("chain") or []] == [0, -4], xb.get("chain"))
+    h3 = k.final_result(observed["hunt3_full_nom"]) if observed["hunt3_full_nom"].get("status") == "returned" else {}
+    check("real chain: six through holes, tangent to the fillet foot (Euler -10)", h3.get("euler") == -10, h3)
     shell = [c for c in observed["part_pump"].get("chain") or [] if c.get("op") == "shell"]
     # The shell is built by MakeThickSolidByJoin; timed at a later no-op Build() it would read about 0 ms.
     check("real chain: the shell is observed at the call that builds it",

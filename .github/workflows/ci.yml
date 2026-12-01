@@ -122,6 +122,17 @@ jobs:
       - name: Kernel defect suite self-test (truth, classifier, verdicts, chains, volume bounds, crash isolation)
         working-directory: .
         run: python scripts/test_kernel_defect_suite.py
+      # manifold3d is a script-side dependency of the dual-engine probe only, not part of the package
+      # (P-05: the scorer needs nothing but CadQuery). Installed under the pinned constraints (numpy stays
+      # 2.5.3); it stays installed for the later steps of this job, which never import it.
+      - name: Dual-engine probe self-test (comparison rule, refusals, twins against construction, two real cases)
+        working-directory: .
+        run: |
+          pip install -c environments/cad_spec/constraints.txt "manifold3d==3.5.5"
+          python scripts/test_dual_engine_probe.py
+      - name: CadQuery shim coverage self-test (static ast tiers, split filter, synthetic answers)
+        working-directory: .
+        run: python scripts/test_shim_coverage.py
       # Observed on Windows only so far (the #270 crash among them). Non-blocking until
       # one Linux run is recorded; then remove continue-on-error. The self-test blocks.
       - name: Kernel defect suite on OCCT 7.9.3 (every case correct or a named kernel failure)

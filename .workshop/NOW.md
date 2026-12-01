@@ -16,7 +16,8 @@
 
 ## Environment quirks
 - The working venv is `.venv/` at the repo root (Python 3.12.10, CadQuery 2.8.0, ruff, mypy,
-  pytest). The system `py -3.12` has no CadQuery. `~/cadspec.sh` activates `.venv`.
+  pytest, and since 2026-12-01 manifold3d 3.5.5 for `scripts/dual_engine_probe.py` only). The system
+  `py -3.12` has no CadQuery. `~/cadspec.sh` activates `.venv`.
 - `.workshop/checks.json` runs through `bash` found on PATH (Git Bash on Windows) and puts
   `.venv/Scripts` on PATH itself.
 
