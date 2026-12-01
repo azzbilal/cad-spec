@@ -4,10 +4,13 @@ The notes are the handoff between sessions. They only work while they stay
 short and clean, so this check fails when:
 
 - `NOW.md` (the hot shelf, git-ignored) is over 60 lines, or its "Active
-  traps" section has more than 10 entries, or a trap names a lesson id that
-  `LESSONS.md` does not hold;
-- a `LESSONS.md` entry is over 4 lines, or lacks its Cause, Fix or Guard line;
-- any note holds an em dash or a home-folder path.
+  traps" section has more than 10 entries, or a trap names no lesson id, an
+  id that `LESSONS.md` does not hold, or a lesson whose Guard is not "none"
+  (an enforced lesson is no longer a trap);
+- a `LESSONS.md` entry is over 4 lines, has a malformed heading, or lacks a
+  non-empty Cause, Fix or Guard line;
+- any note holds an em dash or a home-folder path (any letter case; the CI
+  runner's /home/runner is not private).
 
 Notes checked: every `*.md` directly in `.workshop/`, except `local.md`
 (machine notes, git-ignored, may name local paths by design). The `reviews/`
@@ -33,13 +36,16 @@ EXCLUDED = {"local.md"}
 EM_DASH = chr(0x2014)
 _USERS = "Us" + "ers"
 HOME_PATH = re.compile(
-    r"(?:\b[A-Za-z]:[\\/]+" + _USERS + r"[\\/]+[^\\/\s]+"  # C:\Users\name, C:/Users/name
+    r"(?:\b[A-Z]:[\\/]+" + _USERS + r"[\\/]+[^\\/\s]+"  # C:\Users\name, C:/Users/name
     r"|/[a-z]/" + _USERS + r"/[^/\s]+"  # /c/Users/name (Git Bash)
-    r"|(?<![\w.])/home/[^/\s]+"  # /home/name
-    r"|(?<![\w.])/" + _USERS + r"/[^/\s]+)"  # /Users/name (macOS)
+    r"|(?<![\w.])/home/(?!runner/)[^/\s]+"  # /home/name (not the CI runner)
+    r"|(?<![\w.])/" + _USERS + r"/[^/\s]+)",  # /Users/name (macOS)
+    re.IGNORECASE,
 )
 LESSON_HEAD = re.compile(r"^## (L-\d{3}) \[[^\]]+\] \S")
+LESSON_LIKE = re.compile(r"^#+\s*L-\d")
 TRAP_ID = re.compile(r"\bL-\d{3}\b")
+BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
 
 
 def _lesson_entries(lines: list[str]) -> list[tuple[int, list[str]]]:
@@ -53,10 +59,14 @@ def _lesson_entries(lines: list[str]) -> list[tuple[int, list[str]]]:
     return entries
 
 
-def check_lessons(path: Path) -> tuple[list[str], set[str]]:
+def check_lessons(path: Path) -> tuple[list[str], dict[str, bool]]:
+    """Problems, and each lesson id mapped to True when its Guard is "none" (an active trap)."""
     problems: list[str] = []
-    ids: set[str] = set()
+    ids: dict[str, bool] = {}
     lines = path.read_text(encoding="utf-8").splitlines()
+    for i, line in enumerate(lines, 1):
+        if LESSON_LIKE.match(line) and not line.startswith("## "):
+            problems.append(f"{path.name}:{i}: lesson heading must be level 2 ('## L-NNN [tags] problem')")
     for start, entry in _lesson_entries(lines):
         head = LESSON_HEAD.match(entry[0])
         where = f"{path.name}:{start}"
@@ -66,12 +76,13 @@ def check_lessons(path: Path) -> tuple[list[str], set[str]]:
         lid = head.group(1)
         if lid in ids:
             problems.append(f"{where}: duplicate id {lid}")
-        ids.add(lid)
+        guard = next((line[len("Guard:"):].strip() for line in entry[1:] if line.startswith("Guard:")), "")
+        ids[lid] = guard.lower().startswith("none")
         if len(entry) > LESSON_MAX_LINES:
             problems.append(f"{where}: {lid} has {len(entry)} lines (max {LESSON_MAX_LINES})")
         for field in ("Cause:", "Fix:", "Guard:"):
-            if not any(line.startswith(field) for line in entry[1:]):
-                problems.append(f"{where}: {lid} has no '{field}' line")
+            if not any(line.startswith(field) and line[len(field):].strip() for line in entry[1:]):
+                problems.append(f"{where}: {lid} has no '{field}' line with text")
     return problems, ids
 
 
@@ -79,27 +90,31 @@ def _section(lines: list[str], title: str) -> list[str]:
     out: list[str] = []
     inside = False
     for line in lines:
-        if line.startswith("## "):
-            inside = line[3:].strip().lower().startswith(title.lower())
+        if line.startswith("#"):
+            inside = line.lstrip("#").strip().lower().startswith(title.lower())
             continue
         if inside and line.strip():
             out.append(line)
     return out
 
 
-def check_now(path: Path, lesson_ids: set[str] | None) -> list[str]:
+def check_now(path: Path, lessons: dict[str, bool]) -> list[str]:
     problems: list[str] = []
     lines = path.read_text(encoding="utf-8").splitlines()
     if len(lines) > NOW_MAX_LINES:
         problems.append(f"{path.name}: {len(lines)} lines (max {NOW_MAX_LINES})")
-    traps = [line for line in _section(lines, "Active traps") if line.lstrip().startswith("-")]
+    traps = [line for line in _section(lines, "Active traps") if BULLET.match(line)]
     if len(traps) > TRAPS_MAX:
         problems.append(f"{path.name}: {len(traps)} active traps (max {TRAPS_MAX})")
-    if lesson_ids is not None:
-        for line in traps:
-            for lid in TRAP_ID.findall(line):
-                if lid not in lesson_ids:
-                    problems.append(f"{path.name}: trap names {lid}, which LESSONS.md does not hold")
+    for line in traps:
+        found = TRAP_ID.findall(line)
+        if not found:
+            problems.append(f"{path.name}: trap names no lesson id: {line.strip()}")
+        for lid in found:
+            if lid not in lessons:
+                problems.append(f"{path.name}: trap names {lid}, which LESSONS.md does not hold")
+            elif not lessons[lid]:
+                problems.append(f"{path.name}: trap names {lid}, whose Guard is set; drop the trap")
     return problems
 
 
@@ -115,14 +130,14 @@ def check_text(path: Path) -> list[str]:
 
 def check_dir(notes: Path) -> list[str]:
     problems: list[str] = []
-    lesson_ids: set[str] | None = None
-    lessons = notes / "LESSONS.md"
-    if lessons.is_file():
-        found, lesson_ids = check_lessons(lessons)
+    lessons: dict[str, bool] = {}
+    lessons_path = notes / "LESSONS.md"
+    if lessons_path.is_file():
+        found, lessons = check_lessons(lessons_path)
         problems += found
     now = notes / "NOW.md"
     if now.is_file():
-        problems += check_now(now, lesson_ids)
+        problems += check_now(now, lessons)
     for path in sorted(notes.glob("*.md")):
         if path.name not in EXCLUDED:
             problems += check_text(path)
