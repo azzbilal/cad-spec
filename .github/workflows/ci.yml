@@ -133,11 +133,11 @@ jobs:
       - name: CadQuery shim coverage self-test (static ast tiers, split filter, synthetic answers)
         working-directory: .
         run: python scripts/test_shim_coverage.py
-      # Observed on Windows only so far (the #270 crash among them). Non-blocking until
-      # one Linux run is recorded; then remove continue-on-error. The self-test blocks.
+      # Blocking since 1 December 2026: the condition was one recorded Linux run, and every main run
+      # since the step was added passed every case (53a559c 15 of 15, 9284575 and 892009e 34 of 34,
+      # 12 to 33 s). OCCT is pinned at 7.9.3 here, so a failure is a change in this repository.
       - name: Kernel defect suite on OCCT 7.9.3 (every case correct or a named kernel failure)
         working-directory: .
-        continue-on-error: true
         run: python scripts/kernel_defect_suite.py --out /tmp/kernel/occt-7.9.3.md
       - name: Kernel defect suite table to the job summary
         if: always()
