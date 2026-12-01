@@ -1,0 +1,149 @@
+"""End-of-turn check of the agent notes in `.workshop/`.
+
+The notes are the handoff between sessions. They only work while they stay
+short and clean, so this check fails when:
+
+- `NOW.md` (the hot shelf, git-ignored) is over 60 lines, or its "Active
+  traps" section has more than 10 entries, or a trap names a lesson id that
+  `LESSONS.md` does not hold;
+- a `LESSONS.md` entry is over 4 lines, or lacks its Cause, Fix or Guard line;
+- any note holds an em dash or a home-folder path.
+
+Notes checked: every `*.md` directly in `.workshop/`, except `local.md`
+(machine notes, git-ignored, may name local paths by design). The `reviews/`
+folder is not checked. A missing `NOW.md` is fine (CI has none).
+
+Usage: python scripts/check_workshop_notes.py [--dir .workshop]
+Exit 0 when clean, 1 with one line per problem otherwise.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+NOW_MAX_LINES = 60
+TRAPS_MAX = 10
+LESSON_MAX_LINES = 4
+EXCLUDED = {"local.md"}
+
+# Built from parts so this file never holds the characters it rejects.
+EM_DASH = chr(0x2014)
+_USERS = "Us" + "ers"
+HOME_PATH = re.compile(
+    r"(?:\b[A-Za-z]:[\\/]+" + _USERS + r"[\\/]+[^\\/\s]+"  # C:\Users\name, C:/Users/name
+    r"|/[a-z]/" + _USERS + r"/[^/\s]+"  # /c/Users/name (Git Bash)
+    r"|(?<![\w.])/home/[^/\s]+"  # /home/name
+    r"|(?<![\w.])/" + _USERS + r"/[^/\s]+)"  # /Users/name (macOS)
+)
+LESSON_HEAD = re.compile(r"^## (L-\d{3}) \[[^\]]+\] \S")
+TRAP_ID = re.compile(r"\bL-\d{3}\b")
+
+
+def _lesson_entries(lines: list[str]) -> list[tuple[int, list[str]]]:
+    """Split LESSONS.md into entries: (line number of the heading, entry lines)."""
+    entries: list[tuple[int, list[str]]] = []
+    for i, line in enumerate(lines, 1):
+        if line.startswith("## "):
+            entries.append((i, [line]))
+        elif entries and line.strip():
+            entries[-1][1].append(line)
+    return entries
+
+
+def check_lessons(path: Path) -> tuple[list[str], set[str]]:
+    problems: list[str] = []
+    ids: set[str] = set()
+    lines = path.read_text(encoding="utf-8").splitlines()
+    for start, entry in _lesson_entries(lines):
+        head = LESSON_HEAD.match(entry[0])
+        where = f"{path.name}:{start}"
+        if not head:
+            problems.append(f"{where}: heading must read '## L-NNN [tags] problem'")
+            continue
+        lid = head.group(1)
+        if lid in ids:
+            problems.append(f"{where}: duplicate id {lid}")
+        ids.add(lid)
+        if len(entry) > LESSON_MAX_LINES:
+            problems.append(f"{where}: {lid} has {len(entry)} lines (max {LESSON_MAX_LINES})")
+        for field in ("Cause:", "Fix:", "Guard:"):
+            if not any(line.startswith(field) for line in entry[1:]):
+                problems.append(f"{where}: {lid} has no '{field}' line")
+    return problems, ids
+
+
+def _section(lines: list[str], title: str) -> list[str]:
+    out: list[str] = []
+    inside = False
+    for line in lines:
+        if line.startswith("## "):
+            inside = line[3:].strip().lower().startswith(title.lower())
+            continue
+        if inside and line.strip():
+            out.append(line)
+    return out
+
+
+def check_now(path: Path, lesson_ids: set[str] | None) -> list[str]:
+    problems: list[str] = []
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if len(lines) > NOW_MAX_LINES:
+        problems.append(f"{path.name}: {len(lines)} lines (max {NOW_MAX_LINES})")
+    traps = [line for line in _section(lines, "Active traps") if line.lstrip().startswith("-")]
+    if len(traps) > TRAPS_MAX:
+        problems.append(f"{path.name}: {len(traps)} active traps (max {TRAPS_MAX})")
+    if lesson_ids is not None:
+        for line in traps:
+            for lid in TRAP_ID.findall(line):
+                if lid not in lesson_ids:
+                    problems.append(f"{path.name}: trap names {lid}, which LESSONS.md does not hold")
+    return problems
+
+
+def check_text(path: Path) -> list[str]:
+    problems: list[str] = []
+    for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if EM_DASH in line:
+            problems.append(f"{path.name}:{i}: em dash")
+        if HOME_PATH.search(line):
+            problems.append(f"{path.name}:{i}: home-folder path")
+    return problems
+
+
+def check_dir(notes: Path) -> list[str]:
+    problems: list[str] = []
+    lesson_ids: set[str] | None = None
+    lessons = notes / "LESSONS.md"
+    if lessons.is_file():
+        found, lesson_ids = check_lessons(lessons)
+        problems += found
+    now = notes / "NOW.md"
+    if now.is_file():
+        problems += check_now(now, lesson_ids)
+    for path in sorted(notes.glob("*.md")):
+        if path.name not in EXCLUDED:
+            problems += check_text(path)
+    return problems
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    root = Path(__file__).resolve().parent.parent
+    parser.add_argument("--dir", type=Path, default=root / ".workshop")
+    args = parser.parse_args(argv)
+    if not args.dir.is_dir():
+        print(f"no notes folder at {args.dir}; nothing to check")
+        return 0
+    problems = check_dir(args.dir)
+    for problem in problems:
+        print(f"FAIL {problem}")
+    if not problems:
+        print("workshop notes: ok")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

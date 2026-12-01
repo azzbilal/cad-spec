@@ -22,3 +22,5 @@ out.txt
 .vibe-wise/
 # agent-workshop: machine-specific notes stay local
 .workshop/local.md
+# agent-workshop: the hot-shelf handoff is rewritten every task and stays local
+.workshop/NOW.md

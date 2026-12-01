@@ -41,6 +41,9 @@ jobs:
       - name: Adversarial rubric harness
         working-directory: .
         run: python scripts/test_rubric.py
+      - name: Workshop notes check (self-test, then the tracked notes)
+        working-directory: .
+        run: python scripts/test_check_workshop_notes.py && python scripts/check_workshop_notes.py
 
   # The newest verifiers (pyproject leaves it unpinned, so this is what a
   # fresh install gets). 0.4 removed the v0 API: the v0 tests skip, the v1
