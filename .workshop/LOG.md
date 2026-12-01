@@ -23,3 +23,7 @@
 - 2026-11-29 finding: kernel defect suite 15 of 15 on OCCT 7.9.3 and 8.0.1 (Windows); sphere 1e-4 booleans and #270 fillet r 3 named, all look-alikes unlabelled; not yet run on Linux
 - 2026-11-30 decision: DR-KERNEL-TOL-JUMP kept at 1e-5 mm, provisional until PR 2's replay; no score depends on it (ruling D3, Bilal)
 - 2026-11-30 decision: fillet_3 (#270, r 3 on a 3 mm land) has no valid result; a kernel error is correct, a returned shape is kernel_invalid_shape, never judged by volume (ruling D4, Bilal)
+- 2026-12-01 finding: dual-engine probe (manifold3d twin from construction): 7 of 8 wrong shapes caught, 0 of 24 correct shapes flagged; first check to see occt-hunt case 3 (volume and topology); misses case 1 (invalid shape, right volume and topology)
+- 2026-12-01 finding: static count of saved dev and train answers (each once, rescored copies skipped): 97.6% of the 5618 answers that build need planar face and workplane emulation in a CadQuery shim, 1.9% only core operations, 0.5% refused
+- 2026-12-01 environment: manifold3d 3.5.5 installed in the repo .venv (script-side only, for scripts/dual_engine_probe.py)
+- 2026-12-01 correction: B-rep Euler characteristic must count a face's wires that share a vertex as one loop (tangent hole outlines bound one hole); V - E + 2F - L over all wires undercounts by 1 per tangency and gave 27 false flags (blind review)

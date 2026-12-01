@@ -5,6 +5,44 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### Dual-engine probe: manifold3d against OCCT (`scripts/`, docs; no package or scorer change)
+- New `scripts/dual_engine_probe.py` (prototype). For every boolean of
+  the kernel defect suite, the operands are rebuilt in manifold3d from the
+  construction parameters, never from an OCCT mesh. The same boolean runs,
+  and the result is compared with OCCT's: the volume change, the solid
+  and cavity counts, and the Euler characteristic. The comparison
+  repeats on the delivered shape. Meshing error comes from Richardson
+  extrapolation over 256, 512 and 1024 segments: agreement within
+  3 E + 1e-9 x volume, refusal when the observed order is below 1 or the
+  topology is not established. The rule was fixed before the first run.
+  The self-test checks all 32 twins against the suite's construction
+  truths.
+- Result (OCCT 7.9.3 three runs, 8.0.1 once, identical): 7 of 8 wrong
+  shapes caught, 6 of 8 defective calls, false flags on 0 of 24 correct
+  shapes and 0 of 79 calls. It is the first check that sees occt-hunt
+  case 3, by volume (-699.79 against -636.17 mm3 per hole) and by
+  topology. The miss is case 1, whose volume and topology are right and
+  whose shape is invalid (F4 names it). Cost per boolean: median 112 to
+  119 ms at three levels, against OCCT's 7.5 to 9 ms.
+- New `scripts/shim_coverage.py`: a static count (ast, no execution) of
+  the CadQuery calls in the saved dev and train answers, each counted once.
+  Of 5618 answers that build, 1.9% need only core operations, 97.6% need
+  planar face and workplane emulation, and 0.5% need a refused one
+  (fillet, chamfer, ...).
+- The suite's child records two more fields per shape, `shells` and
+  `euler`. They are record only; no verdict reads them, and the suite
+  still gives 34 of 34. The Euler characteristic counts a face's wires
+  that share a vertex as one boundary loop: two hole outlines tangent at a
+  point bound one hole. The first draft counted them as two, and the blind
+  review found it.
+- Design note `docs/design/trust-check.md` section 9: results, cost, and
+  a proposal for a scorer that has only the model's code (re-execution
+  against a manifold3d-backed CadQuery shim, refusal for unsupported
+  operations, never a pass). It also gives a recommendation and points
+  open for a ruling. Self-tests `scripts/test_dual_engine_probe.py` and
+  `scripts/test_shim_coverage.py` are added; CI installs
+  `manifold3d==3.5.5` under the pinned constraints for that job.
+
 ### Kernel defect suite: hunt cases and cross-bore controls (`scripts/`, docs; no package or scorer change)
 - 19 new cases in `scripts/kernel_defect_suite.py`, built by the new
   `scripts/kernel_suite_parts.py` (construction vendored read-only from

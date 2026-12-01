@@ -819,6 +819,7 @@ def child(case_id: str) -> None:
 
     import cadquery as cq
     from OCP.BOPAlgo import BOPAlgo_BOP, BOPAlgo_Operation, BOPAlgo_PaveFiller
+    from OCP.BRep import BRep_Tool
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
     from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
     from OCP.BRepCheck import BRepCheck_Analyzer
@@ -830,7 +831,7 @@ def child(case_id: str) -> None:
     from OCP.Message import Message_Gravity
     from OCP.Precision import Precision
     from OCP.ShapeAnalysis import ShapeAnalysis_ShapeTolerance
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_SOLID
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID, TopAbs_VERTEX, TopAbs_WIRE
     from OCP.TopExp import TopExp_Explorer
 
     try:
@@ -854,6 +855,45 @@ def child(case_id: str) -> None:
             e.Next()
         return n
 
+    def unique(s: Any, kind: Any) -> list[Any]:
+        """Sub-shapes of one type, each once (the same edge with two orientations, a seam, counts once)."""
+        e, seen, out = TopExp_Explorer(s, kind), set(), []
+        while e.More():
+            h = e.Current().__hash__()
+            if h not in seen:
+                seen.add(h)
+                out.append(e.Current())
+            e.Next()
+        return out
+
+    degenerated = getattr(BRep_Tool, "Degenerated_s", None) or BRep_Tool.Degenerated  # OCP 7.9 / OCP 8
+    to_edge = parts._downcast("Edge")
+
+    def boundary_loops(f: Any) -> int:
+        """Connected boundary components of a face: its wires, with wires that share a vertex counted as one.
+        Two hole loops tangent at a point bound ONE hole (the face is a disc minus one connected set), so
+        counting them as two holes would lower the Euler characteristic by 1 per contact (blind review).
+        Limit: exact when the wires sharing vertices form a tree (one contact between any two); two outlines
+        tangent at two points, or three mutually tangent, would need more. No case of the suite has that."""
+        wires = [{v.__hash__() for v in unique(w, TopAbs_VERTEX)} for w in unique(f, TopAbs_WIRE)]
+        groups: list[set[int]] = []
+        for verts in wires:
+            touching = [g for g in groups if g & verts]
+            merged = set(verts).union(*touching)
+            groups = [g for g in groups if not g & verts] + [merged]
+        return len(groups)
+
+    def topology(s: Any) -> dict[str, int]:
+        """Shell count and the Euler characteristic of the boundary, V - E + sum over faces of (2 - loops)
+        (Euler-Poincare for a B-rep: each face's interior is a disc minus loops - 1 holes; degenerated edges
+        such as sphere poles left out). It equals V - E + T of a triangle mesh of the same point set
+        (scripts/dual_engine_probe.py). Record only: no verdict of this suite reads it."""
+        faces = unique(s, TopAbs_FACE)
+        edges = sum(1 for e in unique(s, TopAbs_EDGE) if not degenerated(to_edge(e)))
+        loops = sum(boundary_loops(f) for f in faces)
+        return {"shells": len(unique(s, TopAbs_SHELL)),
+                "euler": len(unique(s, TopAbs_VERTEX)) - edges + 2 * len(faces) - loops}
+
     def describe(s: Any) -> dict[str, Any]:
         if s is None or s.IsNull():
             return {"null": True}
@@ -861,7 +901,7 @@ def child(case_id: str) -> None:
                 "boundary": bool(_boundary_consistent(s)),
                 "max_tol": float(ShapeAnalysis_ShapeTolerance().Tolerance(s, 1)),
                 "max_edge_tol": float(ShapeAnalysis_ShapeTolerance().Tolerance(s, 1, TopAbs_EDGE)),
-                "volume": volume(s)}
+                "volume": volume(s), **topology(s)}
 
     def enter(op: str) -> None:
         _emit({"breadcrumb": "enter", "op": op})
