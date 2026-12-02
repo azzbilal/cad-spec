@@ -28,3 +28,107 @@
 - 2026-12-01 environment: manifold3d 3.5.5 installed in the repo .venv (script-side only, for scripts/dual_engine_probe.py)
 - 2026-12-01 correction: B-rep Euler characteristic must count a face's wires that share a vertex as one loop (tangent hole outlines bound one hole); V - E + 2F - L over all wires undercounts by 1 per tangency and gave 27 false flags (blind review)
 - 2026-12-01 replay run 1 (--jobs 3) killed by Claude Code for low system memory; no output; not restarted (frozen list 5dde094 unchanged).
+- 2026-12-01 decision: handoff system (Bilal): NOW.md is the git-ignored hot shelf (max 60 lines, rewritten), LESSONS.md tracked (4-line entries with Guard), LOG.md the archive; scripts/check_workshop_notes.py enforces it at end of turn
+- 2026-12-01 decision: rulings L0 to L3 (Bilal): loops push loop/* and open PRs; held out = every saved answer not used to build or fix the dual-engine check, frozen by hash; false flag needs a third truth plus a blind review, else unresolved; 95% Clopper-Pearson per saved answer
+- 2026-12-01 retired: NOW.md and LOOP.md before the handoff rewrite, archived verbatim below
+
+### Archived NOW.md (2026-12-01)
+
+#### What is true now
+<!-- Loaded into every Claude Code session by agent-workshop. Keep under 60 lines.
+     Current truth only. History goes to LOG.md. Rewrite, do not append.
+     CLAUDE.md is loaded too: its rules and state are not repeated here.
+     Machine-specific details live in .workshop/local.md (git-ignored, not loaded). -->
+
+##### Product and mode
+- Mode: promise-keeping. Released v0.5.0; the promises in PROMISES.md were confirmed by Bilal on 2026-11-26.
+- Users: Bilal only, for now. Later: CadQuery and OCCT users, and people building CAD
+  benchmarks (Gauge).
+
+##### Decisions not visible in the code
+- The end-of-turn hook runs a light check (under 30 s). The full CLAUDE.md commit checks are
+  a manual step before every commit, not a hook (2026-11-26).
+- Never score on Windows while local training or other heavy jobs run (2026-11-28).
+
+##### Environment quirks
+- The working venv is `.venv/` at the repo root (Python 3.12.10, CadQuery 2.8.0, ruff, mypy,
+  pytest, and since 2026-12-01 manifold3d 3.5.5 for `scripts/dual_engine_probe.py` only). The system
+  `py -3.12` has no CadQuery. `~/cadspec.sh` activates `.venv`.
+- `.workshop/checks.json` runs through `bash` found on PATH (Git Bash on Windows) and puts
+  `.venv/Scripts` on PATH itself.
+
+##### How to verify
+- Per edited file (onEdit hook): `ruff check --force-exclude <file>` under `scripts/` and
+  `environments/cad_spec/`.
+- End of turn (onStop hook, 26 to 28 s): ruff over the CI lint scope, then pytest `-m "not slow"`
+  without `tests/test_environment.py` and `tests/test_training_prep.py`. Those two files and the
+  3 slow tests only run in the full checks.
+- Before a commit (manual, about 135 to 155 s): the "Checks before every commit" block of CLAUDE.md.
+- CI only (Linux): fork sandbox replays, verdict diffs, GL-less scoring, docker sandbox, mutation gate.
+
+##### Open threads
+- L5 M1 is counted as audited after the fourth round (`audit/l5-m1-v4-audit.md`, 27 November
+  2026), once branch `fix/l5-m1-audit` is merged. M2 may start. Observation version 2. Deferred:
+  scope-scan probe point (M3), two scorer-path defects (next scorer version).
+- Rare worker MemoryError on Windows: system commit exhaustion during pagefile growth (fixed
+  pagefile set 28 Nov 2026); retry-once shipped in v0.6.0.
+- Candidate for the future OCCT failure map: under commit pressure, OCCT once returned a null
+  shape and the scorer blamed the model. Retry-once does not cover it (not a fault label).
+- agent-workshop hook bug (session marked edited before the path filter): fix drafted, not
+  applied. Owner: Bilal.
+- Lane 1 integrator loop, stopped 2026-12-01 on Bilal's word. Loop state is in `.workshop/LOOP.md`
+  and its open rulings in `.workshop/DECISIONS.md` (both untracked).
+  - Open PR: #45 `loop/blocking-kernel-suite`. The OCCT 7.9.3 suite step in `pinned-validation`
+    blocks. Evidence: 11 of 11 Linux runs pass every case, 12 to 33 s. `occt8` stays
+    non-blocking (no CadQuery release supports OCCT 8).
+  - Task 1 (saved-answer dual-engine replay, D9 held-out data): `scripts/cq_shim.py`,
+    `scripts/answer_replay.py`, their self-tests and CI steps are committed on local branch
+    `loop/answer-replay` (fc30abc). Not pushed. Not run on any saved answer: it waits for rulings
+    L1 (held-out split), L2 (flag adjudication) and L3 (interval and unit).
+  - Task 3 (vendor verified occt-hunt cases into the suite): not started.
+  - Problems hit and their fixes:
+    - manifold3d `Mesh64` rejects views; it needs owned `np.array` copies with uint64 `face_id`.
+    - The shim's `Vector` did not accept numpy arrays; fixed, caught by the synthetic smoke test.
+    - A test file carried a literal em dash (rule 7); replaced with `chr(0x2014)`.
+    - A green step with `continue-on-error` hides failures; job logs were read for "N of N cases
+      pass" instead.
+
+### Archived LOOP.md (2026-12-01)
+
+#### Integrator loop (lane1)
+
+State file of the integrator loop. Untracked; not part of any PR.
+
+##### Current task
+
+- Setup done 2026-12-01: PR #44 merged, main at 892009e, local feat/dual-engine-probe deleted.
+- Task 1 (saved-answer replay, D9 held-out data): shim + runner + self-tests + CI steps committed
+  locally on `loop/answer-replay` (fc30abc, not pushed). Not run on any saved answer yet: blocked on
+  DECISIONS.md L1 (held-out split), L2 (flag adjudication), L3 (interval/unit). Synthetic smoke test:
+  7 of 7 supported programs agree, fillet refused, about 0.5 s per program at three levels.
+- Task 2 (blocking CI job): PR #45 opened (`loop/blocking-kernel-suite`), one review round (Codex no
+  findings; blind checker SHIP, one wording fix applied).
+- Loop stopped 2026-12-01 on Bilal's instruction ("finish only the current task ... stop").
+  Task 3 not started.
+
+##### Queue
+
+1. PR 2, saved-answer replay with the dual-engine check (log only, no verdict or reward change).
+2. One CI job made blocking where it has earned it (green on main for its whole history, fast).
+3. Vendor occt-hunt cases confirmed by the manifold3d twin and the SDF truth into the kernel defect suite.
+
+##### Open loop PRs
+
+- #45 https://github.com/azzbilal/cad-spec/pull/45 (CI: OCCT 7.9.3 kernel suite step blocking)
+
+##### Last ping
+
+(none yet)
+
+##### Notes
+
+- No local training running at setup (GPU 0%, 57 MiB).
+- 2026-12-01 decision: PR #46 opened (handoff system, LESSONS.md, notes check); loop stopped at 2 open PRs; L4 (test and replication splits in the replay) asked
+- 2026-12-01 decision: L4 ruled (a) by Bilal; test and replication splits sealed until the final honest score.
+- 2026-12-02 decision: D14 ruled (a) with five changes by Bilal (twin fixes on hand-built tests, 5,000 seeded BenchCAD programs, run only on his word)
+- 2026-12-02 decision: PR #46 rebuilt on main as loop/handoff-lessons-v2 by cherry-pick (no rebase, no force); LOG.md and CHANGELOG.md conflicts kept both sides
