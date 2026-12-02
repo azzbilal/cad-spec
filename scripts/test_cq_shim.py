@@ -175,14 +175,14 @@ def refused(code: str, what: str, case: str = "") -> None:
 
 
 # Two boxes 10 x 10 x 4 added to one stack without fusing (trust-check.md 9.11). A is centred at x = 0;
-# B at x = 5 overlaps it, at x = 10 touches it on the face x = 5, at x = 20 stands 5 mm clear of it.
+# B at x = 5 overlaps it, at x = 10 touches it on the face x = 5, at x = 20 stands 10 mm clear of it.
 STACK = 'cq.Workplane().box(10, 10, 4).add(cq.Workplane().center({x}, 0).box(10, 10, 4))'
 
 
 def test_unfused_stacks() -> None:
     """Twin defects of PR #47's review (trust-check.md 9.11): a cut whose base is an unfused stack of
-    overlapping or touching solids is refused, because OCCT cuts each solid of the compound argument and
-    keeps them apart, while a union first would merge them (FP07: refuse, never guess). A stack of solids
+    overlapping or touching solids is refused: OCCT never merges them (it splits overlapping argument
+    solids against each other), while a union first would (FP07: refuse, never guess). A stack of solids
     that stand clear of each other is cut as before: union and per-solid cut give the same pieces."""
     for x, how in ((5, "overlapping"), (10, "touching")):
         refused(f"result = {STACK.format(x=x)}.cut(cq.Workplane().box(2, 2, 10))", "unfused stack", f"cut, {how}")
@@ -210,6 +210,8 @@ def test_unordered_positional_picks() -> None:
         refused(f"result = {bar}{pick}", "unordered")
     refused(f"s = {bar}.solids().vals()[0]\nresult = cq.Workplane().add(s)", "unordered")
     refused(f"s = {bar}.val().Solids()[0]\nresult = cq.Workplane().add(s)", "unordered")
+    refused(f"s = {bar}.solids().vals().pop()\nresult = cq.Workplane().add(s)", "unordered")
+    refused(f"s = {bar}.solids().vals().copy()[0]\nresult = cq.Workplane().add(s)", "unordered")
     result, _ = run(f"w = {bar}.solids()\nn = w.size()\nresult = w")
     check("unordered: two solids counted", result.size() == 2, result.size())
     result, _ = run(f"v = sum(s.Volume() for s in {bar}.solids().vals())\nresult = cq.Workplane().box(1, 1, v)")

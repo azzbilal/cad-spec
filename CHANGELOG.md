@@ -13,15 +13,17 @@ Scores are only comparable within one scorer version
     counts its compound (the cause of run 1's 31 false flags);
   - a cut, `cutThruAll`, `hole` or face query on an unfused stack whose
     solids overlap or touch is refused; stacks that stand clear are kept;
-  - positional picks among the unordered solids of a boolean result are
-    refused;
+  - positional picks among the unordered solids of a boolean result
+    (`first`, `last`, `val`, indexing, `pop`) are refused; picks made
+    through iteration are not (open, 9.12);
   - vertex deduplication uses an absolute 1e-9 mm;
   - per-operation totals include decided calls of refused programs;
   - an adjudication settles a flag only when it names that flag's id
     (program id and discrepancy text); the report prints the id.
 - Every program now runs in fresh worker processes, each with its own
-  temporary folder and a scrubbed environment (POSIX: own session and
-  rlimits). This is not a sandbox; where third-party programs run is
+  temporary folder (deleted afterwards) and a scrubbed environment (POSIX:
+  own session and rlimits). The worker timeout now includes the engine
+  import. This is not a sandbox; where third-party programs run is
   open for Bilal (9.12).
 - Run 1 stays as recorded. The decision code changed, so run 1 is refused
   on this code and re-renders from commit 2e06c4c.

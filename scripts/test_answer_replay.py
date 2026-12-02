@@ -377,6 +377,15 @@ def test_fresh_workers() -> None:
     progs = [ar.Program(LEAK, "core"), ar.Program(SEE, "core")]
     rows = ar.run(progs, jobs=1)
     check("fresh workers: the second program agrees", [r["outcome"] for r in rows] == ["agree", "agree"], rows)
+    # A program that leaves a file behind: the worker's folder is gone after close (Windows included).
+    junk = 'open("junk.txt", "w").write("x")\nimport cadquery as cq\nresult = cq.Workplane().box(1, 1, 1)\n'
+    for engine in ("occt", "shim"):
+        w = ar.Worker(engine)
+        r = w.run({"id": "j", "code": junk, "levels": [256]})
+        folder = w.tmp
+        w.close()
+        check(f"{engine} worker folder deleted after close", r.get("ok", True) and folder is not None
+              and not Path(folder).exists(), (r, folder))
 
 
 def main() -> int:

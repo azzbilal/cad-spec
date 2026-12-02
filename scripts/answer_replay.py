@@ -28,11 +28,12 @@ case). A refusal is never counted as agreement.
 
 Trust: every program runs in two fresh worker processes (one per engine) that exit after it, so nothing a
 program leaves in Python state reaches the next one. Each worker gets its own temporary folder (working
-and temp directory, deleted afterwards) and a scrubbed environment; on POSIX also its own session (killed
-whole) and rlimits on CPU time, file size, open files and address space. That is not a sandbox: a worker
-runs as the user, can read what the user can read and can reach the network. Saved answers already ran on
-this machine when the scorer built them (`reuse` mode); third-party programs did not, and belong in a
-container or on a disposable machine (trust-check.md 9.12).
+and temp directory, deleted afterwards, retried while Windows releases the handles) and a scrubbed
+environment; on POSIX also its own session (killed whole) and rlimits on CPU time, file size, open files
+and address space. A worker's timeout (TIMEOUT_S) now includes its interpreter start and engine import.
+That is not a sandbox: a worker runs as the user, can read what the user can read and can reach the
+network. Saved answers already ran on this machine when the scorer built them (`reuse` mode); third-party
+programs did not, and belong in a container or on a disposable machine (trust-check.md 9.12).
 
 Counting (rulings L2 and L3): a flag is a false flag only when a third truth (an exact volume or an SDF)
 and a blind-checker review say the answer's shape is right; a flag that cannot be settled is unresolved,
@@ -272,6 +273,7 @@ def occt_worker() -> None:
             depth[0] -= 1
 
     shapes.Mixin3D.dprism = dprism
+    _limit_self("occt")
     out = sys.stdout
     for line in sys.stdin:
         job = json.loads(line)
@@ -310,17 +312,23 @@ def shim_delivered(res: Any) -> dict[str, Any]:
             "cavities": sum(t[1] for t in topo), "euler": sum(t[2] for t in topo)}
 
 
-def _posix_limits(cpu_s: int) -> Any:
-    """rlimits for a POSIX worker (the scorer's fork mode sets the same kinds, measure.py)."""
-    def apply() -> None:
-        import resource
+def _limit_self(engine: str) -> None:
+    """POSIX rlimits a worker sets on itself after its imports, before any model code runs (the scorer's
+    fork mode sets the same kinds, measure.py): CPU time, file size, open files and, on Linux, address
+    space as the current size plus a budget. Set inside the worker, not through `preexec_fn`, which is
+    unsafe from the threads that start the workers. No-op on Windows."""
+    if os.name != "posix":
+        return
+    import resource
 
-        resource.setrlimit(resource.RLIMIT_CPU, (cpu_s, cpu_s))
-        resource.setrlimit(resource.RLIMIT_FSIZE, (64 << 20, 64 << 20))
-        resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
-        if sys.platform.startswith("linux"):
-            resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30))
-    return apply
+    cpu = int(TIMEOUT_S[engine]) + 30
+    resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (64 << 20, 64 << 20))
+    resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
+    if sys.platform.startswith("linux"):
+        with open("/proc/self/status", encoding="ascii") as f:
+            vm = next(int(ln.split()[1]) << 10 for ln in f if ln.startswith("VmSize:"))
+        resource.setrlimit(resource.RLIMIT_AS, (vm + (4 << 30), vm + (4 << 30)))
 
 
 def shim_worker() -> None:
@@ -338,6 +346,7 @@ def shim_worker() -> None:
 
     blocked.__getattr__ = no_ocp  # type: ignore[method-assign]
     sys.modules["OCP"] = blocked
+    _limit_self("shim")
     out = sys.stdout
     for line in sys.stdin:
         job = json.loads(line)
@@ -389,7 +398,7 @@ class Worker:
                "TEMP": self.tmp, "TMP": self.tmp, "TMPDIR": self.tmp}
         posix: dict[str, Any] = {}
         if os.name == "posix":
-            posix = {"start_new_session": True, "preexec_fn": _posix_limits(int(TIMEOUT_S[self.engine]) + 30)}
+            posix = {"start_new_session": True}
         self.proc = subprocess.Popen([sys.executable, __file__, "--worker", self.engine], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                                      encoding="utf-8", env=env, cwd=self.tmp, **posix)
@@ -433,7 +442,12 @@ class Worker:
             self.proc.wait()
             self.proc = None
         if self.tmp is not None:
-            shutil.rmtree(self.tmp, ignore_errors=True)
+            # Windows releases a dead process's handles a moment after wait() returns: retry for up to 10 s.
+            for _ in range(100):
+                shutil.rmtree(self.tmp, ignore_errors=True)
+                if not os.path.exists(self.tmp):
+                    break
+                time.sleep(0.1)
             self.tmp = None
 
 

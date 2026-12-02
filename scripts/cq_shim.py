@@ -328,10 +328,12 @@ def _solid_count(parts: list[Any]) -> int:
 def _separate_union(parts: list[Any], what: str) -> Any:
     """One manifold for several solids, refused when two of them overlap or touch (trust-check.md 9.12).
 
-    OCCT keeps the solids of an unfused stack apart: a compound argument is cut solid by solid and the
-    compound's faces are every solid's faces. A union would merge overlapping or touching solids and so
-    build another shape (FP07: refuse, never guess). Solids that stand clear of each other lose nothing in
-    the union, which then holds as many solids as its inputs; any merge lowers that count."""
+    OCCT never merges the solids of an unfused stack: the compound's faces are every solid's faces, and a
+    cut splits overlapping argument solids against each other (two overlapping 10 x 10 x 4 boxes cut by a
+    2 x 2 tool give 3 solids in OCCT 7.9). A union merges overlapping or touching solids and so builds
+    another shape, and the shim does not model OCCT's splitting (FP07: refuse, never guess). Solids that
+    stand clear of each other lose nothing in the union, which then holds as many solids as its inputs;
+    any merge lowers that count."""
     if len(parts) == 1:
         return parts[0]
     m3 = _mf()
@@ -343,13 +345,23 @@ def _separate_union(parts: list[Any], what: str) -> Any:
 
 class _Unordered(list):  # type: ignore[type-arg]
     """Solids of a boolean result: OCCT decides their order and the shim does not reproduce it, so a
-    positional pick among several is refused (Codex review of PR #47); iterating, counting and summing are
-    order free and stay allowed."""
+    positional pick among several is refused (Codex review of PR #47): indexing, slicing and `pop`, and
+    `copy` keeps the mark. Iterating, counting and summing are order free and stay allowed, so a pick made
+    through iteration (unpacking, `next(iter(...))`, a loop with `break`, `list(...)[0]`) is not refused
+    (trust-check.md 9.12, open)."""
 
     def __getitem__(self, i: Any) -> Any:
         if len(self) > 1:
             raise NotSupported("positional pick among unordered solids (OCCT's solid order is not reproduced)")
         return super().__getitem__(i)
+
+    def pop(self, i: Any = -1) -> Any:
+        if len(self) > 1:
+            raise NotSupported("positional pick among unordered solids (OCCT's solid order is not reproduced)")
+        return super().pop(i)
+
+    def copy(self) -> _Unordered:
+        return _Unordered(self)
 
 
 class Shape:
