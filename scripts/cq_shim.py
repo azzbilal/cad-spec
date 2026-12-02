@@ -328,12 +328,12 @@ def _solid_count(parts: list[Any]) -> int:
 def _separate_union(parts: list[Any], what: str) -> Any:
     """One manifold for several solids, refused when two of them overlap or touch (trust-check.md 9.12).
 
-    OCCT never merges the solids of an unfused stack: the compound's faces are every solid's faces, and a
-    cut splits overlapping argument solids against each other (two overlapping 10 x 10 x 4 boxes cut by a
-    2 x 2 tool give 3 solids in OCCT 7.9). A union merges overlapping or touching solids and so builds
-    another shape, and the shim does not model OCCT's splitting (FP07: refuse, never guess). Solids that
-    stand clear of each other lose nothing in the union, which then holds as many solids as its inputs;
-    any merge lowers that count."""
+    In a cut or a face query OCCT never merges the solids of an unfused stack (a fuse does): the
+    compound's faces are every solid's faces, and a cut splits overlapping argument solids against each
+    other (two overlapping 10 x 10 x 4 boxes cut by a 2 x 2 tool give 3 solids in OCCT 7.9). A union
+    merges overlapping or touching solids and so builds another shape, and the shim does not model OCCT's
+    splitting (FP07: refuse, never guess). Solids that stand clear of each other lose nothing in the
+    union, which then holds as many solids as its inputs; any merge lowers that count."""
     if len(parts) == 1:
         return parts[0]
     m3 = _mf()
