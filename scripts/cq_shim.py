@@ -325,6 +325,33 @@ def _solid_count(parts: list[Any]) -> int:
     return sum(sum(1 for c in p.decompose() if c.volume() > 0) for p in parts)
 
 
+def _separate_union(parts: list[Any], what: str) -> Any:
+    """One manifold for several solids, refused when two of them overlap or touch (trust-check.md 9.12).
+
+    OCCT keeps the solids of an unfused stack apart: a compound argument is cut solid by solid and the
+    compound's faces are every solid's faces. A union would merge overlapping or touching solids and so
+    build another shape (FP07: refuse, never guess). Solids that stand clear of each other lose nothing in
+    the union, which then holds as many solids as its inputs; any merge lowers that count."""
+    if len(parts) == 1:
+        return parts[0]
+    m3 = _mf()
+    u = m3.Manifold.batch_boolean(parts, m3.OpType.Add)
+    if _solid_count([u]) != _solid_count(parts):
+        raise NotSupported(f"{what} on an unfused stack whose solids overlap or touch")
+    return u
+
+
+class _Unordered(list):  # type: ignore[type-arg]
+    """Solids of a boolean result: OCCT decides their order and the shim does not reproduce it, so a
+    positional pick among several is refused (Codex review of PR #47); iterating, counting and summing are
+    order free and stay allowed."""
+
+    def __getitem__(self, i: Any) -> Any:
+        if len(self) > 1:
+            raise NotSupported("positional pick among unordered solids (OCCT's solid order is not reproduced)")
+        return super().__getitem__(i)
+
+
 class Shape:
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__"):
@@ -343,16 +370,14 @@ class Solid(Shape):
     def ShapeType(self) -> str:  # noqa: N802
         return "Solid" if len(self.parts) == 1 else "Compound"
 
-    def manifold(self) -> Any:
-        if len(self.parts) == 1:
-            return self.parts[0]
-        return _mf().Manifold.compose(self.parts)
+    def manifold(self, what: str = "a shape query") -> Any:
+        return _separate_union(self.parts, what)
 
     def Volume(self) -> float:  # noqa: N802
         return _volume(self.parts)
 
     def Center(self) -> Vector:  # noqa: N802
-        return Vector(_centre_of_mass(self.manifold()))
+        return Vector(_centre_of_mass(self.manifold("Center")))
 
     def translate(self, vec: Any) -> Solid:
         d = _vec(vec)
@@ -362,19 +387,22 @@ class Solid(Shape):
         return self
 
     def Faces(self) -> list[Face]:  # noqa: N802
-        return _faces_of(self.manifold())
+        return _faces_of(self.manifold("faces"))
 
     def Solids(self) -> list[Solid]:  # noqa: N802
         out = []
         for p in self.parts:
             out.extend(Solid([c]) for c in p.decompose() if c.volume() > 0)
-        return out
+        return _Unordered(out) if not self.ordered and len(out) > 1 else out
 
     def _bool(self, kind: str, tools: list[Solid], args: list[Any] | None = None) -> Solid:
         """One `_bool_op` call: `args` are the argument operands (default: this shape), tools the rest."""
         m3 = _mf()
         a_parts = args if args is not None else self.parts
-        a = a_parts[0] if len(a_parts) == 1 else m3.Manifold.batch_boolean(a_parts, m3.OpType.Add)
+        if kind == "cut":
+            a = _separate_union(a_parts, "cut")
+        else:  # a fuse merges its arguments as OCCT does
+            a = a_parts[0] if len(a_parts) == 1 else m3.Manifold.batch_boolean(a_parts, m3.OpType.Add)
         tool_parts = [p for t in tools for p in t.parts]
         if kind == "fuse":
             r = m3.Manifold.batch_boolean([a, *tool_parts], m3.OpType.Add)
@@ -565,7 +593,7 @@ class Wire(Shape):
         out: list[Vertex] = []
         for x, y in self.loop.data:
             p = self.plane.to_world((x, y, 0.0))
-            if not any(np.allclose(p, q.p, atol=1e-9) for q in out):
+            if not any(np.allclose(p, q.p, rtol=0.0, atol=1e-9) for q in out):  # absolute: 1e-9 mm
                 out.append(Vertex(p))
         return out
 
@@ -668,7 +696,7 @@ class Workplane:
         ns = Workplane.__new__(Workplane)
         ns.plane = self.plane.copy()
         ns.parent = self
-        ns.objects = list(objs)
+        ns.objects = _Unordered(objs) if isinstance(objs, _Unordered) else list(objs)
         ns.ctx = self.ctx
         return ns
 
@@ -756,10 +784,13 @@ class Workplane:
         if selector is not None:
             raise NotSupported("solids(selector)")
         out: list[Any] = []
+        unordered = False
         for o in self.objects:
             if isinstance(o, Solid):
-                out.extend(o.Solids())
-        return self.newObject(out)
+                kids = o.Solids()
+                unordered = unordered or isinstance(kids, _Unordered)
+                out.extend(kids)
+        return self.newObject(_Unordered(out) if unordered else out)
 
     # -- points -----------------------------------------------------------------
     def _points(self) -> list[np.ndarray]:
@@ -906,7 +937,7 @@ class Workplane:
         for o in src.objects:
             if isinstance(o, Wire):
                 for v in o.Vertices():
-                    if not any(np.allclose(v.p, q.p, atol=1e-9) for q in out):
+                    if not any(np.allclose(v.p, q.p, rtol=0.0, atol=1e-9) for q in out):  # absolute: 1e-9 mm
                         out.append(v)
             elif isinstance(o, (Solid, Face)):
                 raise NotSupported("vertices of a face or solid")
@@ -1039,7 +1070,7 @@ class Workplane:
             raise NotSupported("cutThruAll(taper/clean)")
         solid = self.findSolid()
         plane, loops = self._pending_faces()
-        m = solid.manifold()
+        m = solid.manifold("cutThruAll")
         lo, hi = np.array(m.bounding_box()[:3]), np.array(m.bounding_box()[3:])
         reach = float(np.linalg.norm(hi - lo)) + float(np.linalg.norm(plane.origin - (lo + hi) / 2)) + 1.0
         tool = _placed(_prism(loops, -reach, reach, SEGMENTS), plane, plane.origin)
@@ -1053,7 +1084,7 @@ class Workplane:
             raise NotSupported("hole(clean=False)")
         solid = self.findSolid()
         if depth is None:
-            m = solid.manifold()
+            m = solid.manifold("hole")
             bb = m.bounding_box()
             depth = float(np.linalg.norm(np.array(bb[3:]) - np.array(bb[:3])))
         local = _prism([Loop("circle", (0.0, 0.0, diameter / 2.0))], -float(depth), 0.0, SEGMENTS)
@@ -1063,7 +1094,8 @@ class Workplane:
     def translate(self, vec: Any) -> Workplane:
         if any(not isinstance(o, Solid) for o in self.objects):
             raise NotSupported("translate of a selection that is not solids")
-        return self.newObject([o.translate(vec) for o in self.objects])
+        moved = [o.translate(vec) for o in self.objects]
+        return self.newObject(_Unordered(moved) if isinstance(self.objects, _Unordered) else moved)
 
     def union(self, toUnion: Any = None, clean: bool = True, glue: bool = False, tol: Any = None) -> Workplane:  # noqa: N803
         if clean is not True or glue or tol:
