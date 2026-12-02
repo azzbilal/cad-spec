@@ -27,3 +27,4 @@
 - 2026-12-01 finding: static count of saved dev and train answers (each once, rescored copies skipped): 97.6% of the 5618 answers that build need planar face and workplane emulation in a CadQuery shim, 1.9% only core operations, 0.5% refused
 - 2026-12-01 environment: manifold3d 3.5.5 installed in the repo .venv (script-side only, for scripts/dual_engine_probe.py)
 - 2026-12-01 correction: B-rep Euler characteristic must count a face's wires that share a vertex as one loop (tangent hole outlines bound one hole); V - E + 2F - L over all wires undercounts by 1 per tangency and gave 27 false flags (blind review)
+- 2026-12-01 replay run 1 (--jobs 3) killed by Claude Code for low system memory; no output; not restarted (frozen list 5dde094 unchanged).

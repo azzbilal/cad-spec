@@ -133,6 +133,13 @@ jobs:
       - name: CadQuery shim coverage self-test (static ast tiers, split filter, synthetic answers)
         working-directory: .
         run: python scripts/test_shim_coverage.py
+      # manifold3d was installed by the dual-engine probe step above.
+      - name: CadQuery shim self-test (hand-derived volumes, faces, selectors, call log, refusals)
+        working-directory: .
+        run: python scripts/test_cq_shim.py
+      - name: Saved-answer replay self-test (comparison rule, interval, split filter, two engines end to end)
+        working-directory: .
+        run: python scripts/test_answer_replay.py
       # Blocking since 1 December 2026: the condition was one recorded Linux run, and every main run
       # since the step was added passed every case (53a559c 15 of 15, 9284575 and 892009e 34 of 34,
       # 12 to 33 s). OCCT is pinned at 7.9.3 here, so a failure most likely comes from this repository.

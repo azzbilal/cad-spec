@@ -1,0 +1,157 @@
+{
+ "0ed90584083f2008": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 9 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "1af8f43d538fe85d": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 13 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "20184322eaa8e373": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 13 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "3afe5c530db4b4ec": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 9 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "3bd7c218a604a5e0": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 2 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "435e8b17dee668a6": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 37 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "4701cbd2bd467153": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 13 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "5086ac3c6fb53211": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 9 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "5a238b89e5453249": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 9 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "656f5dbbcc1b6138": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 37 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "6f34e7e205cae59f": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 13 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "755fbdfa2cdb0242": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 13 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "78b81df19669a327": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 13 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "831e39e2d8249aa7": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 2 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "8986edc45b8e19fd": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 9 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "8eb53d4f9db6ec05": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 13 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "9094937a64c47d22": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 13 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "9e04b88656d59588": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 13 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "9f2dc1affece2614": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 13 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "ab0d4142dabcb40d": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 37 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "ac194092128bf67f": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 9 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "bd9f0b6af212e789": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 13 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "d110bf6e010150ad": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 9 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "d6a2b5ceaa294b4d": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 9 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "dd4d311c558a8333": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 9 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "de25dcd402022769": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 9 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "e0de409f62a227d2": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 9 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "e4633601516d7f06": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 9 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "ec0c18557beff9d5": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 21 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "f8002db3bb2428f4": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 9 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ },
+ "fedcfee073087716": {
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: 30 separate unfused solids added with .add(); OCCT volume equals the hand-derived sum of the parts (relative error at most 5.4e-15 over the 31) and the count read from the source equals OCCT's",
+  "review": "blind checker 2026-12-02, CONFIRMED: the twin composes the unfused overlapping stack (answer_replay.py shim_worker, Manifold.compose then mtopo) and counts 1"
+ }
+}

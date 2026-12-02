@@ -1288,6 +1288,135 @@ Limits. The twins were written by hand for these 32 cases, and the role of each 
 (`DEFECTIVE_CALL`) is a hand ruling. E is an estimate from three levels, not a bound.
 The numbers come from one Windows machine.
 
+### 9.10 Replay rulings L1 to L4 encoded (1 December 2026)
+
+Bilal's rulings for the saved-answer replay (D9's held-out confirmation), encoded in
+`scripts/answer_replay.py` before its first run.
+
+- **L1 (held out).** Every saved answer that was not used to build, tune or fix the
+  dual-engine check. The 34 suite cases and the three occt-hunt parts are not saved
+  answers, and no saved answer was run through the shim or the replay before the list
+  was frozen (self-tests use synthetic programs only). One disclosure:
+  `scripts/shim_coverage.py` read the dev and train answers' code with `ast`, never ran
+  it, to count which CadQuery calls the shim must cover (9.6). The list is frozen in
+  `docs/experiments/answer-replay-heldout.json`: each tracked answer file by its git blob
+  id and answer count, plus the blob ids of the decision code (`answer_replay.py`,
+  `cq_shim.py`, `dual_engine_probe.py`, `shim_coverage.py`, `measure.py`). It is
+  committed and pushed before the first run; a run refuses to start if any blob id
+  differs, so the rule cannot change after the outcome is seen.
+- **L2 (false flag).** A flag is a false flag when a third truth (an exact volume or an
+  SDF volume) and a blind-checker review say the answer's shape, as OCCT built it, is
+  right. When the third truth says OCCT's shape is wrong, the flag is a true flag. A flag
+  that cannot be settled is unresolved: reported on its own line and counted neither
+  way (out of the numerator and the denominator). Until every flag is adjudicated the
+  report says NOT FINAL and counts pending flags as false (an upper bound).
+- **L3 (interval).** The headline is the false-flag rate per saved answer with its exact
+  95% Clopper-Pearson interval. Per-operation counts (paired cut and fuse calls,
+  compared and flagged) are a secondary line. Answers that share a program are not
+  independent; the report states how many distinct programs carry the answers.
+- **L4 (splits).** Held out means dev and train only. The test and replication splits
+  stay sealed: never used for anything until the final honest score. The freeze reads
+  only the meta line of a test or replication file, to leave it out; a run opens only
+  the files in the frozen list.
+
+Review round 1 (blind checker and Codex, before the freeze) changed how outcomes are
+decided, not what the tolerance is:
+
+- As in the probe, a flag outranks a refusal: every quantity that can be compared is
+  compared, and a disagreement is not hidden because another quantity is not established.
+- Calls pair by index when both engines logged the same kinds in the same order; a
+  `dprism` entry is skipped on its own, and a fuse whose base is a several-part compound
+  is not compared (CadQuery passes only its first child as the argument). When the call
+  lists differ, only the delivered shape is compared; the probe never meets this case.
+- A verdict counts only with its third truth and its blind review written down; until
+  then the flag is pending. Re-rendered rows must match the frozen programs and answer
+  counts, and the report prints the rows' sha256 and the cadquery, OCP and manifold3d
+  versions.
+- The run checks that the list is committed and unchanged since HEAD, names every
+  decision file, and that each entry's meta line says dev or train.
+- The shim refuses what it would build differently from OCCT: an enclosed cavity, a
+  translated selection that is not solids, several disjoint profiles in one extrude,
+  and an extrusion off the profile's plane. Programs are extracted with the scorer's
+  `extract_code`.
+- Trust: the workers run saved model code in plain subprocesses (no sandbox on Windows).
+  Each program already ran on this machine when the scorer built it.
+
+Review round 2 (the last; blind checker SHIP, Codex findings fixed after it and not
+reviewed again):
+
+- The slack scale is the probe's: the largest of argument, tool and result volumes per
+  call, and of the final and operand volumes for the delivered shape.
+- A call counts as compared only if one of its deciding quantities was compared.
+  Selections are compared by face kind and centroid within 0.05 mm, not as strings.
+- Rows carry their provenance (list blob, decision-code blobs, levels, engine versions)
+  and a re-render refuses rows from another run. The run stops on a bad list before it
+  hashes any listed file. Evidence must be non-blank strings.
+- The OCCT log keeps one `dprism` entry per call. Workers get a minimal environment, not
+  the caller's.
+- The shim refuses `first()`/`last()` of several faces, the legacy positional taper of
+  `cutBlind`, and outlines closer than 1e-3 mm; `union()` of one solid logs no fuse.
+- Left as is: a change of selections between levels refuses before the delivered solid
+  counts are compared (the twin built different geometry at each level); workers are not
+  sandboxed (see the trust note above).
+
+Coverage is part of the result. A refused or failed program says nothing about false
+flags, so the report gives compared answers over all held-out answers (unbuilt ones
+included) beside the rate.
+Zero false flags on this set is evidence about plate answers of these splits, not about
+every part (P26).
+
+### 9.11 Replay result (2 December 2026)
+
+One run on the frozen list (`docs/experiments/answer-replay-heldout.json`, committed in
+5dde094 before the run), cadquery 2.8.0, cadquery-ocp 7.9.3.1.1, manifold3d 3.5.5,
+`--jobs 2`, 1277 s, run by Bilal in his own terminal. An earlier start (`--jobs 3`) was
+stopped by Claude Code for low system memory before it wrote anything; the code and the
+list did not change between the two.
+
+| Outcome | Programs | Answers |
+|---|---|---|
+| agree | 3169 | 5366 |
+| flag | 31 | 31 |
+| refused | 181 | 187 |
+| shim failed | 29 | 31 |
+| harness | 2 | 3 |
+
+Coverage: 5397 of 7010 held-out answers compared (77.0%); 1392 did not build in the
+scorer. Adjudication (L2): 0 true flags, 31 false flags, 0 unresolved. False-flag rate per
+saved answer (L3): 31 of 5397 = 0.0057, exact 95% interval 0.0039 to 0.0081.
+Per operation: cut 0 flagged of 4641 paired calls, fuse 0 of 81.
+
+All 31 flags have one cause, in the twin. Each program leaves N separate solids on the
+stack with `.add(...)` (N from 2 to 37), unfused and overlapping. OCCT counts N; the twin
+composes the stack (`Manifold.compose`, which unions overlapping inputs) and counts 1.
+Third truth: the count read from the source and the exact volume derived by hand, which
+equals OCCT's volume to a relative 5.4e-15 or better in all 31; a blind-checker review
+confirmed each one. Codex raised this exact defect in review round 1 ("count delivered
+stack solids without fusing them"); the fix was planned and left out of the patch by
+mistake, and the round-2 notes above did not list it. It is not fixed here: the code is
+frozen, and a fix chosen after seeing these flags would be fitted to the same parts
+(9.3). A next run on fresh held-out data should count the twin's delivered solids per
+stack object.
+
+Evidence: `docs/experiments/answer-replay-run1/` holds the run's report, its rows
+(`answer-replay.jsonl`, sha256 d7f99243483a48e2 in its LF form as stored by git), the
+adjudication file and the adjudicated report (`--rows` plus `--adjudication`). The
+hand-derived volumes are in the blind-checker review, summarised above.
+
+Review of the PR (Codex, after the run) found more twin defects of the same family, open
+for the next run and not fixed here: cuts on an unfused stack union the base first;
+`.solids().first()` on unordered results; per-operation totals drop decided calls of
+refused programs; vertex deduplication uses a relative tolerance; adjudications bind to
+the program id, not to the flagged discrepancy; and the workers are not sandboxed.
+
+What the claim covers. The 181 refused programs (86 with selections that change between
+mesh levels, the rest calls the shim does not model) and the 29 shim failures (25 CadQuery
+features the shim lacks, such as iterating or adding Workplanes, and 4 MemoryErrors while
+another job used the machine) were not compared; they are neither flags nor agreements.
+The rate is a statement about the 77% of held-out answers the twin could compare, which
+are not a random sample of all answers: programs the shim cannot model may behave
+differently. No real OCCT failure was found in this set.
+
 ## Appendix: raw probe output (copied before the probes were deleted)
 
 Boolean probes (`probe_case.py`, one process per case; `done` from

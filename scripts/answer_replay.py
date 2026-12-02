@@ -1,0 +1,745 @@
+"""Saved-answer replay of the dual-engine check: does manifold3d agree with OCCT on real cad-spec answers?
+
+Design note docs/design/trust-check.md, section 9 and ruling D9: a dual-engine disagreement is logged only,
+until zero false flags are confirmed on held-out data. This script is that measurement. It changes no
+verdict, no reward and no recorded result: it reads saved answers and writes a report to a temporary
+folder (or --out).
+
+The held-out set (rulings L1 and L4, 1 December 2026; trust-check.md 9.10) is every saved answer of the dev
+("eval") and train splits: none was used to build, tune or fix the check (the 34 suite cases and the three
+occt-hunt parts are not saved answers). The test and replication splits are sealed until the final honest
+score. The list is frozen before the first run in `docs/experiments/answer-replay-heldout.json`: each file
+by its git blob id, plus the blob ids of the code that decides. A run opens only the files in that list and
+refuses to start if any blob id differs. For every distinct program among those answers, two worker
+processes run the same code:
+
+- OCCT: real CadQuery, as the scorer runs it (`cad_spec.measure._exec_result`, `_result_topods`), with
+  `Shape._bool_op` wrapped to record every boolean call (kind, argument volume, result volume, solid count);
+- the shim: `scripts/cq_shim.py` installed as `cadquery`, at the three meshing levels of the probe.
+
+The tolerance and refusal rule are the probe's (scripts/dual_engine_probe.py, section 9.1): Richardson
+extrapolation over 256, 512 and 1024 segments, tolerance 3 E + 1e-9 x volume, refusal when the observed
+convergence ratio is below 2 or the twin's topology or selections change between levels. Per ruling D10
+the deciding quantities are the volume change of each paired boolean call, the delivered volume, and the
+solid counts; the Euler characteristic and cavities are recorded only. As in the probe, a flag outranks a
+refusal. Calls are paired by index when both engines logged the same kinds in the same order; if the call
+lists differ, only the delivered shape is compared (the probe has the construction and never meets this
+case). A refusal is never counted as agreement.
+
+Trust: the workers run saved model code in plain subprocesses (no sandbox on Windows). Every program in
+the list already ran on this machine when the scorer built it (`reuse` mode), so the replay adds no new
+code; it is still model code, and the run belongs on a machine where that is acceptable.
+
+Counting (rulings L2 and L3): a flag is a false flag only when a third truth (an exact volume or an SDF)
+and a blind-checker review say the answer's shape is right; a flag that cannot be settled is unresolved,
+reported on its own line and counted neither way. The headline is the false-flag rate per saved answer
+with its exact 95% Clopper-Pearson interval; per-operation counts are a secondary line. Adjudications are
+read from a JSON file (`--adjudication`); until every flag has one, the headline says it is not final.
+
+    python scripts/answer_replay.py --freeze                 # once, before the first run; never rewritten
+    python scripts/answer_replay.py --out FILE.md --jobs 4   # the run (report, plus FILE.jsonl rows)
+    python scripts/answer_replay.py --rows FILE.jsonl --adjudication ADJ.json --out FILE2.md   # re-render
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import queue
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+ROOT = Path(__file__).resolve().parents[1]
+LEVELS = (256, 512, 1024)
+TIMEOUT_S = {"occt": 60.0, "shim": 180.0}
+TAG = "@@REPLAY "
+HELDOUT = ROOT / "docs" / "experiments" / "answer-replay-heldout.json"
+# The code that decides an outcome: frozen with the list, checked before every run.
+CODE_FILES = ("scripts/answer_replay.py", "scripts/cq_shim.py", "scripts/dual_engine_probe.py",
+              "scripts/shim_coverage.py", "environments/cad_spec/cad_spec/measure.py")
+VERDICTS = ("false flag", "true flag", "unresolved")
+
+
+# --------------------------------------------------------------------------
+# Answers and programs
+# --------------------------------------------------------------------------
+
+@dataclass
+class Program:
+    code: str
+    tier: str
+    why: str = ""
+    answers: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def pid(self) -> str:
+        return hashlib.sha256(self.code.encode("utf-8")).hexdigest()[:16]
+
+
+def git_blobs(paths: list[str], root: Path = ROOT) -> dict[str, str]:
+    """Git blob id of each working-tree file (line endings normalised as git stores them, so the id is the
+    same on Windows and Linux)."""
+    if not paths:
+        return {}
+    out = subprocess.run(["git", "hash-object", "--stdin-paths"], cwd=root, input="\n".join(paths) + "\n",
+                         capture_output=True, text=True, check=True).stdout.split()
+    return dict(zip(paths, out, strict=True))
+
+
+def freeze(root: Path = ROOT) -> dict[str, Any]:
+    """The held-out list (rulings L1, L4): every tracked dev and train answer file with its blob id and answer
+    count, and the blob ids of CODE_FILES. Only the meta line of a test or replication file is read, to
+    leave it out."""
+    import shim_coverage as sc
+
+    tracked = set(subprocess.run(["git", "ls-files", "results"], cwd=root, capture_output=True, text=True,
+                                 check=True).stdout.split())
+    entries = []
+    for path, meta in sc.answer_files(root):
+        rel = path.relative_to(root).as_posix()
+        if rel in tracked:
+            entries.append({"path": rel, "split": meta.get("split", ""), "provider": meta.get("provider", ""),
+                            "answers": sum(1 for _ in sc.answers(path))})
+    blobs = git_blobs([e["path"] for e in entries] + list(CODE_FILES), root)
+    for e in entries:
+        e["blob"] = blobs[e["path"]]
+    return {"rulings": "L1 to L4, 1 December 2026 (docs/design/trust-check.md 9.10)",
+            "held_out": "every saved answer of the dev (eval) and train splits; test and replication sealed",
+            "code": {f: blobs[f] for f in CODE_FILES},
+            "answers": sum(e["answers"] for e in entries), "files": entries}
+
+
+def check_frozen(record: dict[str, Any], root: Path = ROOT) -> list[str]:
+    """Problems that stop a run: any listed file or decision code whose blob id differs from the frozen one."""
+    want = {e["path"]: e["blob"] for e in record["files"]} | dict(record["code"])
+    missing = [p for p in want if not (root / p).is_file()]
+    have = git_blobs([p for p in want if p not in missing], root)
+    return [f"{p}: missing" for p in missing] + [f"{p}: blob {have[p][:12]} differs from the frozen "
+                                                  f"{want[p][:12]}" for p in have if have[p] != want[p]]
+
+
+def check_manifest(record: dict[str, Any], rel: str, root: Path = ROOT) -> list[str]:
+    """Problems with the list itself: not committed or changed since HEAD, a decision file missing from it,
+    or an entry that is not a dev or train file (its meta line is re-read; nothing else of it is)."""
+    import shim_coverage as sc
+
+    problems = []
+    git = ["git", "-c", "core.quotepath=off"]
+    if subprocess.run([*git, "ls-files", "--error-unmatch", rel], cwd=root, capture_output=True).returncode:
+        problems.append(f"{rel}: not committed")
+    elif subprocess.run([*git, "diff", "--quiet", "HEAD", "--", rel], cwd=root, capture_output=True).returncode:
+        problems.append(f"{rel}: changed since HEAD")
+    if set(record.get("code", {})) != set(CODE_FILES):
+        problems.append(f"{rel}: decision files {sorted(record.get('code', {}))} are not {sorted(CODE_FILES)}")
+    for e in record["files"]:
+        path = root / e["path"]
+        if e.get("split") not in sc.SPLITS:
+            problems.append(f"{e['path']}: split {e.get('split')!r} is sealed or unknown")
+        elif path.is_file():
+            with path.open(encoding="utf-8") as fh:
+                first = fh.readline()
+            try:
+                split = json.loads(first).get("meta", {}).get("split")
+            except json.JSONDecodeError:
+                split = None
+            if split != e["split"]:
+                problems.append(f"{e['path']}: meta split {split!r} differs from the list's {e['split']!r}")
+    return problems
+
+
+def frozen_files(record: dict[str, Any], root: Path = ROOT) -> list[tuple[Path, dict[str, Any]]]:
+    return [(root / e["path"], {"split": e["split"], "provider": e["provider"]}) for e in record["files"]]
+
+
+def programs(root: Path = ROOT, files: list[tuple[Path, dict[str, Any]]] | None = None,
+             ) -> tuple[list[Program], Counter[str]]:
+    """Distinct programs of the built answers in `files` (default: every dev and train file), each answer
+    once (as shim_coverage counts)."""
+    import shim_coverage as sc
+
+    sys.path.insert(0, str(ROOT / "environments" / "cad_spec"))
+    from cad_spec.measure import extract_code
+
+    api = sc.cadquery_names()
+    seen: set[tuple[str, ...]] = set()
+    by_code: dict[str, Program] = {}
+    skipped: Counter[str] = Counter()
+    files = sorted(sc.answer_files(root) if files is None else files, key=lambda f: "rescored" in f[0].parts)
+    for path, meta in files:
+        for r in sc.answers(path):
+            key = sc.answer_key(r)
+            if key in seen:
+                skipped["re-scored copy"] += 1
+                continue
+            seen.add(key)
+            if str(r.get("spec_id", "")).startswith(("test-", "rep-")):
+                raise ValueError(f"{path}: answer of a sealed split ({r.get('spec_id')})")
+            if not sc.built(r):
+                skipped["did not build in the scorer"] += 1
+                continue
+            code = extract_code(str(r.get("completion") or ""))  # the scorer's own extraction
+            prog = by_code.get(code)
+            if prog is None:
+                tier, reasons = sc.classify(code, api)
+                prog = by_code[code] = Program(code, tier, "; ".join(reasons))
+            prog.answers.append({"split": meta.get("split", ""), "provider": meta.get("provider", ""),
+                                 "file": path.relative_to(root).as_posix(), "key": list(key),
+                                 "reward": r.get("reward"), "tier": r.get("tier"), "spec_id": r.get("spec_id")})
+    return list(by_code.values()), skipped
+
+
+# --------------------------------------------------------------------------
+# Workers (one process per engine; one JSON line in, one tagged JSON line out)
+# --------------------------------------------------------------------------
+
+def _quiet_crash_dialogs() -> None:
+    if os.name == "nt":
+        import ctypes
+
+        k = ctypes.windll.kernel32
+        k.SetErrorMode(k.GetErrorMode() | 0x0001 | 0x0002)
+
+
+def occt_worker() -> None:
+    _quiet_crash_dialogs()
+    import io
+
+    import cadquery as cq
+    from cad_spec.measure import _exec_result, _result_topods
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+    from OCP.TopAbs import TopAbs_SHELL, TopAbs_SOLID
+    from OCP.TopExp import TopExp_Explorer
+
+    shapes = cq.occ_impl.shapes
+    log: list[dict[str, Any]] = []
+
+    def volume(s: Any) -> float:
+        g = GProp_GProps()
+        BRepGProp.VolumeProperties_s(s, g, 1e-10)
+        return float(g.Mass())
+
+    def count(s: Any, kind: Any) -> int:
+        e, n = TopExp_Explorer(s, kind), 0
+        while e.More():
+            n += 1
+            e.Next()
+        return n
+
+    orig_bool = shapes.Shape._bool_op
+    names = {"BRepAlgoAPI_Cut": "cut", "BRepAlgoAPI_Fuse": "fuse", "BRepAlgoAPI_Common": "common"}
+
+    def bool_op(self: Any, args: Any, tools: Any, op: Any, parallel: bool = True) -> Any:
+        args, tools = list(args), list(tools)
+        va = sum(volume(a.wrapped) for a in args)
+        vt = sum(volume(t.wrapped) for t in tools)
+        r = orig_bool(self, args, tools, op, parallel)
+        log.append({"kind": names.get(type(op).__name__, type(op).__name__), "va": va, "vt": vt,
+                    "vr": volume(r.wrapped), "solids": count(r.wrapped, TopAbs_SOLID)})
+        return r
+
+    shapes.Shape._bool_op = bool_op
+    orig_dprism = shapes.Mixin3D.dprism
+
+    depth = [0]
+
+    def dprism(self: Any, *a: Any, **k: Any) -> Any:
+        if not depth[0]:
+            log.append({"kind": "dprism"})
+        depth[0] += 1
+        try:
+            return orig_dprism(self, *a, **k)
+        finally:
+            depth[0] -= 1
+
+    shapes.Mixin3D.dprism = dprism
+    out = sys.stdout
+    for line in sys.stdin:
+        job = json.loads(line)
+        log.clear()
+        t0 = time.perf_counter()
+        rec: dict[str, Any] = {"id": job["id"]}
+        sys.stdout = io.StringIO()
+        try:
+            s = _result_topods(_exec_result(job["code"]))
+            rec.update({"ok": True, "volume": volume(s), "solids": count(s, TopAbs_SOLID),
+                        "shells": count(s, TopAbs_SHELL)})
+        except BaseException as exc:
+            rec.update({"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300]})
+        finally:
+            sys.stdout = out
+        rec["calls"] = list(log)  # dprism logs only its outer invocation (CadQuery re-dispatches inside)
+        rec["seconds"] = time.perf_counter() - t0
+        out.write(TAG + json.dumps(rec) + "\n")
+        out.flush()
+
+
+def shim_worker() -> None:
+    _quiet_crash_dialogs()
+    import io
+    import types
+
+    import cq_shim
+    from dual_engine_probe import mtopo
+
+    sys.modules["cadquery"] = cq_shim  # type: ignore[assignment]
+    blocked = types.ModuleType("OCP")
+
+    def no_ocp(name: str) -> Any:
+        raise cq_shim.NotSupported("OCP")
+
+    blocked.__getattr__ = no_ocp  # type: ignore[method-assign]
+    sys.modules["OCP"] = blocked
+    out = sys.stdout
+    for line in sys.stdin:
+        job = json.loads(line)
+        rec: dict[str, Any] = {"id": job["id"], "levels": []}
+        t0 = time.perf_counter()
+        for n in job["levels"]:
+            cq_shim.set_level(n)
+            ns: dict[str, Any] = {"cq": cq_shim, "cadquery": cq_shim, "math": math}
+            lev: dict[str, Any] = {"n": n}
+            sys.stdout = io.StringIO()
+            try:
+                exec(compile(job["code"], "<model>", "exec"), ns)
+                res = ns.get("result")
+                items = res.vals() if isinstance(res, cq_shim.Workplane) else [res]
+                solids = [o for o in items if isinstance(o, cq_shim.Solid)]
+                if not solids or any(isinstance(o, cq_shim.Shape) and not isinstance(o, cq_shim.Solid)
+                                     for o in items):
+                    raise cq_shim.NotSupported("delivered shape is not solids only")
+                parts = [p for s in solids for p in s.parts]
+                m = parts[0] if len(parts) == 1 else cq_shim._mf().Manifold.compose(parts)
+                s_, c_, e_ = mtopo(m)
+                lev.update({"ok": True, "volume": float(sum(p.volume() for p in parts)), "solids": s_,
+                            "cavities": c_, "euler": e_})
+            except cq_shim.NotSupported as exc:
+                lev.update({"ok": False, "refused": str(exc)})
+            except BaseException as exc:
+                lev.update({"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300]})
+            finally:
+                sys.stdout = out
+            if cq_shim.REFUSED and lev.get("ok"):
+                lev.update({"ok": False, "refused": cq_shim.REFUSED[0]})  # refused inside a caught block
+            lev["calls"] = list(cq_shim.LOG)
+            lev["selections"] = list(cq_shim.SELECTIONS)
+            rec["levels"].append(lev)
+            if not lev.get("ok"):
+                break
+        rec["seconds"] = time.perf_counter() - t0
+        out.write(TAG + json.dumps(rec) + "\n")
+        out.flush()
+
+
+class Worker:
+    """A persistent child process; a job that exceeds its timeout kills and restarts the child."""
+
+    def __init__(self, engine: str) -> None:
+        self.engine = engine
+        self.proc: subprocess.Popen[str] | None = None
+        self.lines: queue.Queue[str | None] = queue.Queue()
+
+    def _start(self) -> None:
+        keep = ("PATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR",
+                "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS", "LANG", "LC_ALL", "HOME", "USERPROFILE",
+                "LOCALAPPDATA", "APPDATA", "VIRTUAL_ENV")
+        env = {**{k: v for k, v in os.environ.items() if k.upper() in keep}, "PYTHONIOENCODING": "utf-8",
+               "PYTHONPATH": os.pathsep.join([str(ROOT / "environments" / "cad_spec"), str(ROOT / "scripts")])}
+        self.proc = subprocess.Popen([sys.executable, __file__, "--worker", self.engine], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                     encoding="utf-8", env=env, cwd=tempfile.gettempdir())
+        self.lines = queue.Queue()
+        stdout = self.proc.stdout
+        assert stdout is not None
+
+        def pump(q: queue.Queue[str | None]) -> None:
+            for ln in stdout:
+                if ln.startswith(TAG):
+                    q.put(ln[len(TAG):])
+            q.put(None)
+
+        threading.Thread(target=pump, args=(self.lines,), daemon=True).start()
+
+    def run(self, job: dict[str, Any]) -> dict[str, Any]:
+        if self.proc is None or self.proc.poll() is not None:
+            self._start()
+        assert self.proc is not None and self.proc.stdin is not None
+        try:
+            self.proc.stdin.write(json.dumps(job) + "\n")
+            self.proc.stdin.flush()
+            line = self.lines.get(timeout=TIMEOUT_S[self.engine])
+        except (queue.Empty, OSError):
+            line = None
+        if line is None:
+            code = self.proc.poll()
+            self.close()
+            return {"id": job["id"], "ok": False, "harness": "timeout" if code is None else f"worker exit {code}"}
+        return dict(json.loads(line))
+
+    def close(self) -> None:
+        if self.proc is not None:
+            self.proc.kill()
+            self.proc.wait()
+            self.proc = None
+
+
+# --------------------------------------------------------------------------
+# Comparison (the probe's rule)
+# --------------------------------------------------------------------------
+
+SELECTION_TOL = 0.05  # mm: mesh centroids of one face move by far less; distinct faces differ by more
+
+
+def same_selections(per_level: list[list[str]]) -> bool:
+    """True when every level made the same selections: same selectors, same face kinds, centroids within
+    SELECTION_TOL (records read "faces('>Z'): kind@x,y,z;kind@x,y,z")."""
+    def parse(rec: str) -> tuple[str, list[tuple[str, tuple[float, ...]]]]:
+        head, _, body = rec.partition(": ")
+        faces = []
+        for item in filter(None, body.split(";")):
+            kind, at, xyz = item.partition("@")
+            faces.append((kind, tuple(float(v) for v in xyz.split(",")) if at else ()))
+        return head, faces
+
+    if len({len(lv) for lv in per_level}) != 1:
+        return False
+    for recs in zip(*per_level, strict=True):
+        parsed = [parse(r) for r in recs]
+        if len({(h, tuple(k for k, _ in f)) for h, f in parsed}) != 1:
+            return False
+        for faces in zip(*[f for _, f in parsed], strict=True):
+            if any(abs(a - b) > SELECTION_TOL for (_, c1) in faces for (_, c2) in faces
+                   for a, b in zip(c1, c2, strict=True)):
+                return False
+    return True
+
+
+def compare(occt: dict[str, Any], shim: dict[str, Any]) -> dict[str, Any]:
+    """Outcome of one program: agree, flag, or a refusal / failure with its reason.
+
+    As in the probe (dual_engine_probe.py), every quantity that can be compared is compared, and a flag
+    outranks a refusal: a disagreement found on one quantity is not hidden because another quantity's
+    meshing error is not established. Calls are paired by index when both engines logged the same kinds in
+    the same order at every level; within a paired list only cut and fuse entries that neither side marks
+    "unpaired" are compared (a dprism entry is skipped on its own). When the call lists differ, only the
+    delivered shape is compared (the probe has the construction and never meets this case)."""
+    from dual_engine_probe import Quantity
+
+    if occt.get("harness") or shim.get("harness"):
+        return {"outcome": "harness", "why": occt.get("harness") or shim.get("harness")}
+    if not occt.get("ok"):
+        return {"outcome": "occt failed", "why": occt.get("error")}
+    levels = shim.get("levels", [])
+    bad = next((lv for lv in levels if not lv.get("ok")), None)
+    if bad is not None:
+        if "refused" in bad:
+            return {"outcome": "refused", "why": f"shim: {bad['refused']}"}
+        return {"outcome": "shim failed", "why": bad.get("error")}
+    if len(levels) != 3:
+        return {"outcome": "harness", "why": "missing levels"}
+    if not same_selections([lv["selections"] for lv in levels]):
+        return {"outcome": "refused", "why": "selections change between levels"}
+    disagree: list[str] = []
+    refusals: list[str] = []
+    flagged_calls: set[int] = set()
+    # The probe's delivered scale: the final volume and every operand volume.
+    vmax = max([occt["volume"], *[lv["volume"] for lv in levels],
+                *[abs(e.get(k, 0.0)) for e in [*occt.get("calls", []), *[c for lv in levels for c in lv["calls"]]]
+                  for k in ("va", "vt")]])
+    quantities: list[tuple[str, int, Quantity]] = [
+        ("delivered volume", -1, Quantity(occt["volume"], tuple(lv["volume"] for lv in levels), 1e-9 * vmax))]
+    if len({(lv["solids"], lv["cavities"]) for lv in levels}) != 1:
+        refusals.append("twin topology changes between levels")
+    elif occt["solids"] != levels[2]["solids"]:
+        disagree.append(f"delivered solids {occt['solids']} vs {levels[2]['solids']}")
+    oc, sc_ = occt.get("calls", []), [lv["calls"] for lv in levels]
+    paired = (all(len(c) == len(oc) for c in sc_)
+              and all(o["kind"] == c[i]["kind"] for c in sc_ for i, o in enumerate(oc)))
+    compared_calls = [i for i, o in enumerate(oc) if paired and o["kind"] in ("cut", "fuse")
+                      and not any("unpaired" in c[i] for c in sc_)]
+    decided: set[int] = set()
+    for i in compared_calls:
+        o, per = oc[i], [c[i] for c in sc_]
+        # The probe's scale: the largest of argument, tool and result volumes (dual_engine_probe.py).
+        big = max(abs(e.get(k, 0.0)) for e in (o, *per) for k in ("va", "vt", "vr"))
+        quantities.append((f"call {i + 1} {o['kind']} volume change", i,
+                           Quantity(o["vr"] - o["va"], tuple(p["vr"] - p["va"] for p in per), 1e-9 * big)))
+        if len({p["solids"] for p in per}) != 1:
+            refusals.append(f"twin solid count changes between levels at call {i + 1}")
+        else:
+            decided.add(i)
+            if o["solids"] != per[2]["solids"]:
+                disagree.append(f"call {i + 1} {o['kind']} solids {o['solids']} vs {per[2]['solids']}")
+                flagged_calls.add(i)
+    for name, idx, q in quantities:
+        if not q.established:
+            refusals.append(f"{name}: convergence ratio {q.ratio}")
+        else:
+            if idx >= 0:
+                decided.add(idx)
+            if not q.agrees:
+                disagree.append(f"{name}: OCCT {q.occt:.6f}, twin {q.ext:.6f} (E {q.err:.2e}, tol {q.tol:.2e})")
+                if idx >= 0:
+                    flagged_calls.add(idx)
+    outcome = "flag" if disagree else "refused" if refusals else "agree"
+    return {"outcome": outcome, "why": "; ".join(disagree or refusals), "paired": paired,
+            "calls": len(decided), "call_kinds": dict(Counter(oc[i]["kind"] for i in decided)),
+            "flagged_calls": dict(Counter(oc[i]["kind"] for i in flagged_calls)),
+            "refusals": refusals if disagree else [], "euler": levels[2]["euler"],
+            "e_volume": quantities[0][2].err, "diff_volume": quantities[0][2].diff}
+
+
+# --------------------------------------------------------------------------
+# Interval (ruling L3: exact Clopper-Pearson, one unit per saved answer)
+# --------------------------------------------------------------------------
+
+def _binom_cdf(k: int, n: int, p: float) -> float:
+    if p <= 0.0:
+        return 1.0
+    if p >= 1.0:
+        return 1.0 if k >= n else 0.0
+    lp, lq = math.log(p), math.log1p(-p)
+    terms = [math.lgamma(n + 1) - math.lgamma(i + 1) - math.lgamma(n - i + 1) + i * lp + (n - i) * lq
+             for i in range(k + 1)]
+    m = max(terms)
+    return min(1.0, math.exp(m) * sum(math.exp(t - m) for t in terms))
+
+
+def clopper_pearson(k: int, n: int, conf: float = 0.95) -> tuple[float, float]:
+    """Exact two-sided interval for k events in n trials (bisection on the binomial tails)."""
+    if n == 0:
+        return 0.0, 1.0
+    a = (1 - conf) / 2
+
+    def solve(f: Any) -> float:
+        lo, hi = 0.0, 1.0
+        for _ in range(100):
+            mid = (lo + hi) / 2
+            if f(mid):
+                hi = mid
+            else:
+                lo = mid
+        return (lo + hi) / 2
+
+    lower = 0.0 if k == 0 else solve(lambda p: 1.0 - _binom_cdf(k - 1, n, p) >= a)
+    upper = 1.0 if k == n else solve(lambda p: _binom_cdf(k, n, p) <= a)
+    return lower, upper
+
+
+# --------------------------------------------------------------------------
+# Run and report
+# --------------------------------------------------------------------------
+
+def run(progs: list[Program], jobs: int, levels: tuple[int, ...] = LEVELS) -> list[dict[str, Any]]:
+    from concurrent.futures import ThreadPoolExecutor
+
+    pool: queue.Queue[tuple[Worker, Worker]] = queue.Queue()
+    for _ in range(jobs):
+        pool.put((Worker("occt"), Worker("shim")))
+
+    def one(p: Program) -> dict[str, Any]:
+        wo, ws = pool.get()
+        try:
+            occt = wo.run({"id": p.pid, "code": p.code})
+            shim = ws.run({"id": p.pid, "code": p.code, "levels": list(levels)}) if occt.get("ok") else {}
+        finally:
+            pool.put((wo, ws))
+        res = compare(occt, shim)
+        return {"pid": p.pid, "tier": p.tier, "answers": len(p.answers), **res,
+                "occt_seconds": occt.get("seconds"), "shim_seconds": shim.get("seconds")}
+
+    try:
+        with ThreadPoolExecutor(jobs) as ex:
+            return list(ex.map(one, progs))
+    finally:
+        while not pool.empty():
+            for w in pool.get():
+                w.close()
+
+
+def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped: Counter[str],
+           adjudication: dict[str, dict[str, str]] | None = None) -> str:
+    """The report. Rulings L2 (a false flag needs a third truth and a blind review; unresolved is counted
+    neither way) and L3 (Clopper-Pearson per saved answer; per-operation counts secondary)."""
+    adj = adjudication or {}
+    by_pid = {p.pid: p for p in progs}
+
+    def answers(rs: list[dict[str, Any]]) -> int:
+        return sum(r["answers"] for r in rs)
+
+    compared = [r for r in rows if r["outcome"] in ("agree", "flag")]
+    flags = [r for r in compared if r["outcome"] == "flag"]
+    def settled(d: dict[str, str]) -> str:
+        """A verdict counts only with its third truth and its blind review written down (ruling L2)."""
+        v = d.get("verdict", "")
+        ok = all(isinstance(d.get(k), str) and d[k].strip() for k in ("truth", "review"))
+        return v if v in VERDICTS and ok else ""
+
+    verdict = {r["pid"]: settled(adj.get(r["pid"], {})) for r in flags}
+    group = {v: [r for r in flags if verdict[r["pid"]] == v] for v in VERDICTS}
+    pending = [r for r in flags if verdict[r["pid"]] not in VERDICTS]
+    n_all, n_cmp = answers(rows), answers(compared)
+    biggest = max((r["answers"] for r in rows), default=0)
+    lines = [
+        "# Dual-engine replay of saved answers",
+        "",
+        "Generated by `scripts/answer_replay.py` (design note `docs/design/trust-check.md`, sections 9 and 9.10;",
+        "ruling D9: log only). Held-out set (rulings L1, L4): every saved answer of the dev and train splits,",
+        f"frozen by blob id ({label}). Each distinct program run once by OCCT and by the manifold3d shim at",
+        f"{LEVELS} segments; tolerance 3 E + 1e-9 x volume, refusal below convergence ratio 2.",
+        "",
+        "| Outcome | Programs | Answers |",
+        "|---|---|---|",
+    ]
+    for name in ("agree", "flag", "refused", "shim failed", "occt failed", "harness"):
+        rs = [r for r in rows if r["outcome"] == name]
+        lines.append(f"| {name} | {len(rs)} | {answers(rs)} |")
+    unbuilt = skipped.get("did not build in the scorer", 0)
+    cov = f"{n_cmp / (n_all + unbuilt):.1%}" if n_all + unbuilt else "n/a"
+    lines += ["", f"Coverage: {n_cmp} of {n_all + unbuilt} held-out answers compared ({cov}); {unbuilt} did not "
+              "build in the scorer and the rest were refused or failed; none of those says anything about "
+              "false flags.", ""]
+    k = answers(group["false flag"]) + answers(pending)
+    n = n_cmp - answers(group["unresolved"])
+    lo, hi = clopper_pearson(k, n)
+    rate = f"{k / n:.4f}" if n else "n/a"
+    if pending:
+        lines.append(f"NOT FINAL: {len(pending)} flagged programs ({answers(pending)} answers) await adjudication "
+                     "(ruling L2). They are counted as false flags below, so the rate is an upper bound.")
+    else:
+        lines.append("Every flag is adjudicated (ruling L2).")
+    lines += ["", "| Unit | False flags | Compared, less unresolved | Rate | 95% exact interval |",
+              "|---|---|---|---|---|",
+              f"| saved answer | {k} | {n} | {rate} | {lo:.4f} to {hi:.4f} |", "",
+              f"Flags: {len(group['true flag'])} true (the third truth says OCCT's shape is wrong), "
+              f"{len(group['false flag'])} false, {len(group['unresolved'])} unresolved "
+              f"({answers(group['unresolved'])} answers, counted neither way), {len(pending)} pending.", ""]
+    kinds: Counter[str] = Counter()
+    flagged: Counter[str] = Counter()
+    for r in compared:
+        kinds.update(r.get("call_kinds", {}))
+        flagged.update(r.get("flagged_calls", {}))
+    per_op = ", ".join(f"{kd} {flagged[kd]} flagged of {kinds[kd]}" for kd in sorted(kinds)) or "none paired"
+    per_op += " (flagged calls of any verdict)"
+    lines += [f"Per operation (secondary, ruling L3; paired boolean calls in compared programs): {per_op}.",
+              f"Programs with calls paired: {sum(1 for r in compared if r.get('paired'))} of {len(compared)}.", "",
+              f"Independence: the {n_all} answers come from {len(rows)} distinct programs (the largest carries "
+              f"{biggest} answers). Answers that share a program are not independent; the interval treats each "
+              "saved answer as one unit, as ruling L3 asks.", ""]
+    for name in ("flag", "refused", "shim failed", "occt failed", "harness"):
+        rs = [r for r in rows if r["outcome"] == name]
+        if not rs:
+            continue
+        lines += [f"## {name} ({len(rs)})", ""]
+        if name == "flag":
+            lines += ["| Program | Answers | First answer | What disagrees | Adjudication |", "|---|---|---|---|---|"]
+            for r in rs:
+                a = by_pid[r["pid"]].answers[0]
+                d = adj.get(r["pid"], {})
+                note = f"{d.get('verdict', 'pending')}: {d.get('truth', '')} {d.get('review', '')}".strip()
+                lines.append(f"| `{r['pid']}` | {r['answers']} | {a['file']} {a['spec_id']} r{a['key'][3]} | "
+                             f"{r['why']} | {note} |")
+        else:
+            reasons = Counter(str(r["why"])[:120] for r in rs)
+            lines += ["| Reason | Programs |", "|---|---|"]
+            lines += [f"| {why} | {c} |" for why, c in reasons.most_common(25)]
+        lines.append("")
+    lines += [f"Answers not replayed: {dict(skipped)}.", ""]
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--worker", choices=("occt", "shim"), help=argparse.SUPPRESS)
+    ap.add_argument("--freeze", action="store_true", help="write the held-out list (once; refuses to overwrite)")
+    ap.add_argument("--heldout", type=Path, default=HELDOUT, help="frozen held-out list")
+    ap.add_argument("--out", type=Path, help="markdown path (default: a new temporary folder)")
+    ap.add_argument("--jobs", type=int, default=4)
+    ap.add_argument("--rows", type=Path, help="re-render saved rows (.jsonl) instead of running")
+    ap.add_argument("--adjudication", type=Path, help="JSON: program id -> {verdict, truth, review} (ruling L2)")
+    args = ap.parse_args(argv)
+    if args.worker == "occt":
+        occt_worker()
+        return 0
+    if args.worker == "shim":
+        shim_worker()
+        return 0
+    heldout = args.heldout.resolve()
+    if args.freeze:
+        if heldout.exists():
+            print(f"refused: {heldout} exists; a frozen list is never rewritten")
+            return 1
+        record = freeze()
+        heldout.parent.mkdir(parents=True, exist_ok=True)
+        with heldout.open("w", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(record, indent=1) + "\n")
+        print(f"froze {len(record['files'])} files, {record['answers']} answers: {heldout}")
+        return 0
+    record = json.loads(heldout.read_text(encoding="utf-8"))
+    rel = heldout.relative_to(ROOT).as_posix() if heldout.is_relative_to(ROOT) else str(heldout)
+    problems = check_manifest(record, rel)
+    problems = problems or check_frozen(record)
+    if problems:
+        print("refused: the frozen held-out list or the decision code changed")
+        for p in problems:
+            print(" -", p)
+        return 1
+    from importlib.metadata import version
+
+    engines = {m: version(m) for m in ("cadquery", "cadquery-ocp", "manifold3d")}
+    provenance = {"list": git_blobs([rel])[rel], "code": record["code"], "levels": list(LEVELS), "engines": engines}
+    label = f"{rel}, blob {provenance['list'][:12]}; " + ", ".join(f"{m} {v}" for m, v in engines.items())
+    out = args.out or Path(tempfile.mkdtemp(prefix="answer-replay-")) / "answer-replay.md"
+    sidecar = out.with_suffix(".jsonl")
+    if out.suffix != ".md" or out.exists() or (sidecar.exists() and not args.rows) or (
+            out.resolve().is_relative_to(ROOT / "results")):
+        print(f"refused: --out must be a new .md file outside results/ (and {sidecar.name} must not exist)")
+        return 1
+    adjudication = json.loads(args.adjudication.read_text(encoding="utf-8")) if args.adjudication else {}
+    progs, skipped = programs(ROOT, frozen_files(record))
+    progs.sort(key=lambda p: p.pid)
+    t0 = time.perf_counter()
+    if args.rows:
+        raw = args.rows.read_bytes()
+        rows = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line.strip()]
+        head = rows.pop(0) if rows and "provenance" in rows[0] else {}
+        if head.get("provenance") != provenance:
+            print("refused: the rows were produced by another list, decision code, levels or engine versions")
+            return 1
+        want = {p.pid: len(p.answers) for p in progs}
+        got = {r["pid"]: r["answers"] for r in rows}
+        if len(got) != len(rows) or got != want:
+            print("refused: the rows do not match the frozen list (programs or answer counts differ)")
+            return 1
+        label += f"; rows {args.rows.name} sha256 {hashlib.sha256(raw).hexdigest()[:16]}"
+    else:
+        static = [{"pid": p.pid, "tier": p.tier, "answers": len(p.answers), "outcome": "refused",
+                   "why": f"static: {p.why}"} for p in progs if p.tier == "refused"]
+        rows = static + run([p for p in progs if p.tier != "refused"], args.jobs)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if not args.rows:
+        data = "".join(json.dumps(r) + "\n" for r in [{"provenance": provenance}, *rows]).encode("utf-8")
+        sidecar.write_bytes(data)
+        label += f"; rows {sidecar.name} sha256 {hashlib.sha256(data).hexdigest()[:16]}"
+    with out.open("w", encoding="utf-8", newline="\n") as f:
+        f.write(render(rows, progs, label, skipped, adjudication))
+    print(" ".join(f"{k}: {v}" for k, v in Counter(r["outcome"] for r in rows).items()),
+          f"({len(rows)} programs, {time.perf_counter() - t0:.0f} s)")
+    print(f"report: {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

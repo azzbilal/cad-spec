@@ -1,0 +1,329 @@
+"""Self-test for scripts/answer_replay.py, on synthetic answers and constructed engine records.
+
+- compare(): agreement, a volume flag, a solid-count flag, refusal below convergence ratio 2, refusal when
+  the twin's selections or topology change between levels, unpaired calls (delivered shape still
+  compared), and the failure outcomes. Levels are built to converge at ratio 4 around a chosen truth, so
+  the extrapolated value and E are known by hand;
+- clopper_pearson(): closed forms at the ends, 1 - (0.025)^(1/n) for 0 of n and its mirror;
+- the answer walk: only built dev ("eval") and train answers are replayed; test files, unbuilt answers and
+  re-scored copies are skipped; equal code is one program;
+- freeze() and check_frozen() (rulings L1, L4): only tracked dev and train files are listed, by git blob id
+  with their answer counts; a changed answer file or decision file stops the run; a run reads only the
+  listed files, so a sealed test file is never opened for answers;
+- render() (rulings L2, L3): the per-answer headline with every flag adjudicated (false flags counted,
+  unresolved counted neither way, true flags in the denominator), the NOT FINAL upper bound while a flag
+  is pending, coverage, and the per-operation secondary line. Expected numbers are set by the rows;
+- end to end: three synthetic programs through both worker processes (agree, OCCT failure, refusal) and
+  the report (LF only, no em dash).
+
+    python scripts/test_answer_replay.py
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import answer_replay as ar
+
+FAILURES: list[str] = []
+
+
+def check(name: str, condition: bool, detail: Any = "") -> None:
+    if not condition:
+        FAILURES.append(f"{name}: {detail}")
+
+
+def levels(truth: float, c: float) -> list[float]:
+    """Twin values at n, 2n, 4n converging as 1/n^2 to `truth`: errors 16c, 4c, c. Extrapolation gives the
+    truth exactly; E = |4c - c| / 3 = c."""
+    return [truth - 16 * c, truth - 4 * c, truth - c]
+
+
+def shim(vols: list[float], solids: int = 1, calls: list[list[dict[str, Any]]] | None = None,
+         selections: list[list[str]] | None = None) -> dict[str, Any]:
+    return {"levels": [{"ok": True, "volume": v, "solids": solids, "cavities": 0, "euler": 2,
+                        "calls": (calls[i] if calls else []), "selections": (selections[i] if selections else [])}
+                       for i, v in enumerate(vols)]}
+
+
+def occt(v: float, solids: int = 1, calls: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    return {"ok": True, "volume": v, "solids": solids, "shells": solids, "calls": calls or []}
+
+
+def test_compare() -> None:
+    c = 1e-3
+    r = ar.compare(occt(1000.0), shim(levels(1000.0, c)))
+    check("agree at the truth", r["outcome"] == "agree", r)
+    check("E is c", math.isclose(r["e_volume"], c, rel_tol=1e-9), r)
+    r = ar.compare(occt(1000.0 + 3 * c + 1e-6 + 2e-6), shim(levels(1000.0, c)))
+    check("flag just outside 3 E + slack", r["outcome"] == "flag", r)
+    r = ar.compare(occt(1000.0 + 3 * c), shim(levels(1000.0, c)))
+    check("agree at 3 E", r["outcome"] == "agree", r)
+    r = ar.compare(occt(1000.0, solids=2), shim(levels(1000.0, c)))
+    check("solid count flag", r["outcome"] == "flag" and "solids" in r["why"], r)
+    r = ar.compare(occt(1000.0), shim([1000.0 - 3 * c, 1000.0 - 2 * c, 1000.0 - c]))
+    check("refused below ratio 2", r["outcome"] == "refused" and "convergence" in r["why"], r)
+    sel = [["faces('>Z'): a"], ["faces('>Z'): a"], ["faces('>Z'): b"]]
+    r = ar.compare(occt(1000.0), shim(levels(1000.0, c), selections=sel))
+    check("refused when selections change", r["outcome"] == "refused" and "selections" in r["why"], r)
+    s = shim(levels(1000.0, c))
+    s["levels"][0]["solids"] = 2
+    r = ar.compare(occt(1000.0), s)
+    check("refused when twin topology changes", r["outcome"] == "refused", r)
+    # One paired cut: OCCT removes 10, the twin removes 10 (with E) -> agree; OCCT removes 12 -> flag.
+    tw = [[{"kind": "cut", "va": 1010.0, "vr": v, "solids": 1}] for v in levels(1000.0, c)]
+    r = ar.compare(occt(1000.0, calls=[{"kind": "cut", "va": 1010.0, "vr": 1000.0, "solids": 1}]),
+                   shim(levels(1000.0, c), calls=tw))
+    check("paired call agrees", r["outcome"] == "agree" and r["paired"] and r["calls"] == 1, r)
+    r = ar.compare(occt(1000.0, calls=[{"kind": "cut", "va": 1012.0, "vr": 1000.0, "solids": 1}]),
+                   shim(levels(1000.0, c), calls=tw))
+    check("paired call volume change flags", r["outcome"] == "flag" and "call 1 cut" in r["why"], r)
+    check("the flagged call is counted by kind", r["flagged_calls"] == {"cut": 1} and r["call_kinds"] == {"cut": 1},
+          r)
+    r = ar.compare(occt(1000.0, calls=[{"kind": "fuse", "va": 1010.0, "vr": 1000.0, "solids": 1}]),
+                   shim(levels(1000.0, c), calls=tw))
+    check("kinds differ: unpaired, delivered still compared", r["outcome"] == "agree" and not r["paired"], r)
+    dp = [[{"kind": "dprism"}] for _ in range(3)]
+    r = ar.compare(occt(1000.0, calls=[{"kind": "dprism"}]), shim(levels(1000.0, c), calls=dp))
+    check("a dprism call is skipped, not compared", r["outcome"] == "agree" and r["calls"] == 0, r)
+    # Review round 1: a dprism entry no longer hides a later matching cut.
+    tw2 = [[{"kind": "dprism"}, {"kind": "cut", "va": 1010.0, "vr": v, "solids": 1}] for v in levels(1000.0, c)]
+    oc2 = [{"kind": "dprism"}, {"kind": "cut", "va": 1012.0, "vr": 1000.0, "solids": 1}]
+    r = ar.compare(occt(1000.0, calls=oc2), shim(levels(1000.0, c), calls=tw2))
+    check("a cut after a dprism is compared", r["outcome"] == "flag" and r["calls"] == 1 and "call 2 cut" in r["why"],
+          r)
+    un = [[{"kind": "fuse", "va": 1010.0, "vr": v, "solids": 1, "unpaired": True}] for v in levels(1000.0, c)]
+    r = ar.compare(occt(1000.0, calls=[{"kind": "fuse", "va": 999.0, "vr": 1000.0, "solids": 1}]),
+                   shim(levels(1000.0, c), calls=un))
+    check("an unpaired fuse is not compared", r["outcome"] == "agree" and r["calls"] == 0, r)
+    # Review round 1: a flag outranks a refusal (as in the probe). A: delivered volume 5 off, call 1 at
+    # ratio 1.5; B: delivered solids 2 vs 1, twin call solids unstable; C: volume 100 off, twin cavities
+    # unstable.
+    slow = [[{"kind": "cut", "va": 1010.0, "vr": v, "solids": 1}] for v in (990.0, 992.0, 993.0 + 1 / 3)]
+    r = ar.compare(occt(1005.0, calls=[{"kind": "cut", "va": 1010.0, "vr": 1000.0, "solids": 1}]),
+                   shim(levels(1000.0, c), calls=slow))
+    check("A: a volume flag beats a call refusal", r["outcome"] == "flag" and "delivered volume" in r["why"]
+          and r["refusals"], r)
+    wob = [[{"kind": "cut", "va": 1010.0, "vr": v, "solids": s}] for v, s in zip(levels(1000.0, c), (1, 2, 1),
+                                                                               strict=True)]
+    r = ar.compare(occt(1000.0, solids=2, calls=[{"kind": "cut", "va": 1010.0, "vr": 1000.0, "solids": 1}]),
+                   shim(levels(1000.0, c), calls=wob))
+    check("B: a solid flag beats an unstable call", r["outcome"] == "flag" and "delivered solids" in r["why"], r)
+    s = shim(levels(1000.0, c))
+    s["levels"][1]["cavities"] = 1
+    r = ar.compare(occt(1100.0), s)
+    check("C: a volume flag beats unstable twin topology", r["outcome"] == "flag" and "delivered volume" in r["why"],
+          r)
+    s = shim(levels(1000.0, c))
+    s["levels"][1]["cavities"] = 1
+    r = ar.compare(occt(1000.0), s)
+    check("unstable topology alone is a refusal", r["outcome"] == "refused" and "topology" in r["why"], r)
+    # Review round 2: centroids within SELECTION_TOL are the same selection; a face swap is not.
+    near = [["faces('>Z'): plane@0.000,-1.108,2.000"], ["faces('>Z'): plane@0.000,-1.109,2.000"],
+            ["faces('>Z'): plane@0.000,-1.109,2.000"]]
+    check("a moving mesh centroid is the same selection", ar.same_selections(near))
+    swap = [near[0], near[1], ["faces('>Z'): plane@0.000,1.108,2.000"]]
+    check("a different face is a different selection", not ar.same_selections(swap))
+    # OCCT delta -4 + 4e-6; twin deltas converge to -4 with E 1e-6. Tol 3e-6 + 1e-9 x 5000 (tool) = 8e-6 > 4e-6;
+    # without the tool volume the scale would be 10 and the call would flag.
+    tw_v = (6.0 - 16e-6, 6.0 - 4e-6, 6.0 - 1e-6)
+    big = [[{"kind": "cut", "va": 10.0, "vt": 5000.0, "vr": v, "solids": 1}] for v in tw_v]
+    r = ar.compare(occt(6.0, calls=[{"kind": "cut", "va": 10.0, "vt": 5000.0, "vr": 6.0 + 4e-6, "solids": 1}]),
+                   shim([6.0 - 16e-6, 6.0 - 4e-6, 6.0 - 1e-6], calls=big))
+    check("slack scales with the tool volume, as in the probe", r["outcome"] == "agree" and r["calls"] == 1, r)
+    check("OCCT harness failure is a harness outcome",
+          ar.compare({"ok": False, "harness": "timeout"}, {})["outcome"] == "harness")
+    check("occt failure", ar.compare({"ok": False, "error": "x"}, {})["outcome"] == "occt failed")
+    refused = {"levels": [{"ok": False, "refused": "edges"}]}
+    check("shim refusal", ar.compare(occt(1.0), refused)["outcome"] == "refused")
+    failed = {"levels": [{"ok": False, "error": "ValueError: x"}]}
+    check("shim failure", ar.compare(occt(1.0), failed)["outcome"] == "shim failed")
+    check("harness", ar.compare({"ok": False, "harness": "timeout"}, {})["outcome"] == "harness")
+
+
+def test_interval() -> None:
+    for n in (1, 10, 300):
+        lo, hi = ar.clopper_pearson(0, n)
+        want = 1 - 0.025 ** (1 / n)
+        check(f"0 of {n}", lo == 0.0 and math.isclose(hi, want, rel_tol=1e-9), (hi, want))
+        lo, hi = ar.clopper_pearson(n, n)
+        check(f"{n} of {n}", hi == 1.0 and math.isclose(lo, 0.025 ** (1 / n), rel_tol=1e-9), lo)
+    lo, hi = ar.clopper_pearson(1, 2)
+    check("1 of 2 by hand", math.isclose(lo, 1 - math.sqrt(0.975), rel_tol=1e-9)
+          and math.isclose(hi, math.sqrt(0.975), rel_tol=1e-9), (lo, hi))
+    lo, hi = ar.clopper_pearson(5, 10)
+    check("5 of 10 symmetric", math.isclose(lo, 1 - hi, rel_tol=1e-9), (lo, hi))
+    check("no trials", ar.clopper_pearson(0, 0) == (0.0, 1.0))
+
+
+PLATE = ('import cadquery as cq\nresult = cq.Workplane("XY").box(30, 20, 4).faces(">Z").workplane()'
+         '.rect(20, 10, forConstruction=True).vertices().hole(3)\n')
+
+
+def write(root: Path, name: str, split: str, recs: list[dict[str, Any]]) -> None:
+    p = root / "results" / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    lines = [json.dumps({"meta": {"split": split, "provider": "reference"}})] + [json.dumps(r) for r in recs]
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def rec(run: str, spec: str, code: str, built: bool = True) -> dict[str, Any]:
+    return {"run_id": run, "tier": "L1", "spec_id": spec, "rollout": "0", "seed": "0", "reward": "1.0",
+            "built": str(built), "completion": f"```python\n{code}```"}
+
+
+def test_programs() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write(root, "runs/a.jsonl", "eval", [rec("a", "s1", PLATE), rec("a", "s2", PLATE),
+                                            rec("a", "s3", "x = 1\n", built=False)])
+        write(root, "runs/b.jsonl", "train", [rec("b", "s1", "import cadquery as cq\nresult = 1\n")])
+        write(root, "rescored/a.jsonl", "eval", [rec("a", "s1", PLATE)])
+        write(root, "runs/t.jsonl", "test", [rec("t", "s1", PLATE)])
+        progs, skipped = ar.programs(root)
+        by_code = {p.code: p for p in progs}
+        check("two distinct programs", len(progs) == 2, [p.code for p in progs])
+        # The scorer's extract_code dedents and strips the block.
+        check("equal code is one program with two answers", len(by_code[PLATE.strip()].answers) == 2,
+              by_code.get(PLATE.strip()))
+        check("test split not read", all(a["file"] != "results/runs/t.jsonl" for p in progs for a in p.answers))
+        check("unbuilt answer skipped", skipped["did not build in the scorer"] == 1, skipped)
+        check("re-scored copy skipped", skipped["re-scored copy"] == 1, skipped)
+
+
+def git(root: Path, *args: str) -> None:
+    subprocess.run(["git", "-c", "core.autocrlf=false", *args], cwd=root, check=True, capture_output=True)
+
+
+def test_freeze() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        git(root, "init", "-q")
+        write(root, "runs/a.jsonl", "eval", [rec("a", "s1", PLATE), rec("a", "s2", PLATE)])
+        write(root, "runs/b.jsonl", "train", [rec("b", "s1", PLATE)])
+        write(root, "runs/t.jsonl", "test", [rec("t", "s1", "import cadquery as cq\nresult = 7\n")])
+        write(root, "runs/u.jsonl", "eval", [rec("u", "s1", PLATE)])      # untracked: not a record
+        for f in ar.CODE_FILES:
+            (root / f).parent.mkdir(parents=True, exist_ok=True)
+            (root / f).write_text(f"# {f}\n", encoding="utf-8")
+        git(root, "add", "results/runs/a.jsonl", "results/runs/b.jsonl", "results/runs/t.jsonl")
+        record = ar.freeze(root)
+        paths = [e["path"] for e in record["files"]]
+        check("freeze lists the tracked dev and train files only", paths == ["results/runs/a.jsonl",
+                                                                              "results/runs/b.jsonl"], paths)
+        check("freeze counts answers", [e["answers"] for e in record["files"]] == [2, 1] and record["answers"] == 3,
+              record)
+        blob = subprocess.run(["git", "hash-object", "results/runs/a.jsonl"], cwd=root, capture_output=True,
+                              text=True, check=True).stdout.strip()
+        check("freeze stores the git blob id", record["files"][0]["blob"] == blob, record["files"][0])
+        check("freeze stores every decision file", sorted(record["code"]) == sorted(ar.CODE_FILES), record["code"])
+        check("unchanged tree passes", ar.check_frozen(record, root) == [], ar.check_frozen(record, root))
+        progs, _ = ar.programs(root, ar.frozen_files(record, root))
+        files = {a["file"] for p in progs for a in p.answers}
+        check("a run reads only the listed files", files == {"results/runs/a.jsonl", "results/runs/b.jsonl"}, files)
+        with (root / "results/runs/a.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec("a", "s9", PLATE)) + "\n")
+        bad = ar.check_frozen(record, root)
+        check("a changed answer file stops the run", len(bad) == 1 and "a.jsonl" in bad[0], bad)
+        (root / ar.CODE_FILES[1]).write_text("# changed\n", encoding="utf-8")
+        check("a changed decision file stops the run", len(ar.check_frozen(record, root)) == 2)
+        check("manifest: not committed", ar.check_manifest(record, "m.json", root) == ["m.json: not committed"],
+              ar.check_manifest(record, "m.json", root))
+        sealed = {**record, "files": [*record["files"], {"path": "results/runs/t.jsonl", "split": "test",
+                                                          "provider": "", "answers": 1, "blob": "x"}]}
+        check("manifest: a sealed entry is refused",
+              any("sealed" in x for x in ar.check_manifest(sealed, "m.json", root)))
+        lying = {**record, "files": [{**record["files"][1], "path": "results/runs/t.jsonl"}]}
+        check("manifest: the meta line is re-read",
+              any("meta split 'test'" in x for x in ar.check_manifest(lying, "m.json", root)))
+        partial = {**record, "code": {k: v for k, v in record["code"].items() if "measure" not in k}}
+        check("manifest: every decision file is required",
+              any("decision files" in x for x in ar.check_manifest(partial, "m.json", root)))
+        (root / "results/runs/b.jsonl").unlink()
+        check("a missing file stops the run", any("missing" in x for x in ar.check_frozen(record, root)))
+
+
+def row(pid: str, outcome: str, answers: int, **kw: Any) -> dict[str, Any]:
+    return {"pid": pid, "tier": "core", "answers": answers, "outcome": outcome, "why": kw.pop("why", "x"), **kw}
+
+
+def test_render() -> None:
+    rows = [row("p_agree", "agree", 3, paired=True, calls=2, call_kinds={"cut": 2}, flagged_calls={}),
+            row("p_false", "flag", 2, paired=True, calls=1, call_kinds={"cut": 1}, flagged_calls={"cut": 1}),
+            row("p_unres", "flag", 1, paired=True, calls=1, call_kinds={"fuse": 1}, flagged_calls={"fuse": 1}),
+            row("p_true", "flag", 4, paired=False, calls=0, call_kinds={}, flagged_calls={}),
+            row("p_ref", "refused", 5, why="static: imports OCP")]
+    progs = []
+    for r in rows:
+        p = ar.Program(r["pid"], "core")
+        p.answers.append({"file": "results/runs/x.jsonl", "spec_id": "s", "key": ["r", "L1", "s", "0", "0"]})
+        progs.append(p)
+    by = {p.code: p.pid for p in progs}
+    for r in rows:
+        r["pid"] = by[r["pid"]]
+    adj = {by["p_false"]: {"verdict": "false flag", "truth": "exact volume 1000", "review": "blind checker"},
+           by["p_unres"]: {"verdict": "unresolved", "truth": "SDF inconclusive", "review": "blind checker"},
+           by["p_true"]: {"verdict": "true flag", "truth": "exact volume 990", "review": "blind checker"}}
+    text = ar.render(rows, progs, "list", ar.Counter(), adj)
+    # Compared answers 3 + 2 + 1 + 4 = 10 of 15; false flags 2; unresolved 1 leaves 9 in the denominator.
+    check("final headline: 2 false of 9", "| saved answer | 2 | 9 | 0.2222 |" in text, text)
+    check("final: every flag adjudicated", "Every flag is adjudicated" in text and "NOT FINAL" not in text)
+    check("coverage 10 of 15", "Coverage: 10 of 15 held-out answers compared (66.7%)" in text, text)
+    check("flag split", "1 true" in text and "1 false" in text and "1 unresolved (1 answers" in text, text)
+    check("per operation", "cut 1 flagged of 3, fuse 1 flagged of 1" in text, text)
+    check("independence note", "come from 5 distinct programs (the largest carries 5 answers)" in text, text)
+    # Clopper-Pearson of 2 in 9, from the beta quantiles (scipy.stats.beta.ppf, outside this code).
+    check("interval is Clopper-Pearson of 2 in 9", "0.0281 to 0.6001" in text, text)
+    bare = {k: {"verdict": v["verdict"], "truth": None, "review": None} for k, v in adj.items()}
+    text2 = ar.render(rows, progs, "list", ar.Counter(), bare)
+    check("a verdict without truth and review stays pending", "NOT FINAL: 3" in text2, text2)
+    text = ar.render(rows, progs, "list", ar.Counter(), {})
+    # Pending flags count as false: 2 + 1 + 4 = 7 of 10, upper bound.
+    check("pending: upper bound 7 of 10", "| saved answer | 7 | 10 | 0.7000 |" in text and "NOT FINAL: 3" in text,
+          text)
+    check("report LF only and no em dash", "\r" not in text and chr(0x2014) not in text)
+
+
+def test_end_to_end() -> None:
+    progs = [ar.Program(PLATE, "planar selectors"), ar.Program("import cadquery as cq\nresult = (\n", "x"),
+             ar.Program('import cadquery as cq\nresult = cq.Workplane().box(5, 5, 5).edges("|Z").fillet(1)\n',
+                        "refused")]
+    for p in progs:
+        p.answers.append({"file": "results/runs/x.jsonl", "spec_id": "s", "key": ["r", "L1", "s", "0", "0"]})
+    rows = ar.run(progs, jobs=1)
+    got = [r["outcome"] for r in rows]
+    check("plate agrees", got[0] == "agree", rows[0])
+    check("plate paired one cut", rows[0].get("calls") == 1, rows[0])
+    check("syntax error is an OCCT failure", got[1] == "occt failed", rows[1])
+    check("fillet is refused by the shim", got[2] == "refused" and "edges" in rows[2]["why"], rows[2])
+    text = ar.render(rows, progs, "test", ar.Counter())
+    check("report LF only", "\r" not in text)
+    check("report has no em dash", chr(0x2014) not in text)
+    check("report counts the agreement", "| agree | 1 | 1 |" in text, text[:600])
+
+
+def main() -> int:
+    for t in (test_compare, test_interval, test_programs, test_freeze, test_render, test_end_to_end):
+        try:
+            t()
+        except BaseException as exc:  # a crash in one test is a failure, not the end of the run
+            FAILURES.append(f"{t.__name__} raised {type(exc).__name__}: {exc}")
+    if FAILURES:
+        print("FAILED")
+        for f in FAILURES:
+            print(" -", f)
+        return 1
+    print("answer_replay self-test passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
