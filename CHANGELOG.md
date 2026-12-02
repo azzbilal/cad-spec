@@ -5,6 +5,27 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### Twin fixes after replay run 1 (`scripts/`; no package or scorer change)
+- Every twin defect listed in trust-check.md 9.11 is fixed or refused,
+  each with a hand-built test that failed on run 1's code (ruling D14;
+  status of every Codex finding in trust-check.md 9.12):
+  - the shim's delivered solid count is a sum over stack objects, as OCCT
+    counts its compound (the cause of run 1's 31 false flags);
+  - a cut, `cutThruAll`, `hole` or face query on an unfused stack whose
+    solids overlap or touch is refused; stacks that stand clear are kept;
+  - positional picks among the unordered solids of a boolean result are
+    refused;
+  - vertex deduplication uses an absolute 1e-9 mm;
+  - per-operation totals include decided calls of refused programs;
+  - an adjudication settles a flag only when it names that flag's id
+    (program id and discrepancy text); the report prints the id.
+- Every program now runs in fresh worker processes, each with its own
+  temporary folder and a scrubbed environment (POSIX: own session and
+  rlimits). This is not a sandbox; where third-party programs run is
+  open for Bilal (9.12).
+- Run 1 stays as recorded. The decision code changed, so run 1 is refused
+  on this code and re-renders from commit 2e06c4c.
+
 ### Saved-answer replay of the dual-engine check (`scripts/`; no package or scorer change)
 - New `scripts/cq_shim.py`: a manifold3d-backed stand-in for the part of
   CadQuery that plate answers use (design note 9.5). Each method mirrors
