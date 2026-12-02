@@ -1,2 +1,4 @@
 # Vendored native libraries: never convert line endings (hashes in SOURCES.md)
 *.so.* binary
+# Frozen BenchCAD order: its sha256 is registered over LF bytes
+docs/experiments/benchcad-replay-sample-order.txt eol=lf

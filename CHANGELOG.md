@@ -5,6 +5,16 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### BenchCAD sample rule (record and `scripts/`; no package or scorer change)
+- `docs/experiments/benchcad-replay-sample.md` registers the BenchCAD
+  sample for the twin-fixed replay (ruling D14 as changed 2 December 2026):
+  pinned dataset revision and shard hashes, licence and credit, the
+  exclusion rule (Fusion 360 Gallery, DeepCAD, untraced rows; 0 of 17,900
+  excluded), a seeded order of every kept program, and a stopping rule at
+  3,000 compared programs, with the bounds 3,000 can and cannot support.
+- `scripts/benchcad_sample.py` builds the order from three metadata
+  columns only (never the code); self-test `scripts/test_benchcad_sample.py`.
+
 ### Saved-answer replay of the dual-engine check (`scripts/`; no package or scorer change)
 - New `scripts/cq_shim.py`: a manifold3d-backed stand-in for the part of
   CadQuery that plate answers use (design note 9.5). Each method mirrors
