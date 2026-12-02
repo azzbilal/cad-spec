@@ -120,3 +120,8 @@ Guard: none (active trap).
 Cause: round-1 findings were triaged in my head; the delivered-stack count fix was left out of the patch, unlisted, and caused all 31 replay false flags (PR #47).
 Fix: before a PR opens, record every Codex finding with a status, fixed (commit) or rejected (reason), in .workshop/reviews/ and the PR body.
 Guard: none (active trap).
+
+## L-024 [shell, antivirus] Bitdefender blocks inline code as a "malicious command line"
+Cause: heredoc Python, `python -c` and long one-liners in Git Bash look like droppers to Bitdefender; a blocked step can fail silently (Bilal, 3 December 2026).
+Fix: never pass code inline; save it as a script in the repo or the scratchpad, run the file, and check each step's output for a block.
+Guard: none (active trap).
