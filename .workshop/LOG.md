@@ -130,3 +130,5 @@ State file of the integrator loop. Untracked; not part of any PR.
 - No local training running at setup (GPU 0%, 57 MiB).
 - 2026-12-01 decision: PR #46 opened (handoff system, LESSONS.md, notes check); loop stopped at 2 open PRs; L4 (test and replication splits in the replay) asked
 - 2026-12-01 decision: L4 ruled (a) by Bilal; test and replication splits sealed until the final honest score.
+- 2026-12-02 decision: D14 ruled (a) with five changes by Bilal (twin fixes on hand-built tests, 5,000 seeded BenchCAD programs, run only on his word)
+- 2026-12-02 decision: PR #46 rebuilt on main as loop/handoff-lessons-v2 by cherry-pick (no rebase, no force); LOG.md and CHANGELOG.md conflicts kept both sides
