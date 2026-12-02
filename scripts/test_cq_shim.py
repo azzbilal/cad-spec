@@ -10,7 +10,10 @@ Every expected value is a hand derivation, never a run of OCCT or of the shim it
 - face grouping: a plate drilled with four through holes has 10 faces (top, bottom, 4 sides, 4 bores);
 - selectors: ">Z", "<Z", "|Z", "#Z", "+Z" on a box; a key at a cluster boundary is refused;
 - the call log: a hole is one "cut", a union one "fuse", a thru-all cut one "dprism";
-- refusals: unsupported calls raise NotSupported, and model code cannot swallow it with `except Exception`.
+- refusals: unsupported calls raise NotSupported, and model code cannot swallow it with `except Exception`;
+- stacks (trust-check.md 9.12): a cut on stacked solids that overlap, touch, or stand within twice the
+  facet depth r (1 - cos(pi / n)) of each other is refused (the meshes can stand clear while the solids
+  overlap); positional picks among unordered solids are refused, through repeated selections too.
 
     python scripts/test_cq_shim.py
 """
@@ -201,6 +204,26 @@ def test_unfused_stacks() -> None:
     check("clear stack: one cut logged", [e["kind"] for e in log] == ["cut"], log)
 
 
+def test_overlap_hidden_by_facets() -> None:
+    """Codex review of PR #49: two cylinders r = 10, 4 mm tall, axes 20 - 1e-4 mm apart, overlap by 1e-4 mm,
+    so OCCT splits them in a cut. Placed along the direction pi/N, each 256-gon shows the other a facet
+    midpoint at r cos(pi/N): the meshes stand 20 (1 - cos(pi/256)) - 1e-4 = 1.406e-3 mm apart, the union
+    keeps two solids and the count cannot see the overlap. The shim refuses a cut whose stack solids are
+    within twice the facet depth of the largest circle, 2 x 10 (1 - cos(pi/256)) = 1.506e-3 mm. At
+    20 + 0.01 mm the meshes stand over 0.01 mm apart and the cut goes ahead: two prisms less the tool."""
+    a = math.pi / N
+    stack = ("A = cq.Workplane().circle(10).extrude(4)\n"
+             "B = cq.Workplane().center({x!r}, {y!r}).circle(10).extrude(4)\n"
+             "w = A.add(B)\n")
+    tool = "result = w.cut(cq.Workplane().box(2, 2, 10))"
+    d = 20 - 1e-4
+    refused(stack.format(x=d * math.cos(a), y=d * math.sin(a)) + tool, "unfused stack", "overlap hidden by facets")
+    d = 20 + 0.01
+    result, _ = run(stack.format(x=d * math.cos(a), y=d * math.sin(a)) + tool)
+    want = 2 * area_n(10) * 4 - 2 * 2 * 4
+    check("clear cylinders: cut volume", close(volume(result), want), (volume(result), want))
+
+
 def test_unordered_positional_picks() -> None:
     """A boolean result with several solids is unordered: OCCT's solid order is not reproduced, so a
     positional pick among its solids is refused; counting, summing and iterating stay allowed. A slab
@@ -212,6 +235,11 @@ def test_unordered_positional_picks() -> None:
     refused(f"s = {bar}.val().Solids()[0]\nresult = cq.Workplane().add(s)", "unordered")
     refused(f"s = {bar}.solids().vals().pop()\nresult = cq.Workplane().add(s)", "unordered")
     refused(f"s = {bar}.solids().vals().copy()[0]\nresult = cq.Workplane().add(s)", "unordered")
+    # Codex review of PR #49: the mark survives a second selection and findSolid().
+    refused(f"result = {bar}.solids().solids().first()", "unordered")
+    refused(f"s = {bar}.solids().findSolid().Solids()[0]\nresult = cq.Workplane().add(s)", "unordered")
+    result, _ = run(f"result = {bar}.solids().solids()")
+    check("unordered: a second selection still counts two", result.size() == 2, result.size())
     result, _ = run(f"w = {bar}.solids()\nn = w.size()\nresult = w")
     check("unordered: two solids counted", result.size() == 2, result.size())
     result, _ = run(f"v = sum(s.Volume() for s in {bar}.solids().vals())\nresult = cq.Workplane().box(1, 1, v)")
@@ -234,7 +262,8 @@ def test_vertices_far_from_origin() -> None:
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
-              test_unfused_stacks, test_unordered_positional_picks, test_vertices_far_from_origin):
+              test_unfused_stacks, test_overlap_hidden_by_facets, test_unordered_positional_picks,
+              test_vertices_far_from_origin):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run

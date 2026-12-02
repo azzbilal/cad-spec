@@ -1438,6 +1438,16 @@ Status of every finding in the Codex review of PR #47 (L-023):
 | P1 saved model code runs in persistent, unisolated workers | partly fixed | every program runs in fresh worker processes, each with its own temporary folder (working and temp directory, deleted afterwards; on Windows the deletion is retried until the dead process releases its handles) and a scrubbed environment; on POSIX its own session, killed whole, and rlimits the worker sets on itself before any model code (CPU time, file size, open files, address space as current size plus 4 GiB) | a program that marks the shim's `Workplane` class no longer changes the next program (it built a 3 mm cube instead of 2 mm on run 1's code); a program that writes a file leaves no folder behind |
 | P2 publish the evidence behind the 31 adjudications | fixed in PR #47 (2e06c4c) | `docs/experiments/answer-replay-run1/` | none (records) |
 
+Status of every finding in the Codex review of PR #49 (c849d4c, 2 December 2026; L-023). Each new test
+failed on c849d4c before its fix (the rlimit test needs a function that did not exist):
+
+| Finding | Status | Change | Hand-built test |
+|---|---|---|---|
+| P2 meshes of a stack can stand clear while the true solids overlap | fixed by refusal | `cq_shim._separate_union` also refuses unless every two solids of the stack stand more than twice the facet depth apart. The shim's only curves are circles meshed as inscribed n-gons, whose facets lie at most 2 r sin^2(pi / 2n) inside the circle; r is the largest circle meshed in the run. The bias is one-sided, so it is refused, never folded into a tolerance (P27) | two cylinders r = 10, 4 mm tall, axes 20 - 1e-4 mm apart along the direction pi/256: the meshes stand 20 (1 - cos(pi/256)) - 1e-4 = 1.406e-3 mm apart while the solids overlap by 1e-4 mm; the cut is refused. At 20 + 0.01 mm the cut gives two 256-gon prisms less the 2 x 2 x 4 tool |
+| P2 a second `.solids()` drops the unordered mark | fixed | `Workplane.solids()` keeps its input stack's mark, and `findSolid` on an unordered stack builds an unordered compound | on the two-bar split: `.solids().solids().first()` and `.solids().findSolid().Solids()[0]` refused; `.solids().solids()` still counts 2 |
+| P2 worker rlimits above the inherited hard limit stop the worker | fixed | `answer_replay._capped`: each limit is the smaller of the wanted value and the inherited hard limit, so a stricter launcher stays stricter | the function on constructed limits: 256 under a hard 128 gives 128; under a hard 4096 or no limit, 256. The POSIX call itself runs only on Linux (CI) |
+| P3 a worker folder that cannot be deleted is dropped in silence | fixed | `_remove_tree` makes read-only entries writable before unlinking them; a folder still present after the 10 s of retries is named on stderr and in the report | a program that leaves a read-only file: its folder is deleted (it stayed on Windows before the fix); a remover made to fail: the folder is listed and the report names it |
+
 Still open, stated so the next run's claim does not overreach:
 - Isolation (P1). The workers are not a sandbox: they run as the user, can read what the user can read
   and can reach the network, and on Windows there are no rlimits. That was acceptable for saved answers,
@@ -1448,7 +1458,11 @@ Still open, stated so the next run's claim does not overreach:
   `next(iter(...))`, a loop with `break`, `list(...)[0]`), and a stack copied by `workplaneFromTagged` or
   moved to another Workplane by `add`. In the blind check, seven such picks on asymmetric two- and
   three-piece splits all agreed with OCCT, because OCCT's order happened to match the shim's. Such a pick can still choose another solid than OCCT: a false
-  flag, or an agreement only when the two solids give the same compared volumes and counts.
+  flag, or an agreement only when the two solids give the same compared volumes and counts. The mark
+  does follow a second `.solids()` and `findSolid` (Codex review of PR #49).
+- The facet-depth refusal costs coverage: a cut or face query on an unfused stack whose solids stand
+  within twice the facet depth of the run's largest circle is refused (0.0015 mm for r = 10 and
+  0.15 mm for r = 1000 at 256 segments), even when the true solids stand clear.
 - The POSIX path (session kill, rlimits) has not run yet: it needs a Linux run of
   `scripts/test_answer_replay.py` (CI) before the BenchCAD run.
 - `cq.Workplane().union(split_result)` is now refused with the positional-pick message: the shim takes

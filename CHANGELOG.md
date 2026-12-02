@@ -20,6 +20,13 @@ Scores are only comparable within one scorer version
   - per-operation totals include decided calls of refused programs;
   - an adjudication settles a flag only when it names that flag's id
     (program id and discrepancy text); the report prints the id.
+- Codex review of PR #49, every finding fixed (status in 9.12): a cut or
+  face query on an unfused stack is also refused when its solids stand
+  within twice the facet depth of the run's largest circle (the meshes can
+  stand clear while the true solids overlap); the unordered mark survives
+  a second `.solids()` and `findSolid`; worker rlimits never exceed the
+  inherited hard limit; worker folders with read-only files are deleted,
+  and a folder that cannot be deleted is named on stderr and in the report.
 - Every program now runs in fresh worker processes, each with its own
   temporary folder (deleted afterwards) and a scrubbed environment (POSIX:
   own session and rlimits). The worker timeout now includes the engine

@@ -57,6 +57,7 @@ import math
 import os
 import queue
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -312,6 +313,15 @@ def shim_delivered(res: Any) -> dict[str, Any]:
             "cavities": sum(t[1] for t in topo), "euler": sum(t[2] for t in topo)}
 
 
+def _capped(want: int, inherited: tuple[int, int], infinity: int) -> tuple[int, int]:
+    """A worker limit no looser than the inherited hard limit: raising a hard limit fails without privilege
+    (ValueError before the worker reads a job), and a stricter launcher must stay stricter (Codex review of
+    PR #49)."""
+    hard = inherited[1]
+    v = want if hard == infinity else min(want, hard)
+    return (v, v)
+
+
 def _limit_self(engine: str) -> None:
     """POSIX rlimits a worker sets on itself after its imports, before any model code runs (the scorer's
     fork mode sets the same kinds, measure.py): CPU time, file size, open files and, on Linux, address
@@ -321,14 +331,16 @@ def _limit_self(engine: str) -> None:
         return
     import resource
 
-    cpu = int(TIMEOUT_S[engine]) + 30
-    resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (64 << 20, 64 << 20))
-    resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
+    def limit(kind: int, want: int) -> None:
+        resource.setrlimit(kind, _capped(want, resource.getrlimit(kind), resource.RLIM_INFINITY))
+
+    limit(resource.RLIMIT_CPU, int(TIMEOUT_S[engine]) + 30)
+    limit(resource.RLIMIT_FSIZE, 64 << 20)
+    limit(resource.RLIMIT_NOFILE, 256)
     if sys.platform.startswith("linux"):
         with open("/proc/self/status", encoding="ascii") as f:
             vm = next(int(ln.split()[1]) << 10 for ln in f if ln.startswith("VmSize:"))
-        resource.setrlimit(resource.RLIMIT_AS, (vm + (4 << 30), vm + (4 << 30)))
+        limit(resource.RLIMIT_AS, vm + (4 << 30))
 
 
 def shim_worker() -> None:
@@ -376,6 +388,21 @@ def shim_worker() -> None:
         rec["seconds"] = time.perf_counter() - t0
         out.write(TAG + json.dumps(rec) + "\n")
         out.flush()
+
+
+LEFT_BEHIND: list[str] = []  # worker folders that could not be deleted; named on stderr and in the report
+
+
+def _remove_tree(path: str) -> None:
+    """rmtree that also removes read-only entries (Windows refuses to unlink them)."""
+    def writable(func: Any, p: str, _exc: Any) -> None:
+        os.chmod(p, stat.S_IWRITE)
+        func(p)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=writable)
+    else:
+        shutil.rmtree(path, onerror=writable)
 
 
 class Worker:
@@ -442,12 +469,19 @@ class Worker:
             self.proc.wait()
             self.proc = None
         if self.tmp is not None:
-            # Windows releases a dead process's handles a moment after wait() returns: retry for up to 10 s.
+            # Windows releases a dead process's handles a moment after wait() returns: retry for up to 10 s,
+            # then name the folder rather than drop it (Codex review of PR #49).
+            import contextlib
+
             for _ in range(100):
-                shutil.rmtree(self.tmp, ignore_errors=True)
+                with contextlib.suppress(OSError):
+                    _remove_tree(self.tmp)
                 if not os.path.exists(self.tmp):
                     break
                 time.sleep(0.1)
+            else:
+                LEFT_BEHIND.append(self.tmp)
+                print(f"answer_replay: could not delete the worker folder {self.tmp}", file=sys.stderr)
             self.tmp = None
 
 
@@ -716,6 +750,9 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
             lines += [f"| {why} | {c} |" for why, c in reasons.most_common(25)]
         lines.append("")
     lines += [f"Answers not replayed: {dict(skipped)}.", ""]
+    if LEFT_BEHIND:
+        lines += [f"Worker folders not deleted ({len(LEFT_BEHIND)}; delete them by hand): "
+                  + ", ".join(f"`{d}`" for d in LEFT_BEHIND) + ".", ""]
     return "\n".join(lines)
 
 

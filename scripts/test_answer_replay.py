@@ -20,7 +20,9 @@
   without fusing are 2 solids and 800 mm3 whether they overlap, touch or stand clear); decided calls of a
   refused program reach the per-operation totals; an adjudication settles only the flag it reviewed
   (program id and the discrepancy text); every program runs in fresh worker processes, so state one
-  program leaves behind cannot reach the next.
+  program leaves behind cannot reach the next;
+- Codex review of PR #49: a worker folder holding a read-only file is deleted, a folder that cannot be
+  deleted is named in the report, and worker rlimits never exceed the inherited hard limit.
 
     python scripts/test_answer_replay.py
 """
@@ -30,6 +32,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -386,11 +389,52 @@ def test_fresh_workers() -> None:
         w.close()
         check(f"{engine} worker folder deleted after close", r.get("ok", True) and folder is not None
               and not Path(folder).exists(), (r, folder))
+    # Codex review of PR #49: a read-only file left behind (Windows refuses to unlink it) is deleted too.
+    ro = ('import os, stat\nopen("ro.txt", "w").write("x")\nos.chmod("ro.txt", stat.S_IREAD)\n'
+          'import cadquery as cq\nresult = cq.Workplane().box(1, 1, 1)\n')
+    w = ar.Worker("shim")
+    r = w.run({"id": "ro", "code": ro, "levels": [256]})
+    folder = w.tmp
+    w.close()
+    check("read-only leftover: folder deleted", folder is not None and not Path(folder).exists(), (r, folder))
+
+
+def test_undeleted_folder_reported() -> None:
+    """A folder that cannot be deleted is named on stderr and in the report, never dropped in silence
+    (Codex review of PR #49). Deletion is made to fail by replacing the remover."""
+    folder = tempfile.mkdtemp(prefix="replay-test-")
+    saved = ar._remove_tree, ar.time.sleep
+    try:
+        ar._remove_tree = lambda path: None  # type: ignore[assignment]
+        ar.time.sleep = lambda s: None  # type: ignore[assignment]
+        w = ar.Worker("shim")
+        w.tmp = folder
+        w.close()
+        ar._remove_tree, ar.time.sleep = saved
+        check("undeleted folder listed", len(ar.LEFT_BEHIND) == 1 and ar.LEFT_BEHIND[0] == folder, ar.LEFT_BEHIND)
+        text = ar.render([], [], "test", ar.Counter())
+        check("undeleted folder in the report", folder in text, text[-300:])
+    finally:
+        ar._remove_tree, ar.time.sleep = saved
+        ar.LEFT_BEHIND.clear()
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_capped_limits() -> None:
+    """Worker rlimits never exceed the inherited hard limit (raising it fails without privilege and would
+    relax the launcher's limit; Codex review of PR #49). INF stands for RLIM_INFINITY."""
+    inf = -1
+    cases = [((256, (128, 128)), (128, 128)), ((256, (64, 4096)), (256, 256)), ((256, (inf, inf)), (256, 256)),
+             ((256, (1024, 1024)), (256, 256))]
+    for (want, inherited), expect in cases:
+        got = ar._capped(want, inherited, inf)
+        check(f"capped {want} under {inherited}", got == expect, got)
 
 
 def main() -> int:
     for t in (test_compare, test_interval, test_programs, test_freeze, test_render, test_end_to_end,
-              test_delivered, test_render_fixes, test_fresh_workers):
+              test_delivered, test_render_fixes, test_fresh_workers, test_undeleted_folder_reported,
+              test_capped_limits):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run

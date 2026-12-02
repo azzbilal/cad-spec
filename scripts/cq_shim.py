@@ -39,6 +39,7 @@ REFUSED: list[str] = []
 SELECTIONS: list[str] = []  # a signature of every selection, compared across levels by the caller
 _FACE_IDS = [0]
 _SURFACES: dict[int, tuple[Any, ...]] = {}  # face id -> surface in the primitive's local frame
+_MAX_R = [0.0]          # largest circle radius meshed in this run (mm); set_level resets it
 
 
 class NotSupported(BaseException):
@@ -57,6 +58,7 @@ def set_level(n: int) -> None:
     REFUSED.clear()
     SELECTIONS.clear()
     _SURFACES.clear()
+    _MAX_R[0] = 0.0
 
 
 def _mf() -> Any:
@@ -243,6 +245,7 @@ class Loop:
     def points(self, n: int) -> list[tuple[float, float]]:
         if self.kind == "circle":
             cx, cy, r = self.data
+            _MAX_R[0] = max(_MAX_R[0], abs(float(r)))
             return _circle_points(cx, cy, r, n)
         return list(self.data)
 
@@ -325,6 +328,13 @@ def _solid_count(parts: list[Any]) -> int:
     return sum(sum(1 for c in p.decompose() if c.volume() > 0) for p in parts)
 
 
+def _facet_depth() -> float:
+    """How far a true surface can lie outside its mesh in this run: the only curves the shim meshes are
+    circles, each an inscribed SEGMENTS-gon whose facets sit at most r (1 - cos(pi / n)) = 2 r sin^2(pi / 2n)
+    inside the circle (written with the sine, which keeps its digits at large n)."""
+    return 2.0 * _MAX_R[0] * math.sin(math.pi / (2 * SEGMENTS)) ** 2
+
+
 def _separate_union(parts: list[Any], what: str) -> Any:
     """One manifold for several solids, refused when two of them overlap or touch (trust-check.md 9.12).
 
@@ -333,13 +343,25 @@ def _separate_union(parts: list[Any], what: str) -> Any:
     other (two overlapping 10 x 10 x 4 boxes cut by a 2 x 2 tool give 3 solids in OCCT 7.9). A union
     merges overlapping or touching solids and so builds another shape, and the shim does not model OCCT's
     splitting (FP07: refuse, never guess). Solids that stand clear of each other lose nothing in the
-    union, which then holds as many solids as its inputs; any merge lowers that count."""
+    union, which then holds as many solids as its inputs; any merge lowers that count. Meshes can stand
+    clear while the true solids overlap, by up to the facet depth of each (Codex review of PR #49: two
+    cylinders r = 10 overlapping by 1e-4 mm have meshes 1.4e-3 mm apart at 256 segments). Inscribed facets
+    are a one-sided bias, so the union is refused unless every two solids stand more than twice the facet
+    depth apart (P27: refuse a known bias, never fold it into a tolerance)."""
     if len(parts) == 1:
         return parts[0]
     m3 = _mf()
     u = m3.Manifold.batch_boolean(parts, m3.OpType.Add)
     if _solid_count([u]) != _solid_count(parts):
         raise NotSupported(f"{what} on an unfused stack whose solids overlap or touch")
+    depth = _facet_depth()
+    if depth > 0:
+        comps = [c for p in parts for c in p.decompose() if c.volume() > 0]
+        for i, ci in enumerate(comps):
+            for cj in comps[i + 1:]:
+                if ci.min_gap(cj, 4 * depth) <= 2 * depth:
+                    raise NotSupported(f"{what} on an unfused stack whose solids stand within the mesh's "
+                                       "facet depth of each other (they may overlap)")
     return u
 
 
@@ -779,7 +801,8 @@ class Workplane:
             if found:
                 if len(found) == 1:
                     return found[0]
-                ordered = all(o.ordered for o in node.objects if isinstance(o, Solid))
+                ordered = not isinstance(node.objects, _Unordered) and all(
+                    o.ordered for o in node.objects if isinstance(o, Solid))
                 return Solid([p for s in found for p in s.parts], ordered=ordered and len(found) == len(
                     [o for o in node.objects if isinstance(o, Solid)]))
             node = node.parent
@@ -796,7 +819,7 @@ class Workplane:
         if selector is not None:
             raise NotSupported("solids(selector)")
         out: list[Any] = []
-        unordered = False
+        unordered = isinstance(self.objects, _Unordered)  # a second selection keeps the mark (Codex, PR #49)
         for o in self.objects:
             if isinstance(o, Solid):
                 kids = o.Solids()
