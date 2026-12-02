@@ -402,9 +402,10 @@ def test_fresh_workers() -> None:
 def test_undeleted_folder_reported() -> None:
     """A folder that cannot be deleted is named on stderr and in the report, never dropped in silence
     (Codex review of PR #49). Deletion is made to fail by replacing the remover."""
-    folder = tempfile.mkdtemp(prefix="replay-test-")
     saved = ar._remove_tree, ar.time.sleep
+    folder = ""
     try:
+        folder = tempfile.mkdtemp(prefix="replay-test-")
         ar._remove_tree = lambda path: None  # type: ignore[assignment]
         ar.time.sleep = lambda s: None  # type: ignore[assignment]
         w = ar.Worker("shim")
@@ -417,15 +418,38 @@ def test_undeleted_folder_reported() -> None:
     finally:
         ar._remove_tree, ar.time.sleep = saved
         ar.LEFT_BEHIND.clear()
-        shutil.rmtree(folder, ignore_errors=True)
+        if folder:
+            shutil.rmtree(folder, ignore_errors=True)
+    # rmtree also reports a failed os.open, os.scandir or os.lstat (POSIX); the remover raises the OSError,
+    # which close() retries and then reports, never a TypeError that would end the run.
+    # The folder exists, so only the handler's own choice can raise.
+    real = ar.shutil.rmtree
+    there = tempfile.mkdtemp(prefix="replay-test-")
+    try:
+        for func in (ar.os.open, ar.os.scandir, ar.os.lstat):
+            def fake(path: str, onexc: Any = None, onerror: Any = None, f: Any = func) -> None:
+                onexc(f, path, PermissionError(13, "denied", path))
+            ar.shutil.rmtree = fake  # type: ignore[assignment]
+            try:
+                ar._remove_tree(there)
+                check(f"remover raises on {func.__name__}", False, "no error")
+            except PermissionError:
+                pass
+            except BaseException as exc:
+                check(f"remover raises the PermissionError on {func.__name__}", False, repr(exc))
+            finally:
+                ar.shutil.rmtree = real
+    finally:
+        shutil.rmtree(there, ignore_errors=True)
 
 
 def test_capped_limits() -> None:
-    """Worker rlimits never exceed the inherited hard limit (raising it fails without privilege and would
-    relax the launcher's limit; Codex review of PR #49). INF stands for RLIM_INFINITY."""
+    """Worker rlimits never exceed either inherited limit (raising the hard one fails without privilege, and
+    a stricter launcher stays stricter; Codex review and blind check of PR #49). inf stands for
+    RLIM_INFINITY."""
     inf = -1
-    cases = [((256, (128, 128)), (128, 128)), ((256, (64, 4096)), (256, 256)), ((256, (inf, inf)), (256, 256)),
-             ((256, (1024, 1024)), (256, 256))]
+    cases = [((256, (128, 128)), (128, 128)), ((256, (64, 4096)), (64, 64)), ((256, (inf, inf)), (256, 256)),
+             ((256, (1024, 1024)), (256, 256)), ((256, (inf, 100)), (100, 100))]
     for (want, inherited), expect in cases:
         got = ar._capped(want, inherited, inf)
         check(f"capped {want} under {inherited}", got == expect, got)

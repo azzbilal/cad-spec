@@ -51,6 +51,7 @@ discrepancy never settles another. Until every flag has one, the headline says i
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import math
@@ -314,11 +315,10 @@ def shim_delivered(res: Any) -> dict[str, Any]:
 
 
 def _capped(want: int, inherited: tuple[int, int], infinity: int) -> tuple[int, int]:
-    """A worker limit no looser than the inherited hard limit: raising a hard limit fails without privilege
-    (ValueError before the worker reads a job), and a stricter launcher must stay stricter (Codex review of
-    PR #49)."""
-    hard = inherited[1]
-    v = want if hard == infinity else min(want, hard)
+    """A worker limit no looser than either inherited limit: raising a hard limit fails without privilege
+    (ValueError before the worker reads a job), and a stricter launcher, soft or hard, stays stricter (Codex
+    review and blind check of PR #49)."""
+    v = min([want, *(x for x in inherited if x != infinity)])
     return (v, v)
 
 
@@ -394,9 +394,14 @@ LEFT_BEHIND: list[str] = []  # worker folders that could not be deleted; named o
 
 
 def _remove_tree(path: str) -> None:
-    """rmtree that also removes read-only entries (Windows refuses to unlink them)."""
-    def writable(func: Any, p: str, _exc: Any) -> None:
-        os.chmod(p, stat.S_IWRITE)
+    """rmtree that also removes read-only entries (Windows refuses to unlink them). Only a failed unlink or
+    rmdir is retried; any other failure (rmtree also reports os.open, os.scandir and os.lstat, which take
+    other arguments) is raised as the OSError it was (blind check of PR #49)."""
+    def writable(func: Any, p: str, exc: Any) -> None:
+        err = exc if isinstance(exc, BaseException) else exc[1]  # onexc gets the error, onerror exc_info
+        if func not in (os.unlink, os.remove, os.rmdir):
+            raise err
+        os.chmod(p, stat.S_IRWXU)
         func(p)
 
     if sys.version_info >= (3, 12):
@@ -460,7 +465,6 @@ class Worker:
     def close(self) -> None:
         if self.proc is not None:
             if os.name == "posix":
-                import contextlib
                 import signal
 
                 with contextlib.suppress(OSError):  # the whole session, descendants included
@@ -471,8 +475,6 @@ class Worker:
         if self.tmp is not None:
             # Windows releases a dead process's handles a moment after wait() returns: retry for up to 10 s,
             # then name the folder rather than drop it (Codex review of PR #49).
-            import contextlib
-
             for _ in range(100):
                 with contextlib.suppress(OSError):
                     _remove_tree(self.tmp)

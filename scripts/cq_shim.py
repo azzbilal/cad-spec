@@ -335,6 +335,21 @@ def _facet_depth() -> float:
     return 2.0 * _MAX_R[0] * math.sin(math.pi / (2 * SEGMENTS)) ** 2
 
 
+def _refuse_close(comps: list[Any], what: str) -> None:
+    """Refuse when two solids' meshes stand within twice the facet depth of each other: the mesh can lie
+    up to the facet depth inside the true surface, so the true solids may overlap or touch there and OCCT
+    may join or split them where the meshes do not (Codex review and blind check of PR #49; P27: refuse a
+    known bias, never fold it into a tolerance)."""
+    depth = _facet_depth()
+    if depth <= 0 or len(comps) < 2:
+        return
+    for i, ci in enumerate(comps):
+        for cj in comps[i + 1:]:
+            if ci.min_gap(cj, 4 * depth) <= 2 * depth:
+                raise NotSupported(f"{what} whose solids stand within the mesh's facet depth of each other "
+                                   "(they may overlap)")
+
+
 def _separate_union(parts: list[Any], what: str) -> Any:
     """One manifold for several solids, refused when two of them overlap or touch (trust-check.md 9.12).
 
@@ -347,21 +362,14 @@ def _separate_union(parts: list[Any], what: str) -> Any:
     clear while the true solids overlap, by up to the facet depth of each (Codex review of PR #49: two
     cylinders r = 10 overlapping by 1e-4 mm have meshes 1.4e-3 mm apart at 256 segments). Inscribed facets
     are a one-sided bias, so the union is refused unless every two solids stand more than twice the facet
-    depth apart (P27: refuse a known bias, never fold it into a tolerance)."""
+    depth apart (`_refuse_close`)."""
     if len(parts) == 1:
         return parts[0]
     m3 = _mf()
     u = m3.Manifold.batch_boolean(parts, m3.OpType.Add)
     if _solid_count([u]) != _solid_count(parts):
         raise NotSupported(f"{what} on an unfused stack whose solids overlap or touch")
-    depth = _facet_depth()
-    if depth > 0:
-        comps = [c for p in parts for c in p.decompose() if c.volume() > 0]
-        for i, ci in enumerate(comps):
-            for cj in comps[i + 1:]:
-                if ci.min_gap(cj, 4 * depth) <= 2 * depth:
-                    raise NotSupported(f"{what} on an unfused stack whose solids stand within the mesh's "
-                                       "facet depth of each other (they may overlap)")
+    _refuse_close([c for p in parts for c in p.decompose() if c.volume() > 0], f"{what} on an unfused stack")
     return u
 
 
@@ -447,6 +455,7 @@ class Solid(Shape):
         comps = [c for c in r.decompose() if abs(c.volume()) > 0]
         if any(c.volume() < 0 for c in comps):
             raise NotSupported("enclosed cavity")
+        _refuse_close(comps, f"{kind} result")
         out = Solid([r] if len(comps) <= 1 else comps, ordered=len(comps) <= 1)
         entry = {"kind": kind, "va": _volume(a_parts), "vt": _volume(tool_parts), "vr": r.volume(),
                  "solids": _solid_count([r])}
@@ -480,6 +489,7 @@ def _compound_fuse(c: Solid) -> Solid:
     if not c.ordered:
         LOG.append({"kind": "fuse", "unpaired": "first child of an unordered compound"})
         r = _mf().Manifold.batch_boolean(c.parts, _mf().OpType.Add)
+        _refuse_close([p for p in r.decompose() if p.volume() > 0], "fuse result")
         return Solid([r])
     return c._bool("fuse", [Solid(c.parts[1:])], args=c.parts[:1])
 
@@ -1112,6 +1122,7 @@ class Workplane:
         r = m - tool
         LOG.append({"kind": "dprism", "va": solid.Volume(), "vr": r.volume(), "solids": _solid_count([r])})
         comps = [c for c in r.decompose() if abs(c.volume()) > 0]
+        _refuse_close(comps, "cutThruAll result")
         return self.newObject([Solid([r] if len(comps) <= 1 else comps, ordered=len(comps) <= 1)])
 
     def hole(self, diameter: float, depth: Any = None, clean: bool = True) -> Workplane:

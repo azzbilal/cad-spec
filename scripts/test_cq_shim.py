@@ -222,6 +222,15 @@ def test_overlap_hidden_by_facets() -> None:
     result, _ = run(stack.format(x=d * math.cos(a), y=d * math.sin(a)) + tool)
     want = 2 * area_n(10) * 4 - 2 * 2 * 4
     check("clear cylinders: cut volume", close(volume(result), want), (volume(result), want))
+    # Blind check of PR #49: the same two cylinders fused. OCCT joins the overlapping pair into 1 solid;
+    # the meshes stay 2 pieces, so the shim refuses instead of flagging. Clear by 0.01 mm: 2 prisms.
+    fuse = ("A = cq.Workplane().circle(10).extrude(4)\n"
+            "result = A.union(cq.Workplane().center({x!r}, {y!r}).circle(10).extrude(4))")
+    d = 20 - 1e-4
+    refused(fuse.format(x=d * math.cos(a), y=d * math.sin(a)), "facet depth", "fuse of cylinders")
+    d = 20 + 0.01
+    result, _ = run(fuse.format(x=d * math.cos(a), y=d * math.sin(a)))
+    check("clear cylinders fused: two prisms", close(volume(result), 2 * area_n(10) * 4), volume(result))
 
 
 def test_unordered_positional_picks() -> None:
