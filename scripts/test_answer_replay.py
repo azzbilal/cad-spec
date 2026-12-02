@@ -23,6 +23,14 @@
   program leaves behind cannot reach the next;
 - Codex review of PR #49: a worker folder holding a read-only file is deleted, a folder that cannot be
   deleted is named in the report, and worker rlimits never exceed the inherited hard limit.
+- program lists (ruling D14, the BenchCAD record): blob_id equals git's blob id without git (the well-known
+  id of "hello\\n", CRLF stored as LF, and git's own ids of the decision code); a list keeps its order and
+  ids, equal code under two ids stays two units, and malformed lines are refused; the stopping rule's
+  prefix is set by hand from constructed outcome sequences; the ordered walk gives the same prefix for 1
+  and 4 jobs while later programs finish first, never starts a worker for a static refusal, and on resume
+  never runs a finished program again; the export takes the lowest ids; end to end, a two-program list
+  stops after its first compared program, re-renders from its rows, refuses rows of another stop or an
+  incomplete last line, and resumes without running anything once the stop is met.
 
     python scripts/test_answer_replay.py
 """
@@ -455,10 +463,163 @@ def test_capped_limits() -> None:
         check(f"capped {want} under {inherited}", got == expect, got)
 
 
+def test_blob_id() -> None:
+    """blob_id is git's blob id without git: sha1 of "blob <size>\\0" and the bytes as git stores them."""
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, data in (("lf.txt", b"hello\n"), ("crlf.txt", b"hello\r\n")):
+            path = Path(tmp) / name
+            path.write_bytes(data)
+            # `printf 'hello\n' | git hash-object --stdin`, a well-known value; CRLF is stored as LF.
+            check(f"blob id of {name}", ar.blob_id(path) == "ce013625030ba8dba906f756967f9e9ca394464a",
+                  ar.blob_id(path))
+    got = {f: ar.blob_id(ar.ROOT / f) for f in ar.CODE_FILES}
+    check("blob ids of the decision code match git's", got == ar.git_blobs(list(ar.CODE_FILES)), got)
+
+
+LIST_BOX = "import cadquery as cq\nresult = cq.Workplane().box(10, 10, 4)\n"
+LIST_FILLET = 'import cadquery as cq\nresult = cq.Workplane().box(5, 5, 5).edges("|Z").fillet(1)\n'
+
+
+def write_list(path: Path, lines: list[Any]) -> Path:
+    path.write_text("".join((x if isinstance(x, str) else json.dumps(x)) + "\n" for x in lines),
+                    encoding="utf-8", newline="\n")
+    return path
+
+
+def test_load_programs() -> None:
+    meta = {"population": "synthetic", "credit": "nobody"}
+    with tempfile.TemporaryDirectory() as tmp:
+        good = write_list(Path(tmp) / "l.jsonl", [{"meta": meta}, {"id": "b_2", "code": LIST_BOX},
+                                                  {"id": "a.1", "code": LIST_FILLET}, {"id": "c-3", "code": LIST_BOX}])
+        got_meta, progs = ar.load_programs(good)
+        check("meta read from the first line", got_meta == meta, got_meta)
+        check("list order and ids kept", [p.pid for p in progs] == ["b_2", "a.1", "c-3"], [p.pid for p in progs])
+        check("equal code under two ids stays two units", progs[0].code == progs[2].code and len(progs) == 3)
+        check("tiers from the static classifier", [p.tier for p in progs] == ["core", "refused", "core"],
+              [p.tier for p in progs])
+        check("one answer per program", all(len(p.answers) == 1 for p in progs))
+        bad = {"repeated id": [{"id": "x", "code": LIST_BOX}, {"id": "x", "code": LIST_BOX}],
+               "id with a space": [{"id": "a b", "code": LIST_BOX}],
+               "id with a path": [{"id": "../x", "code": LIST_BOX}],
+               "empty id": [{"id": "", "code": LIST_BOX}],
+               "empty code": [{"id": "x", "code": "  \n"}],
+               "no code": [{"id": "x"}],
+               "not an object": ['["x", "code"]'],
+               "meta after the first line": [{"id": "x", "code": LIST_BOX}, {"meta": meta}]}
+        for name, lines in bad.items():
+            path = write_list(Path(tmp) / "bad.jsonl", lines)
+            try:
+                ar.load_programs(path)
+                check(f"refused: {name}", False, "accepted")
+            except ValueError:
+                pass
+
+
+def test_stop_prefix() -> None:
+    seq = ["agree", "refused", "flag", "occt failed", "agree", "agree", "harness", "agree"]
+    # Compared (agree or flag) at indices 0, 2, 4, 5, 7: the Nth compared closes the prefix.
+    for stop, want in ((1, 1), (2, 3), (3, 5), (4, 6), (5, 8), (6, 8), (None, 8)):
+        check(f"prefix for stop {stop}", ar.stop_prefix(seq, stop) == want, ar.stop_prefix(seq, stop))
+    check("empty list", ar.stop_prefix([], 3) == 0)
+
+
+def test_run_ordered() -> None:
+    """The cut depends on outcomes in list order only: the same rows for 1 and 4 jobs, whatever order the
+    programs finish in (later ones are made to finish first)."""
+    import time as _time
+
+    seq = ["agree", "refused", "flag", "occt failed", "agree", "agree", "harness", "agree"]
+    progs = [ar.Program(f"code {i}", "core", ident=f"p{i}") for i in range(len(seq))]
+    progs[1].tier = "refused"  # statically refused: must never reach a worker
+    called: list[str] = []
+
+    def fake(p: ar.Program) -> dict[str, Any]:
+        called.append(p.pid)
+        i = int(p.pid[1:])
+        _time.sleep((len(seq) - i) * 0.01)
+        return {"pid": p.pid, "answers": 1, "outcome": seq[i], "why": ""}
+
+    for jobs in (1, 4):
+        called.clear()
+        sunk: list[int] = []
+        rows, past = ar.run_ordered(progs, jobs, stop=3, one=fake, sink=lambda i, r, s=sunk: s.append(i))
+        check(f"jobs {jobs}: prefix of 5 holds the 3rd compared", [r["pid"] for r in rows] == [f"p{i}" for i in
+              range(5)], [r["pid"] for r in rows])
+        check(f"jobs {jobs}: static refusal kept in place", rows[1]["outcome"] == "refused"
+              and rows[1]["why"].startswith("static") and "p1" not in called, (rows[1], called))
+        check(f"jobs {jobs}: at most jobs - 1 past the stop", 0 <= past <= jobs - 1, past)
+        check(f"jobs {jobs}: every finished row reached the sink once", sorted(sunk) == sorted(set(sunk))
+              and len(sunk) == len(rows) + past, sunk)
+    rows, past = ar.run_ordered(progs, 4, stop=None, one=fake)
+    check("no stop: every program", len(rows) == 8 and past == 0, (len(rows), past))
+    rows, past = ar.run_ordered(progs, 2, stop=6, one=fake)
+    check("stop beyond the list: every program", len(rows) == 8 and past == 0, (len(rows), past))
+    called.clear()
+    done = {0: {"pid": "p0", "answers": 1, "outcome": "agree", "why": ""},
+            2: {"pid": "p2", "answers": 1, "outcome": "flag", "why": "x"}}
+    rows, past = ar.run_ordered(progs, 2, stop=3, one=fake, done=done)
+    check("resume: finished programs are not run again", "p0" not in called and "p2" not in called, called)
+    check("resume: same prefix", [r["pid"] for r in rows] == [f"p{i}" for i in range(5)] and rows[2]["why"] == "x",
+          rows)
+
+
+def test_program_lines() -> None:
+    progs = [ar.Program("c", "core", ident=i) for i in ("d", "a", "c", "b")]
+    lines = [json.loads(x) for x in ar.program_lines(progs, 2, {"population": "dev"}).splitlines()]
+    check("meta first", lines[0] == {"meta": {"population": "dev"}}, lines[0])
+    check("the two lowest ids, in id order", [x["id"] for x in lines[1:]] == ["a", "b"], lines)
+
+
+def test_list_end_to_end() -> None:
+    """A program list through both real workers, the report, a re-render and a resume that runs nothing."""
+    with tempfile.TemporaryDirectory() as tmp:
+        t = Path(tmp)
+        lst = write_list(t / "l.jsonl", [{"meta": {"population": "two plates", "credit": "synthetic, CC0"}},
+                                         {"id": "one", "code": PLATE}, {"id": "two", "code": PLATE}])
+        out = t / "r.md"
+        code = ar.main(["--programs", str(lst), "--stop-compared", "1", "--jobs", "1", "--out", str(out)])
+        text = out.read_text(encoding="utf-8") if out.exists() else ""
+        check("list run exits 0", code == 0, code)
+        check("list report header", text.startswith("# Dual-engine replay of a program list"), text[:200])
+        check("population and credit in the report", "Population: two plates." in text
+              and "Credit: synthetic, CC0." in text, text[:900])
+        check("stop after the first compared", "here the first 1 of 2; 0 more finished past it" in text, text[:1200])
+        check("unit is the program", "| program | 0 | 1 |" in text, text)
+        check("bound named", "two-sided 95% Clopper-Pearson" in text)
+        check("no saved-answer lines", "Independence" not in text and "Answers not replayed" not in text)
+        check("report LF only and no em dash", "\r" not in text and chr(0x2014) not in text)
+        side = out.with_suffix(".jsonl")
+        lines = side.read_text(encoding="utf-8").splitlines() if side.exists() else []
+        head = json.loads(lines[0]) if lines else {}
+        check("rows: provenance then one row", len(lines) == 2 and head["provenance"]["stop"] == 1
+              and json.loads(lines[1])["i"] == 0, lines)
+        check("provenance code ids match git's", head.get("provenance", {}).get("code")
+              == ar.git_blobs(list(ar.CODE_FILES)), head)
+        out2 = t / "r2.md"
+        code = ar.main(["--programs", str(lst), "--stop-compared", "1", "--rows", str(side), "--out", str(out2)])
+        check("re-render exits 0 and gives the same table", code == 0 and "| program | 0 | 1 |"
+              in out2.read_text(encoding="utf-8"), code)
+        code = ar.main(["--programs", str(lst), "--stop-compared", "2", "--rows", str(side), "--out", str(t / "x.md")])
+        check("re-render under another stop refused", code == 1 and not (t / "x.md").exists(), code)
+        shutil.copy(side, t / "r3.jsonl")
+        code = ar.main(["--programs", str(lst), "--stop-compared", "1", "--jobs", "1", "--resume",
+                        "--out", str(t / "r3.md")])
+        check("resume with the stop already met runs nothing", code == 0 and
+              (t / "r3.jsonl").read_bytes() == side.read_bytes(), code)
+        code = ar.main(["--programs", str(lst), "--stop-compared", "1", "--jobs", "1", "--out", str(t / "r3b.md"),
+                        "--resume"])
+        check("resume without rows refused", code == 1, code)
+        (t / "cut.jsonl").write_bytes(side.read_bytes()[:-5])
+        code = ar.main(["--programs", str(lst), "--stop-compared", "1", "--jobs", "1", "--rows", str(t / "cut.jsonl"),
+                        "--out", str(t / "cut2.md")])
+        check("incomplete last line refused", code == 1, code)
+
+
 def main() -> int:
     for t in (test_compare, test_interval, test_programs, test_freeze, test_render, test_end_to_end,
               test_delivered, test_render_fixes, test_fresh_workers, test_undeleted_folder_reported,
-              test_capped_limits):
+              test_capped_limits, test_blob_id, test_load_programs, test_stop_prefix, test_run_ordered,
+              test_program_lines, test_list_end_to_end):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run

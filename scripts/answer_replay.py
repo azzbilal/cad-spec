@@ -46,6 +46,21 @@ discrepancy never settles another. Until every flag has one, the headline says i
     python scripts/answer_replay.py --freeze                 # once, before the first run; never rewritten
     python scripts/answer_replay.py --out FILE.md --jobs 4   # the run (report, plus FILE.jsonl rows)
     python scripts/answer_replay.py --rows FILE.jsonl --adjudication ADJ.json --out FILE2.md   # re-render
+
+Program lists (ruling D14; the BenchCAD record, docs/experiments/benchcad-replay-sample.md): `--programs
+LIST.jsonl` replays a list of programs instead of the saved answers. The list is one JSON object per line,
+{"id": ..., "code": ...}, after an optional first line {"meta": {...}} whose `population` and `credit`
+fields go into the report. Each program is one unit under its own id, in list order; no git and no
+held-out list are needed, so it runs in a container. `--stop-compared N` is the record's stopping rule:
+the report covers the shortest prefix of the list that holds N compared programs (agree or flag), or the
+whole list if it holds fewer; programs that finished past that prefix are counted and left out. The cut
+depends only on outcomes in list order, so it is the same for any --jobs. Rows are appended to the
+.jsonl beside the report as they finish, so a crash loses nothing; `--resume` continues such a file
+without running a finished program again. `--export-programs` writes the lowest-id programs of the dev
+("eval") or train answers of the frozen held-out list in this format (the container's smoke test).
+
+    python scripts/answer_replay.py --export-programs DEV10.jsonl --split eval --limit 10
+    python scripts/answer_replay.py --programs LIST.jsonl --stop-compared 3688 --jobs 2 --out FILE.md
 """
 
 from __future__ import annotations
@@ -57,6 +72,7 @@ import json
 import math
 import os
 import queue
+import re
 import shutil
 import stat
 import subprocess
@@ -80,6 +96,8 @@ HELDOUT = ROOT / "docs" / "experiments" / "answer-replay-heldout.json"
 CODE_FILES = ("scripts/answer_replay.py", "scripts/cq_shim.py", "scripts/dual_engine_probe.py",
               "scripts/shim_coverage.py", "environments/cad_spec/cad_spec/measure.py")
 VERDICTS = ("false flag", "true flag", "unresolved")
+COMPARED = ("agree", "flag")
+LIST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
 
 # --------------------------------------------------------------------------
@@ -92,10 +110,56 @@ class Program:
     tier: str
     why: str = ""
     answers: list[dict[str, Any]] = field(default_factory=list)
+    ident: str = ""  # a program list's own id: each listed program is its own unit, even if code repeats
 
     @property
     def pid(self) -> str:
-        return hashlib.sha256(self.code.encode("utf-8")).hexdigest()[:16]
+        return self.ident or hashlib.sha256(self.code.encode("utf-8")).hexdigest()[:16]
+
+
+def blob_id(path: Path) -> str:
+    """Git's blob id of a text file as git stores it (CRLF read as LF), computed without git, so a container
+    with no git and no .git records the same id as `git_blobs` on a checkout."""
+    data = path.read_bytes().replace(b"\r\n", b"\n")
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def load_programs(path: Path) -> tuple[dict[str, Any], list[Program]]:
+    """The meta record and the programs of a program list, in list order. Refuses (ValueError) a malformed
+    line, an id outside LIST_ID, a repeated id or empty code."""
+    import shim_coverage as sc
+
+    api = sc.cadquery_names()
+    meta: dict[str, Any] = {}
+    progs: list[Program] = []
+    seen: set[str] = set()
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        if n == 1 and isinstance(rec, dict) and set(rec) == {"meta"} and isinstance(rec["meta"], dict):
+            meta = rec["meta"]
+            continue
+        ident = rec.get("id") if isinstance(rec, dict) else None
+        code = rec.get("code") if isinstance(rec, dict) else None
+        if not isinstance(ident, str) or not LIST_ID.fullmatch(ident):
+            raise ValueError(f"{path.name} line {n}: id {ident!r} is not {LIST_ID.pattern}")
+        if ident in seen:
+            raise ValueError(f"{path.name} line {n}: id {ident} occurs twice")
+        if not isinstance(code, str) or not code.strip():
+            raise ValueError(f"{path.name} line {n}: no code")
+        seen.add(ident)
+        tier, reasons = sc.classify(code, api)
+        prog = Program(code, tier, "; ".join(reasons), ident=ident)
+        prog.answers.append({"where": f"{path.name} {ident}"})
+        progs.append(prog)
+    return meta, progs
+
+
+def program_lines(progs: list[Program], limit: int, meta: dict[str, Any]) -> str:
+    """A program list of the `limit` programs with the lowest ids (a fixed rule, never an outcome)."""
+    pick = sorted(progs, key=lambda p: p.pid)[:limit]
+    return "".join(json.dumps(r) + "\n" for r in [{"meta": meta}, *({"id": p.pid, "code": p.code} for p in pick)])
 
 
 def git_blobs(paths: list[str], root: Path = ROOT) -> dict[str, str]:
@@ -634,23 +698,90 @@ def clopper_pearson(k: int, n: int, conf: float = 0.95) -> tuple[float, float]:
 # Run and report
 # --------------------------------------------------------------------------
 
+def replay_one(p: Program, levels: tuple[int, ...] = LEVELS) -> dict[str, Any]:
+    wo, ws = Worker("occt"), Worker("shim")  # fresh processes: no state survives into the next program
+    try:
+        occt = wo.run({"id": p.pid, "code": p.code})
+        shim = ws.run({"id": p.pid, "code": p.code, "levels": list(levels)}) if occt.get("ok") else {}
+    finally:
+        wo.close()
+        ws.close()
+    res = compare(occt, shim)
+    return {"pid": p.pid, "tier": p.tier, "answers": len(p.answers), **res,
+            "occt_seconds": occt.get("seconds"), "shim_seconds": shim.get("seconds")}
+
+
+def static_row(p: Program) -> dict[str, Any]:
+    return {"pid": p.pid, "tier": p.tier, "answers": len(p.answers), "outcome": "refused", "why": f"static: {p.why}"}
+
+
 def run(progs: list[Program], jobs: int, levels: tuple[int, ...] = LEVELS) -> list[dict[str, Any]]:
     from concurrent.futures import ThreadPoolExecutor
 
-    def one(p: Program) -> dict[str, Any]:
-        wo, ws = Worker("occt"), Worker("shim")  # fresh processes: no state survives into the next program
-        try:
-            occt = wo.run({"id": p.pid, "code": p.code})
-            shim = ws.run({"id": p.pid, "code": p.code, "levels": list(levels)}) if occt.get("ok") else {}
-        finally:
-            wo.close()
-            ws.close()
-        res = compare(occt, shim)
-        return {"pid": p.pid, "tier": p.tier, "answers": len(p.answers), **res,
-                "occt_seconds": occt.get("seconds"), "shim_seconds": shim.get("seconds")}
-
     with ThreadPoolExecutor(jobs) as ex:
-        return list(ex.map(one, progs))
+        return list(ex.map(lambda p: replay_one(p, levels), progs))
+
+
+def stop_prefix(outcomes: list[str], stop: int | None) -> int:
+    """Length of the shortest prefix holding `stop` compared outcomes; the whole list if it holds fewer."""
+    if stop is None:
+        return len(outcomes)
+    k = 0
+    for i, o in enumerate(outcomes):
+        k += o in COMPARED
+        if k >= stop:
+            return i + 1
+    return len(outcomes)
+
+
+def run_ordered(progs: list[Program], jobs: int, stop: int | None = None, levels: tuple[int, ...] = LEVELS,
+                done: dict[int, dict[str, Any]] | None = None, one: Any = None, sink: Any = None,
+                ) -> tuple[list[dict[str, Any]], int]:
+    """Replay `progs` in list order, at most `jobs` at a time, and stop starting new ones once the finished
+    head of the list holds `stop` compared programs. Returns the rows of the shortest such prefix (the whole
+    list if it holds fewer) and the number of programs that finished past it. `done` holds rows of an
+    earlier, interrupted run by list index (they are not run again); `sink(index, row)` gets each new row as
+    it finishes; `one(program)` replaces the real replay in self-tests. A statically refused program never
+    starts a worker."""
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+
+    rows = dict(done or {})
+    replay = one or (lambda p: replay_one(p, levels))
+
+    def task(p: Program) -> dict[str, Any]:
+        return static_row(p) if p.tier == "refused" else dict(replay(p))
+
+    def head() -> int:
+        n = 0
+        while n in rows:
+            n += 1
+        return n
+
+    def enough() -> bool:  # the finished head of the list already holds `stop` compared programs
+        return stop is not None and sum(rows[i]["outcome"] in COMPARED for i in range(head())) >= stop
+
+    pending: dict[Any, int] = {}
+    nxt = 0
+    with ThreadPoolExecutor(max(1, jobs)) as ex:
+        while True:
+            while not enough() and len(pending) < max(1, jobs):
+                while nxt in rows:
+                    nxt += 1
+                if nxt >= len(progs):
+                    break
+                pending[ex.submit(task, progs[nxt])] = nxt
+                nxt += 1
+            if not pending:
+                break
+            finished, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for f in finished:
+                i = pending.pop(f)
+                rows[i] = f.result()
+                if sink is not None:
+                    sink(i, rows[i])
+    h = head()
+    cut = stop_prefix([rows[i]["outcome"] for i in range(h)], stop)
+    return [rows[i] for i in range(cut)], len(rows) - cut
 
 
 def flag_id(row: dict[str, Any]) -> str:
@@ -660,9 +791,11 @@ def flag_id(row: dict[str, Any]) -> str:
 
 
 def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped: Counter[str],
-           adjudication: dict[str, dict[str, str]] | None = None) -> str:
+           adjudication: dict[str, dict[str, str]] | None = None, intro: list[str] | None = None) -> str:
     """The report. Rulings L2 (a false flag needs a third truth and a blind review; unresolved is counted
-    neither way) and L3 (Clopper-Pearson per saved answer; per-operation counts secondary)."""
+    neither way) and L3 (Clopper-Pearson per saved answer; per-operation counts secondary). `intro` replaces
+    the saved-answer header for a program list, whose unit is the listed program."""
+    listed = intro is not None
     adj = adjudication or {}
     by_pid = {p.pid: p for p in progs}
 
@@ -684,13 +817,14 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
     pending = [r for r in flags if verdict[r["pid"]] not in VERDICTS]
     n_all, n_cmp = answers(rows), answers(compared)
     biggest = max((r["answers"] for r in rows), default=0)
-    lines = [
+    lines = (list(intro) if intro is not None else [
         "# Dual-engine replay of saved answers",
         "",
         "Generated by `scripts/answer_replay.py` (design note `docs/design/trust-check.md`, sections 9 and 9.10;",
         "ruling D9: log only). Held-out set (rulings L1, L4): every saved answer of the dev and train splits,",
         f"frozen by blob id ({label}). Each distinct program run once by OCCT and by the manifold3d shim at",
         f"{LEVELS} segments; tolerance 3 E + 1e-9 x volume, refusal below convergence ratio 2.",
+    ]) + [
         "",
         "| Outcome | Programs | Answers |",
         "|---|---|---|",
@@ -700,9 +834,13 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
         lines.append(f"| {name} | {len(rs)} | {answers(rs)} |")
     unbuilt = skipped.get("did not build in the scorer", 0)
     cov = f"{n_cmp / (n_all + unbuilt):.1%}" if n_all + unbuilt else "n/a"
-    lines += ["", f"Coverage: {n_cmp} of {n_all + unbuilt} held-out answers compared ({cov}); {unbuilt} did not "
-              "build in the scorer and the rest were refused or failed; none of those says anything about "
-              "false flags.", ""]
+    if listed:
+        lines += ["", f"Coverage: {n_cmp} of {n_all} listed programs compared ({cov}); the rest were refused or "
+                  "failed, and none of those says anything about false flags.", ""]
+    else:
+        lines += ["", f"Coverage: {n_cmp} of {n_all + unbuilt} held-out answers compared ({cov}); {unbuilt} did "
+                  "not build in the scorer and the rest were refused or failed; none of those says anything about "
+                  "false flags.", ""]
     k = answers(group["false flag"]) + answers(pending)
     n = n_cmp - answers(group["unresolved"])
     lo, hi = clopper_pearson(k, n)
@@ -714,7 +852,7 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
         lines.append("Every flag is adjudicated (ruling L2).")
     lines += ["", "| Unit | False flags | Compared, less unresolved | Rate | 95% exact interval |",
               "|---|---|---|---|---|",
-              f"| saved answer | {k} | {n} | {rate} | {lo:.4f} to {hi:.4f} |", "",
+              f"| {'program' if listed else 'saved answer'} | {k} | {n} | {rate} | {lo:.4f} to {hi:.4f} |", "",
               f"Flags: {len(group['true flag'])} true (the third truth says OCCT's shape is wrong), "
               f"{len(group['false flag'])} false, {len(group['unresolved'])} unresolved "
               f"({answers(group['unresolved'])} answers, counted neither way), {len(pending)} pending.", ""]
@@ -727,10 +865,11 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
     per_op += " (flagged calls of any verdict)"
     lines += [f"Per operation (secondary, ruling L3; decided boolean calls in every program, refused ones "
               f"included): {per_op}.",
-              f"Programs with calls paired: {sum(1 for r in compared if r.get('paired'))} of {len(compared)}.", "",
-              f"Independence: the {n_all} answers come from {len(rows)} distinct programs (the largest carries "
-              f"{biggest} answers). Answers that share a program are not independent; the interval treats each "
-              "saved answer as one unit, as ruling L3 asks.", ""]
+              f"Programs with calls paired: {sum(1 for r in compared if r.get('paired'))} of {len(compared)}.", ""]
+    if not listed:
+        lines += [f"Independence: the {n_all} answers come from {len(rows)} distinct programs (the largest carries "
+                  f"{biggest} answers). Answers that share a program are not independent; the interval treats each "
+                  "saved answer as one unit, as ruling L3 asks.", ""]
     for name in ("flag", "refused", "shim failed", "occt failed", "harness"):
         rs = [r for r in rows if r["outcome"] == name]
         if not rs:
@@ -744,18 +883,176 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
                 d = adj.get(r["pid"], {})
                 v = verdict[r["pid"]]
                 note = f"{v}: {d.get('truth', '')} {d.get('review', '')}".strip() if v else "pending"
-                lines.append(f"| `{r['pid']}` | `{flag_id(r)}` | {r['answers']} | {a['file']} {a['spec_id']} "
-                             f"r{a['key'][3]} | {r['why']} | {note} |")
+                where = a.get("where") or f"{a['file']} {a['spec_id']} r{a['key'][3]}"
+                lines.append(f"| `{r['pid']}` | `{flag_id(r)}` | {r['answers']} | {where} | {r['why']} | {note} |")
         else:
             reasons = Counter(str(r["why"])[:120] for r in rs)
             lines += ["| Reason | Programs |", "|---|---|"]
             lines += [f"| {why} | {c} |" for why, c in reasons.most_common(25)]
         lines.append("")
-    lines += [f"Answers not replayed: {dict(skipped)}.", ""]
+    if not listed:
+        lines += [f"Answers not replayed: {dict(skipped)}.", ""]
     if LEFT_BEHIND:
         lines += [f"Worker folders not deleted ({len(LEFT_BEHIND)}; delete them by hand): "
                   + ", ".join(f"`{d}`" for d in LEFT_BEHIND) + ".", ""]
     return "\n".join(lines)
+
+
+def _new_report_path(out: Path | None, prefix: str, rows_beside: bool) -> Path | None:
+    """--out, or a new temporary file; None (refused) unless it is a new .md file outside results/ whose
+    .jsonl sidecar does not exist yet (or must exist, when `rows_beside`)."""
+    out = out or Path(tempfile.mkdtemp(prefix=f"{prefix}-")) / f"{prefix}.md"
+    sidecar = out.with_suffix(".jsonl")
+    if out.suffix != ".md" or out.exists() or sidecar.exists() != rows_beside or (
+            out.resolve().is_relative_to(ROOT / "results")):
+        return None
+    return out
+
+
+def read_rows(path: Path) -> tuple[dict[str, Any], dict[int, dict[str, Any]], str]:
+    """Provenance, rows by list index and sha256 of a program-list rows file. Refuses (ValueError) a repeated
+    index or an incomplete last line (a crash during a write: remove that line by hand, then resume)."""
+    raw = path.read_bytes()
+    if raw and not raw.endswith(b"\n"):
+        raise ValueError(f"{path.name}: the last line is incomplete")
+    lines = [json.loads(ln) for ln in raw.decode("utf-8").splitlines() if ln.strip()]
+    head = lines.pop(0) if lines and "provenance" in lines[0] else {}
+    done: dict[int, dict[str, Any]] = {}
+    for r in lines:
+        i = r.pop("i")
+        if i in done:
+            raise ValueError(f"{path.name}: list index {i} occurs twice")
+        done[i] = r
+    return dict(head.get("provenance", {})), done, hashlib.sha256(raw).hexdigest()
+
+
+def list_intro(meta: dict[str, Any], label: str, stop: int | None, cut: int, past: int, total: int,
+               jobs: int) -> list[str]:
+    """The header of a program-list report: population, credit, list provenance, the stopping rule and the
+    bound the interval quotes (the BenchCAD record asks the report to say which)."""
+    lines = ["# Dual-engine replay of a program list", "",
+             "Generated by `scripts/answer_replay.py --programs` (design note `docs/design/trust-check.md`, section 9;",
+             "ruling D9: log only). Each listed program is one unit, run once by OCCT and by the manifold3d shim at",
+             f"{LEVELS} segments; tolerance 3 E + 1e-9 x volume, refusal below convergence ratio 2.", "",
+             f"Population: {meta.get('population') or 'not stated in the list'}."]
+    if meta.get("credit"):
+        lines.append(f"Credit: {meta['credit']}.")
+    lines.append(f"List and engines: {label}; {jobs} programs at a time.")
+    if stop is None:
+        lines.append(f"No stopping rule: all {total} listed programs.")
+    elif cut < total or past:
+        lines.append(f"Stopping rule: the shortest prefix of the list holding {stop} compared programs, here the "
+                     f"first {cut} of {total}; {past} more finished past it and are left out of this report.")
+    else:
+        lines.append(f"Stopping rule: the shortest prefix holding {stop} compared programs; the list holds fewer, "
+                     f"so this report covers all {total}.")
+    lines.append("The interval is the two-sided 95% Clopper-Pearson interval (ruling L3); with 0 false flags in n "
+                 "compared its upper end is 1 - 0.025^(1/n).")
+    return lines
+
+
+def main_list(args: argparse.Namespace) -> int:
+    """A program-list run, resume or re-render. Needs no git and no held-out list (container)."""
+    path = args.programs.resolve()
+    try:
+        meta, progs = load_programs(path)
+    except (ValueError, json.JSONDecodeError) as exc:
+        print(f"refused: {exc}")
+        return 1
+    stop = args.stop_compared
+    if stop is not None and stop < 1:
+        print("refused: --stop-compared must be at least 1")
+        return 1
+    from importlib.metadata import version
+
+    engines = {m: version(m) for m in ("cadquery", "cadquery-ocp", "manifold3d")}
+    provenance = {"programs": hashlib.sha256(path.read_bytes()).hexdigest(), "meta": meta,
+                  "code": {f: blob_id(ROOT / f) for f in CODE_FILES}, "levels": list(LEVELS), "engines": engines,
+                  "stop": stop, "jobs": args.jobs}
+    label = (f"{path.name} sha256 {provenance['programs'][:16]}; "
+             + ", ".join(f"{m} {v}" for m, v in engines.items()))
+    out = _new_report_path(args.out, "program-replay", rows_beside=args.resume)
+    if out is None:
+        print("refused: --out must be a new .md file outside results/; its .jsonl must not exist (it must, "
+              "with --resume)")
+        return 1
+    adjudication = json.loads(args.adjudication.read_text(encoding="utf-8")) if args.adjudication else {}
+    t0 = time.perf_counter()
+    rows_file = args.rows or (out.with_suffix(".jsonl") if args.resume else None)
+    done: dict[int, dict[str, Any]] = {}
+    jobs = args.jobs
+    if rows_file is not None:
+        try:
+            prov, done, digest = read_rows(rows_file)
+        except (ValueError, KeyError, json.JSONDecodeError) as exc:
+            print(f"refused: {exc}")
+            return 1
+        same = prov == provenance if args.resume else (
+            {k: v for k, v in prov.items() if k != "jobs"} == {k: v for k, v in provenance.items() if k != "jobs"})
+        if not same:
+            print("refused: the rows come from another list, decision code, levels, engines, stop"
+                  + (" or jobs" if args.resume else ""))
+            return 1
+        if any(i >= len(progs) or r.get("pid") != progs[i].pid for i, r in done.items()):
+            print("refused: the rows do not match the list (program ids by position)")
+            return 1
+        jobs = int(prov.get("jobs", jobs))
+    if args.rows:
+        h = 0
+        while h in done:
+            h += 1
+        cut = stop_prefix([done[i]["outcome"] for i in range(h)], stop)
+        reached = stop is not None and sum(done[i]["outcome"] in COMPARED for i in range(cut)) >= stop
+        if not reached and h < len(progs):
+            print(f"refused: the rows stop at list index {h} before the stopping rule is met (resume the run)")
+            return 1
+        rows, past = [done[i] for i in range(cut)], len(done) - cut
+        label += f"; rows {args.rows.name} sha256 {digest[:16]}"
+    else:
+        sidecar = out.with_suffix(".jsonl")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with sidecar.open("a", encoding="utf-8", newline="\n") as fh:
+            if not args.resume:
+                fh.write(json.dumps({"provenance": provenance}) + "\n")
+
+            def sink(i: int, row: dict[str, Any]) -> None:  # one line per finished program, as it finishes
+                fh.write(json.dumps({"i": i, **row}) + "\n")
+                fh.flush()
+
+            rows, past = run_ordered(progs, jobs, stop, done=done, sink=sink)
+        label += f"; rows {sidecar.name} sha256 {hashlib.sha256(sidecar.read_bytes()).hexdigest()[:16]}"
+    intro = list_intro(meta, label, stop, len(rows), past, len(progs), jobs)
+    with out.open("w", encoding="utf-8", newline="\n") as f:
+        f.write(render(rows, progs, label, Counter(), adjudication, intro=intro))
+    print(" ".join(f"{k}: {v}" for k, v in Counter(r["outcome"] for r in rows).items()),
+          f"({len(rows)} programs in the report, {past} past the stop, {time.perf_counter() - t0:.0f} s)")
+    print(f"report: {out}")
+    return 0
+
+
+def main_export(args: argparse.Namespace, heldout: Path) -> int:
+    """Write the lowest-id programs of one split of the frozen held-out list as a program list. Checks the
+    answer files' blob ids (not the decision code's: exporting decides nothing)."""
+    out = args.export_programs.resolve()
+    if out.exists() or out.is_relative_to(ROOT / "results") or args.limit < 1:
+        print("refused: --export-programs must be a new file outside results/, --limit at least 1")
+        return 1
+    record = json.loads(heldout.read_text(encoding="utf-8"))
+    rel = heldout.relative_to(ROOT).as_posix() if heldout.is_relative_to(ROOT) else str(heldout)
+    problems = check_manifest(record, rel) or check_frozen({**record, "code": {}})
+    if problems:
+        print("refused: the frozen held-out list or its answer files changed")
+        for p in problems:
+            print(" -", p)
+        return 1
+    files = [f for f in frozen_files(record) if f[1]["split"] == args.split]
+    progs, _ = programs(ROOT, files)
+    meta = {"population": f"the {args.limit} lowest-id distinct programs of the {args.split} saved answers in "
+                          f"{rel} (container smoke test; not a measurement)", "credit": ""}
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(program_lines(progs, args.limit, meta), encoding="utf-8", newline="\n")
+    print(f"wrote {min(args.limit, len(progs))} of {len(progs)} {args.split} programs: {out}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -768,6 +1065,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rows", type=Path, help="re-render saved rows (.jsonl) instead of running")
     ap.add_argument("--adjudication", type=Path,
                     help="JSON: program id -> {flag, verdict, truth, review} (ruling L2; flag = the flag id)")
+    ap.add_argument("--programs", type=Path, help="replay a program list (.jsonl) instead of the saved answers")
+    ap.add_argument("--stop-compared", type=int, help="program list: stop at the shortest prefix with N compared")
+    ap.add_argument("--resume", action="store_true", help="program list: continue the rows beside --out")
+    ap.add_argument("--export-programs", type=Path, help="write a program list of held-out programs (smoke test)")
+    ap.add_argument("--split", choices=("eval", "train"), default="eval", help="--export-programs: which split")
+    ap.add_argument("--limit", type=int, default=10, help="--export-programs: how many (lowest ids)")
     args = ap.parse_args(argv)
     if args.worker == "occt":
         occt_worker()
@@ -775,7 +1078,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.worker == "shim":
         shim_worker()
         return 0
+    if args.programs:
+        return main_list(args)
     heldout = args.heldout.resolve()
+    if args.export_programs:
+        return main_export(args, heldout)
     if args.freeze:
         if heldout.exists():
             print(f"refused: {heldout} exists; a frozen list is never rewritten")
