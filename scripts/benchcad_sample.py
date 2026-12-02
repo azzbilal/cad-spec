@@ -11,7 +11,7 @@ Rule (record: docs/experiments/benchcad-replay-sample.md):
    or the stem occurs more than once.
 2. Every kept stem gets the key sha256(SEED + stem) in hex; the order is the keys ascending (a tie,
    impossible in practice, breaks by stem).
-3. The replay walks this order and stops after the 3,000th compared program (written in the record);
+3. The replay walks this order and stops after the 3,688th compared program (the record's amendment of 2 December 2026);
    which programs are compared depends on the shim's refusals only, never on a flag.
 
     python scripts/benchcad_sample.py --out DIR   # network: writes DIR/order.txt and DIR/summary.json

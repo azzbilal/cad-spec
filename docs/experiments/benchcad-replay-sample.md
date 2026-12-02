@@ -97,3 +97,10 @@ BenchCAD gets its own line, apart from the saved-answer replay: a different popu
 programs written by a generator, not model answers), with fillets, revolves, sweeps and sketches the
 shim refuses, so its coverage is expected to be lower than run 1's and says nothing about model
 answers.
+
+## Amendment, 2 December 2026 (Bilal, before any BenchCAD program's code was read)
+
+The walk extends until 3,688 programs are compared, so that 0 flags can bring the two-sided 95%
+Clopper-Pearson upper end, the interval the report prints, under 0.1% (1 - 0.025^(1/3,688) = 0.09998%).
+In step 3 of the stopping rule, 3,000 is replaced by 3,688; everything else stands. The sections above
+keep their original text.

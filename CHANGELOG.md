@@ -11,7 +11,8 @@ Scores are only comparable within one scorer version
   pinned dataset revision and shard hashes, licence and credit, the
   exclusion rule (Fusion 360 Gallery, DeepCAD, untraced rows; 0 of 17,900
   excluded), a seeded order of every kept program, and a stopping rule at
-  3,000 compared programs, with the bounds 3,000 can and cannot support.
+  3,000 compared programs, amended the same day to 3,688 so the two-sided
+  95% interval can fall under 0.1% with 0 flags.
 - `scripts/benchcad_sample.py` builds the order from three metadata
   columns only (never the code); self-test `scripts/test_benchcad_sample.py`.
 
