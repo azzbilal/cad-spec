@@ -5,6 +5,38 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### Twin fixes after replay run 1 (`scripts/`; no package or scorer change)
+- Every twin defect listed in trust-check.md 9.11 is fixed or refused,
+  each with a hand-built test that failed on run 1's code (ruling D14;
+  status of every Codex finding in trust-check.md 9.12):
+  - the shim's delivered solid count is a sum over stack objects, as OCCT
+    counts its compound (the cause of run 1's 31 false flags);
+  - a cut, `cutThruAll`, `hole` or face query on an unfused stack whose
+    solids overlap or touch is refused; stacks that stand clear are kept;
+  - positional picks among the unordered solids of a boolean result
+    (`first`, `last`, `val`, indexing, `pop`) are refused; picks made
+    through iteration are not (open, 9.12);
+  - vertex deduplication uses an absolute 1e-9 mm;
+  - per-operation totals include decided calls of refused programs;
+  - an adjudication settles a flag only when it names that flag's id
+    (program id and discrepancy text); the report prints the id.
+- Codex review of PR #49 and its blind check, every finding fixed (status
+  in 9.12): a boolean result, or a cut or face query on an unfused stack,
+  is refused when its solids stand within twice the facet depth of the
+  run's largest circle (the meshes can stand clear while the true solids
+  overlap); the unordered mark survives a second `.solids()` and
+  `findSolid`; worker rlimits never exceed either inherited limit; worker
+  folders with read-only files are deleted, other rmtree failures no longer
+  end the run, and a folder that cannot be deleted is named on stderr and
+  in the report.
+- Every program now runs in fresh worker processes, each with its own
+  temporary folder (deleted afterwards) and a scrubbed environment (POSIX:
+  own session and rlimits). The worker timeout now includes the engine
+  import. This is not a sandbox; where third-party programs run is
+  open for Bilal (9.12).
+- Run 1 stays as recorded. The decision code changed, so run 1 is refused
+  on this code and re-renders from commit 2e06c4c.
+
 ### Saved-answer replay of the dual-engine check (`scripts/`; no package or scorer change)
 - New `scripts/cq_shim.py`: a manifold3d-backed stand-in for the part of
   CadQuery that plate answers use (design note 9.5). Each method mirrors

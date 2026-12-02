@@ -1417,6 +1417,68 @@ The rate is a statement about the 77% of held-out answers the twin could compare
 are not a random sample of all answers: programs the shim cannot model may behave
 differently. No real OCCT failure was found in this set.
 
+### 9.12 Twin fixes after run 1 (2 December 2026)
+
+Ruling D14 (Bilal, 2 December 2026): fix every twin defect listed in 9.11 on a new branch, tested only
+on hand-built cases, never on the 31 flagged answers or any saved answer, then measure on fresh
+programs (BenchCAD, on Bilal's word only). Branch `loop/twin-fixes`. Each new test failed on the code of
+run 1 before its fix. The expected values come from construction: box volumes, counts read from the
+program, and the flag id computed in the test from its definition.
+
+Status of every finding in the Codex review of PR #47 (L-023):
+
+| Finding | Status | Change | Hand-built test |
+|---|---|---|---|
+| P2 delivered solids of an unfused stack counted as their union | fixed | `answer_replay.shim_delivered` counts every solid of every stack object and adds volumes, as OCCT measures the compound `_result_topods` builds | two 10 x 10 x 4 boxes added without fusing, overlapping, touching or 10 mm apart: 2 solids, 800 mm3, at 256 and 1024 segments |
+| P2 a cut on an unfused stack unions the base first | fixed by refusal where the twin cannot follow OCCT | `cq_shim._separate_union`: a cut argument or a shape query (`cutThruAll`, `hole`, `Faces`, `Center`) on several solids is refused when the union holds fewer solids than its inputs (two of them overlap or touch); solids that stand clear are unioned as before. OCCT never merges stacked solids in a cut or a face query (a fuse merges them): in the blind check, two overlapping boxes cut by a 2 x 2 tool gave 3 solids and 584 mm3 in OCCT 7.9, which the shim does not model | overlapping and touching stacks: `cut`, `cutThruAll` and `findSolid().Faces()` refused; clear stack cut by a 2 x 2 x 10 tool: 784 mm3, 2 solids; `faces('>Z')` per stack object: 2 top faces at z = 2 |
+| P2 `.solids().first()` on an unordered result | partly fixed | `Solid.Solids()` and `Workplane.solids()` return an `_Unordered` list for a boolean result with several solids; a positional pick among several by `first`, `last`, `val`, `[i]`, slices or `pop` is refused, and `copy` keeps the mark; counting, summing and iterating stay allowed; `newObject` and `translate` keep the mark | a 20 x 4 x 4 bar cut into two 9 x 4 x 4 bars: `first`, `last`, `val`, `vals()[0]`, `val().Solids()[0]`, `vals().pop()`, `vals().copy()[0]` refused; size 2; summed volume 288 mm3; a stack (ordered) still picks its first box |
+| P2 per-operation totals drop decided calls of refused programs | fixed | `render` adds the decided calls of every row; refused programs stay out of the answer rate | one compared cut plus a refused program with a decided cut and fuse: "cut 0 flagged of 2, fuse 0 flagged of 1", rate 1 of 2 |
+| P3 vertex deduplication uses a relative tolerance | fixed | absolute 1e-9 mm (`rtol=0`) in `Wire.Vertices` and `Workplane.vertices` | an 8 x 8 construction rectangle centred at (1e6, 1e6): 4 vertices by both routes |
+| P2 adjudications bind to the program id only | fixed | an entry settles a flag only when its `flag` field equals `flag_id` (sha256 of program id and discrepancy text, 16 hex); the report prints the id | a bound entry settles; the same entry for another discrepancy, or without a flag id, stays pending |
+| P1 saved model code runs in persistent, unisolated workers | partly fixed | every program runs in fresh worker processes, each with its own temporary folder (working and temp directory, deleted afterwards; on Windows the deletion is retried until the dead process releases its handles) and a scrubbed environment; on POSIX its own session, killed whole, and rlimits the worker sets on itself before any model code (CPU time, file size, open files, address space as current size plus 4 GiB) | a program that marks the shim's `Workplane` class no longer changes the next program (it built a 3 mm cube instead of 2 mm on run 1's code); a program that writes a file leaves no folder behind |
+| P2 publish the evidence behind the 31 adjudications | fixed in PR #47 (2e06c4c) | `docs/experiments/answer-replay-run1/` | none (records) |
+
+Status of every finding in the Codex review of PR #49 (c849d4c, 2 December 2026; L-023). Each new test
+failed on c849d4c before its fix (the rlimit and undeleted-folder tests call functions that did not exist).
+A blind check of the first fix (be5d236) returned FIX; its defects are fixed in the next commit, and
+each of their tests failed on be5d236:
+
+| Finding | Status | Change | Hand-built test |
+|---|---|---|---|
+| P2 meshes of a stack can stand clear while the true solids overlap | fixed by refusal | `cq_shim._separate_union` also refuses unless every two solids of the stack stand more than twice the facet depth apart. The shim's only curves are circles meshed as inscribed n-gons, whose facets lie at most 2 r sin^2(pi / 2n) inside the circle; r is the largest circle meshed in the run. The bias is known, so it is refused, never folded into a tolerance (P27). The blind check found the same gap in a fuse (the two cylinders fused: OCCT 1 solid, the shim 2, a false flag), so every boolean result (`fuse`, `cut`, `cutThruAll`) whose pieces stand within twice the facet depth is refused too | two cylinders r = 10, 4 mm tall, axes 20 - 1e-4 mm apart along the direction pi/256: the meshes stand 20 (1 - cos(pi/256)) - 1e-4 = 1.406e-3 mm apart while the solids overlap by 1e-4 mm; the cut is refused. At 20 + 0.01 mm the cut gives two 256-gon prisms less the 2 x 2 x 4 tool. The same pair fused: refused at 20 - 1e-4 mm, two prisms at 20 + 0.01 mm |
+| P2 a second `.solids()` drops the unordered mark | fixed | `Workplane.solids()` keeps its input stack's mark, and `findSolid` on an unordered stack builds an unordered compound | on the two-bar split: `.solids().solids().first()` and `.solids().findSolid().Solids()[0]` refused; `.solids().solids()` still counts 2 |
+| P2 worker rlimits above the inherited hard limit stop the worker | fixed | `answer_replay._capped`: each limit is the smallest of the wanted value and both inherited limits, so a stricter launcher, soft or hard, stays stricter | the function on constructed limits: 256 under a hard 128 gives 128, under a soft 64 gives 64, under no limit 256. The POSIX call itself runs only on Linux (CI) |
+| P3 a worker folder that cannot be deleted is dropped in silence | fixed | `_remove_tree` makes read-only entries writable before unlinking them. Only a failed unlink or rmdir is retried; rmtree also reports failed `os.open`, `os.scandir` and `os.lstat` calls, which now raise their OSError instead of a TypeError that ended the run on POSIX (blind check). A folder still present after the 10 s of retries is named on stderr and in the report | a program that leaves a read-only file: its folder is deleted (it stayed on Windows before the fix); a remover made to fail: the folder is listed and the report names it; an rmtree failure reported for `os.open`, `os.scandir` or `os.lstat` raises PermissionError (on be5d236: a TypeError and two silent passes) |
+
+Still open, stated so the next run's claim does not overreach:
+- Isolation (P1). The workers are not a sandbox: they run as the user, can read what the user can read
+  and can reach the network, and on Windows there are no rlimits. That was acceptable for saved answers,
+  which already ran on this machine when the scorer built them. BenchCAD programs are third-party code:
+  where they run (the container of the Dockerfile, a Linux machine, or this one) is Bilal's decision
+  before the BenchCAD run.
+- Positional picks the mark does not follow: a pick made through iteration (unpacking `a, b = ...vals()`,
+  `next(iter(...))`, a loop with `break`, `list(...)[0]`), and a stack copied by `workplaneFromTagged` or
+  moved to another Workplane by `add`. In the blind check, seven such picks on asymmetric two- and
+  three-piece splits all agreed with OCCT, because OCCT's order happened to match the shim's. Such a pick can still choose another solid than OCCT: a false
+  flag, or an agreement only when the two solids give the same compared volumes and counts. The mark
+  does follow a second `.solids()` and `findSolid` (Codex review of PR #49).
+- The facet-depth refusal costs coverage: a boolean result, or a cut or face query on an unfused stack,
+  whose solids stand within twice the facet depth of the run's largest circle is refused (0.0015 mm for r = 10 and
+  0.15 mm for r = 1000 at 256 segments), even when the true solids stand clear.
+- The POSIX path (session kill, rlimits) has not run yet: it needs a Linux run of
+  `scripts/test_answer_replay.py` (CI) before the BenchCAD run.
+- `cq.Workplane().union(split_result)` is now refused with the positional-pick message: the shim takes
+  the first solid as the fuse argument, and OCCT's logged argument volume depends on its solid order.
+- The shim's other refusals and its coverage are unchanged.
+
+Consequences for the records. Run 1 stays as recorded: its rows, report and adjudication are not
+rewritten, and its adjudication file is not given flag ids. `scripts/answer_replay.py` and
+`scripts/cq_shim.py` are decision code frozen with run 1's list, so on this branch a run or a `--rows`
+re-render of run 1 is refused; run 1 re-renders from commit 2e06c4c. Every fresh worker imports its
+engine, so a run takes longer than run 1 (the self-test took about 2.5 times as long: 9.3 s on main and 23.8 to 25.3 s on this branch in the
+blind check, on this machine). A worker's timeout now includes its interpreter start and engine import. The next run needs its
+own frozen list (ruling D14: 5,000 seeded BenchCAD programs, committed before any is opened).
+
 ## Appendix: raw probe output (copied before the probes were deleted)
 
 Boolean probes (`probe_case.py`, one process per case; `done` from

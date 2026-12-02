@@ -10,7 +10,10 @@ Every expected value is a hand derivation, never a run of OCCT or of the shim it
 - face grouping: a plate drilled with four through holes has 10 faces (top, bottom, 4 sides, 4 bores);
 - selectors: ">Z", "<Z", "|Z", "#Z", "+Z" on a box; a key at a cluster boundary is refused;
 - the call log: a hole is one "cut", a union one "fuse", a thru-all cut one "dprism";
-- refusals: unsupported calls raise NotSupported, and model code cannot swallow it with `except Exception`.
+- refusals: unsupported calls raise NotSupported, and model code cannot swallow it with `except Exception`;
+- stacks (trust-check.md 9.12): a cut on stacked solids that overlap, touch, or stand within twice the
+  facet depth r (1 - cos(pi / n)) of each other is refused (the meshes can stand clear while the solids
+  overlap); positional picks among unordered solids are refused, through repeated selections too.
 
     python scripts/test_cq_shim.py
 """
@@ -166,9 +169,110 @@ def test_refusals() -> None:
     check("a refusal is recorded even if caught by a bare except", bool(cq.REFUSED), cq.REFUSED)
 
 
+def refused(code: str, what: str, case: str = "") -> None:
+    try:
+        run(code)
+        check(f"refused: {what} {case}", False, "no refusal")
+    except cq.NotSupported as exc:
+        check(f"refusal names the reason: {what} {case}", what in str(exc), str(exc))
+
+
+# Two boxes 10 x 10 x 4 added to one stack without fusing (trust-check.md 9.11). A is centred at x = 0;
+# B at x = 5 overlaps it, at x = 10 touches it on the face x = 5, at x = 20 stands 10 mm clear of it.
+STACK = 'cq.Workplane().box(10, 10, 4).add(cq.Workplane().center({x}, 0).box(10, 10, 4))'
+
+
+def test_unfused_stacks() -> None:
+    """Twin defects of PR #47's review (trust-check.md 9.11): a cut whose base is an unfused stack of
+    overlapping or touching solids is refused: OCCT never merges them (it splits overlapping argument
+    solids against each other), while a union first would (FP07: refuse, never guess). A stack of solids
+    that stand clear of each other is cut as before: union and per-solid cut give the same pieces."""
+    for x, how in ((5, "overlapping"), (10, "touching")):
+        refused(f"result = {STACK.format(x=x)}.cut(cq.Workplane().box(2, 2, 10))", "unfused stack", f"cut, {how}")
+        refused(f"w = {STACK.format(x=x)}\nresult = w.moveTo(0, 0).rect(2, 2).cutThruAll()", "unfused stack",
+                f"cutThruAll, {how}")
+        refused(f"w = {STACK.format(x=x)}\nf = w.findSolid().Faces()\nresult = w", "unfused stack",
+                f"faces of the stack's compound, {how}")
+        # faces() collects each stack object's faces, as CadQuery does: one top face per box at z = 2.
+        result, _ = run(f"result = {STACK.format(x=x)}.faces('>Z')")
+        check(f"faces per stack object, {how}: two top faces", result.size() == 2
+              and all(close(f.Center().z, 2.0) for f in result.vals()), result.size())
+    # Clear stack, a 2 x 2 x 10 tool through box A only: 2 x 400 - 2 x 2 x 4 = 784 mm3, still two solids.
+    result, log = run(f"result = {STACK.format(x=20)}.cut(cq.Workplane().box(2, 2, 10))")
+    check("clear stack: cut volume 784", close(volume(result), 784.0), volume(result))
+    check("clear stack: two solids", sum(len(s.parts) for s in result.vals()) == 2, result.vals())
+    check("clear stack: one cut logged", [e["kind"] for e in log] == ["cut"], log)
+
+
+def test_overlap_hidden_by_facets() -> None:
+    """Codex review of PR #49: two cylinders r = 10, 4 mm tall, axes 20 - 1e-4 mm apart, overlap by 1e-4 mm,
+    so OCCT splits them in a cut. Placed along the direction pi/N, each 256-gon shows the other a facet
+    midpoint at r cos(pi/N): the meshes stand 20 (1 - cos(pi/256)) - 1e-4 = 1.406e-3 mm apart, the union
+    keeps two solids and the count cannot see the overlap. The shim refuses a cut whose stack solids are
+    within twice the facet depth of the largest circle, 2 x 10 (1 - cos(pi/256)) = 1.506e-3 mm. At
+    20 + 0.01 mm the meshes stand over 0.01 mm apart and the cut goes ahead: two prisms less the tool."""
+    a = math.pi / N
+    stack = ("A = cq.Workplane().circle(10).extrude(4)\n"
+             "B = cq.Workplane().center({x!r}, {y!r}).circle(10).extrude(4)\n"
+             "w = A.add(B)\n")
+    tool = "result = w.cut(cq.Workplane().box(2, 2, 10))"
+    d = 20 - 1e-4
+    refused(stack.format(x=d * math.cos(a), y=d * math.sin(a)) + tool, "unfused stack", "overlap hidden by facets")
+    d = 20 + 0.01
+    result, _ = run(stack.format(x=d * math.cos(a), y=d * math.sin(a)) + tool)
+    want = 2 * area_n(10) * 4 - 2 * 2 * 4
+    check("clear cylinders: cut volume", close(volume(result), want), (volume(result), want))
+    # Blind check of PR #49: the same two cylinders fused. OCCT joins the overlapping pair into 1 solid;
+    # the meshes stay 2 pieces, so the shim refuses instead of flagging. Clear by 0.01 mm: 2 prisms.
+    fuse = ("A = cq.Workplane().circle(10).extrude(4)\n"
+            "result = A.union(cq.Workplane().center({x!r}, {y!r}).circle(10).extrude(4))")
+    d = 20 - 1e-4
+    refused(fuse.format(x=d * math.cos(a), y=d * math.sin(a)), "facet depth", "fuse of cylinders")
+    d = 20 + 0.01
+    result, _ = run(fuse.format(x=d * math.cos(a), y=d * math.sin(a)))
+    check("clear cylinders fused: two prisms", close(volume(result), 2 * area_n(10) * 4), volume(result))
+
+
+def test_unordered_positional_picks() -> None:
+    """A boolean result with several solids is unordered: OCCT's solid order is not reproduced, so a
+    positional pick among its solids is refused; counting, summing and iterating stay allowed. A slab
+    2 mm wide cut from the middle of a 20 x 4 x 4 bar leaves two bars 9 x 4 x 4 (2 x 144 = 288 mm3)."""
+    bar = 'cq.Workplane().box(20, 4, 4).cut(cq.Workplane().box(2, 10, 10))'
+    for pick in (".solids().first()", ".solids().last()", ".solids().val()"):
+        refused(f"result = {bar}{pick}", "unordered")
+    refused(f"s = {bar}.solids().vals()[0]\nresult = cq.Workplane().add(s)", "unordered")
+    refused(f"s = {bar}.val().Solids()[0]\nresult = cq.Workplane().add(s)", "unordered")
+    refused(f"s = {bar}.solids().vals().pop()\nresult = cq.Workplane().add(s)", "unordered")
+    refused(f"s = {bar}.solids().vals().copy()[0]\nresult = cq.Workplane().add(s)", "unordered")
+    # Codex review of PR #49: the mark survives a second selection and findSolid().
+    refused(f"result = {bar}.solids().solids().first()", "unordered")
+    refused(f"s = {bar}.solids().findSolid().Solids()[0]\nresult = cq.Workplane().add(s)", "unordered")
+    result, _ = run(f"result = {bar}.solids().solids()")
+    check("unordered: a second selection still counts two", result.size() == 2, result.size())
+    result, _ = run(f"w = {bar}.solids()\nn = w.size()\nresult = w")
+    check("unordered: two solids counted", result.size() == 2, result.size())
+    result, _ = run(f"v = sum(s.Volume() for s in {bar}.solids().vals())\nresult = cq.Workplane().box(1, 1, v)")
+    check("unordered: iteration sums 288", close(volume(result), 288.0), volume(result))
+    # A stack keeps CadQuery's order (one object per add), so first() picks the first box added.
+    result, _ = run(f"result = {STACK.format(x=20)}.solids().first()")
+    check("ordered stack: first() is box A", close(result.val().Center().x, 0.0), result.val().Center().x)
+
+
+def test_vertices_far_from_origin() -> None:
+    """Vertex deduplication is an absolute distance (1e-9 mm), so translating a sketch cannot merge
+    distinct corners: an 8 x 8 construction rectangle centred at (1e6, 1e6) has four vertices."""
+    for code in ('result = cq.Workplane().center(1e6, 1e6).rect(8, 8, forConstruction=True).vertices()',
+                 'result = cq.Workplane().center(1e6, 1e6).rect(8, 8, forConstruction=True)'
+                 '\nresult = cq.Workplane().newObject(result.val().Vertices())'):
+        result, _ = run(code)
+        check("four corners at 1e6", result.size() == 4, result.size())
+
+
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
-              test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals):
+              test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
+              test_unfused_stacks, test_overlap_hidden_by_facets, test_unordered_positional_picks,
+              test_vertices_far_from_origin):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run

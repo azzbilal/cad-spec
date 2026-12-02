@@ -14,15 +14,25 @@
   unresolved counted neither way, true flags in the denominator), the NOT FINAL upper bound while a flag
   is pending, coverage, and the per-operation secondary line. Expected numbers are set by the rows;
 - end to end: three synthetic programs through both worker processes (agree, OCCT failure, refusal) and
-  the report (LF only, no em dash).
+  the report (LF only, no em dash);
+- twin fixes after run 1 (trust-check.md 9.12): the shim's delivered solid count is a sum over the
+  stack's objects, as OCCT counts the solids of the compound it builds (two boxes 10 x 10 x 4 added
+  without fusing are 2 solids and 800 mm3 whether they overlap, touch or stand clear); decided calls of a
+  refused program reach the per-operation totals; an adjudication settles only the flag it reviewed
+  (program id and the discrepancy text); every program runs in fresh worker processes, so state one
+  program leaves behind cannot reach the next;
+- Codex review of PR #49: a worker folder holding a read-only file is deleted, a folder that cannot be
+  deleted is named in the report, and worker rlimits never exceed the inherited hard limit.
 
     python scripts/test_answer_replay.py
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -272,6 +282,9 @@ def test_render() -> None:
     adj = {by["p_false"]: {"verdict": "false flag", "truth": "exact volume 1000", "review": "blind checker"},
            by["p_unres"]: {"verdict": "unresolved", "truth": "SDF inconclusive", "review": "blind checker"},
            by["p_true"]: {"verdict": "true flag", "truth": "exact volume 990", "review": "blind checker"}}
+    for r in rows:
+        if r["pid"] in adj:
+            adj[r["pid"]]["flag"] = fingerprint(r["pid"], r["why"])
     text = ar.render(rows, progs, "list", ar.Counter(), adj)
     # Compared answers 3 + 2 + 1 + 4 = 10 of 15; false flags 2; unresolved 1 leaves 9 in the denominator.
     check("final headline: 2 false of 9", "| saved answer | 2 | 9 | 0.2222 |" in text, text)
@@ -282,7 +295,7 @@ def test_render() -> None:
     check("independence note", "come from 5 distinct programs (the largest carries 5 answers)" in text, text)
     # Clopper-Pearson of 2 in 9, from the beta quantiles (scipy.stats.beta.ppf, outside this code).
     check("interval is Clopper-Pearson of 2 in 9", "0.0281 to 0.6001" in text, text)
-    bare = {k: {"verdict": v["verdict"], "truth": None, "review": None} for k, v in adj.items()}
+    bare = {k: {**v, "truth": None, "review": None} for k, v in adj.items()}
     text2 = ar.render(rows, progs, "list", ar.Counter(), bare)
     check("a verdict without truth and review stays pending", "NOT FINAL: 3" in text2, text2)
     text = ar.render(rows, progs, "list", ar.Counter(), {})
@@ -310,8 +323,142 @@ def test_end_to_end() -> None:
     check("report counts the agreement", "| agree | 1 | 1 |" in text, text[:600])
 
 
+def fingerprint(pid: str, why: str) -> str:
+    """The flag id, computed here from its definition (sha256 of program id, newline, discrepancy text)."""
+    return hashlib.sha256(f"{pid}\n{why}".encode()).hexdigest()[:16]
+
+
+def test_delivered() -> None:
+    import cq_shim
+
+    for x, how in ((5, "overlapping"), (10, "touching"), (20, "clear")):
+        for n in (256, 1024):
+            cq_shim.set_level(n)
+            res = cq_shim.Workplane().box(10, 10, 4).add(cq_shim.Workplane().center(x, 0).box(10, 10, 4))
+            d = ar.shim_delivered(res)
+            check(f"delivered {how} at {n}: 2 solids, 800 mm3, no cavity",
+                  d["solids"] == 2 and abs(d["volume"] - 800.0) <= 1e-9 and d["cavities"] == 0, d)
+
+
+def test_render_fixes() -> None:
+    rows = [row("p_agree", "agree", 1, paired=True, calls=1, call_kinds={"cut": 1}, flagged_calls={}),
+            row("p_ref", "refused", 1, why="delivered volume: convergence ratio 1.5", paired=True, calls=2,
+                call_kinds={"cut": 1, "fuse": 1}, flagged_calls={}),
+            row("p_flag", "flag", 1, why="delivered solids 2 vs 1", paired=True, calls=0, call_kinds={},
+                flagged_calls={})]
+    progs = []
+    for r in rows:
+        p = ar.Program(r["pid"], "core")
+        p.answers.append({"file": "results/runs/x.jsonl", "spec_id": "s", "key": ["r", "L1", "s", "0", "0"]})
+        progs.append(p)
+        r["pid"] = p.pid
+    text = ar.render(rows, progs, "list", ar.Counter())
+    # One cut in the compared program, one cut and one fuse decided in the refused one.
+    check("per operation counts decided calls of refused programs", "cut 0 flagged of 2, fuse 0 flagged of 1"
+          in text, text)
+    check("the refused program stays out of the rate", "| saved answer | 1 | 2 | 0.5000 |" in text, text)
+    pid, why = rows[2]["pid"], rows[2]["why"]
+    good = {"verdict": "false flag", "truth": "exact volume", "review": "blind checker", "flag": fingerprint(pid, why)}
+    text = ar.render(rows, progs, "list", ar.Counter(), {pid: good})
+    check("a bound adjudication settles its flag", "Every flag is adjudicated" in text, text)
+    check("the report prints the flag id", fingerprint(pid, why) in text, text)
+    for name, d in (("another discrepancy", {**good, "flag": fingerprint(pid, "delivered solids 3 vs 1")}),
+                    ("no flag id", {k: v for k, v in good.items() if k != "flag"})):
+        text = ar.render(rows, progs, "list", ar.Counter(), {pid: d})
+        check(f"an adjudication with {name} stays pending", "NOT FINAL: 1" in text, text)
+
+
+# The shim worker leaves a mark on its own `Workplane` class; OCCT's worker never does. If the next program
+# ran in the same shim process it would see the mark and build a 3 mm cube instead of a 2 mm one.
+LEAK = ('import cadquery as cq\nif cq.__name__ != "cadquery":\n    cq.Workplane.replay_leak = 1\n'
+        'result = cq.Workplane().box(1, 1, 1)\n')
+SEE = ('import cadquery as cq\ns = 3 if getattr(cq.Workplane, "replay_leak", 0) else 2\n'
+       'result = cq.Workplane().box(s, s, s)\n')
+
+
+def test_fresh_workers() -> None:
+    progs = [ar.Program(LEAK, "core"), ar.Program(SEE, "core")]
+    rows = ar.run(progs, jobs=1)
+    check("fresh workers: the second program agrees", [r["outcome"] for r in rows] == ["agree", "agree"], rows)
+    # A program that leaves a file behind: the worker's folder is gone after close (Windows included).
+    junk = 'open("junk.txt", "w").write("x")\nimport cadquery as cq\nresult = cq.Workplane().box(1, 1, 1)\n'
+    for engine in ("occt", "shim"):
+        w = ar.Worker(engine)
+        r = w.run({"id": "j", "code": junk, "levels": [256]})
+        folder = w.tmp
+        w.close()
+        check(f"{engine} worker folder deleted after close", r.get("ok", True) and folder is not None
+              and not Path(folder).exists(), (r, folder))
+    # Codex review of PR #49: a read-only file left behind (Windows refuses to unlink it) is deleted too.
+    ro = ('import os, stat\nopen("ro.txt", "w").write("x")\nos.chmod("ro.txt", stat.S_IREAD)\n'
+          'import cadquery as cq\nresult = cq.Workplane().box(1, 1, 1)\n')
+    w = ar.Worker("shim")
+    r = w.run({"id": "ro", "code": ro, "levels": [256]})
+    folder = w.tmp
+    w.close()
+    check("read-only leftover: folder deleted", folder is not None and not Path(folder).exists(), (r, folder))
+
+
+def test_undeleted_folder_reported() -> None:
+    """A folder that cannot be deleted is named on stderr and in the report, never dropped in silence
+    (Codex review of PR #49). Deletion is made to fail by replacing the remover."""
+    saved = ar._remove_tree, ar.time.sleep
+    folder = ""
+    try:
+        folder = tempfile.mkdtemp(prefix="replay-test-")
+        ar._remove_tree = lambda path: None  # type: ignore[assignment]
+        ar.time.sleep = lambda s: None  # type: ignore[assignment]
+        w = ar.Worker("shim")
+        w.tmp = folder
+        w.close()
+        ar._remove_tree, ar.time.sleep = saved
+        check("undeleted folder listed", len(ar.LEFT_BEHIND) == 1 and ar.LEFT_BEHIND[0] == folder, ar.LEFT_BEHIND)
+        text = ar.render([], [], "test", ar.Counter())
+        check("undeleted folder in the report", folder in text, text[-300:])
+    finally:
+        ar._remove_tree, ar.time.sleep = saved
+        ar.LEFT_BEHIND.clear()
+        if folder:
+            shutil.rmtree(folder, ignore_errors=True)
+    # rmtree also reports a failed os.open, os.scandir or os.lstat (POSIX); the remover raises the OSError,
+    # which close() retries and then reports, never a TypeError that would end the run.
+    # The folder exists, so only the handler's own choice can raise.
+    real = ar.shutil.rmtree
+    there = tempfile.mkdtemp(prefix="replay-test-")
+    try:
+        for func in (ar.os.open, ar.os.scandir, ar.os.lstat):
+            def fake(path: str, onexc: Any = None, onerror: Any = None, f: Any = func) -> None:
+                onexc(f, path, PermissionError(13, "denied", path))
+            ar.shutil.rmtree = fake  # type: ignore[assignment]
+            try:
+                ar._remove_tree(there)
+                check(f"remover raises on {func.__name__}", False, "no error")
+            except PermissionError:
+                pass
+            except BaseException as exc:
+                check(f"remover raises the PermissionError on {func.__name__}", False, repr(exc))
+            finally:
+                ar.shutil.rmtree = real
+    finally:
+        shutil.rmtree(there, ignore_errors=True)
+
+
+def test_capped_limits() -> None:
+    """Worker rlimits never exceed either inherited limit (raising the hard one fails without privilege, and
+    a stricter launcher stays stricter; Codex review and blind check of PR #49). inf stands for
+    RLIM_INFINITY."""
+    inf = -1
+    cases = [((256, (128, 128)), (128, 128)), ((256, (64, 4096)), (64, 64)), ((256, (inf, inf)), (256, 256)),
+             ((256, (1024, 1024)), (256, 256)), ((256, (inf, 100)), (100, 100))]
+    for (want, inherited), expect in cases:
+        got = ar._capped(want, inherited, inf)
+        check(f"capped {want} under {inherited}", got == expect, got)
+
+
 def main() -> int:
-    for t in (test_compare, test_interval, test_programs, test_freeze, test_render, test_end_to_end):
+    for t in (test_compare, test_interval, test_programs, test_freeze, test_render, test_end_to_end,
+              test_delivered, test_render_fixes, test_fresh_workers, test_undeleted_folder_reported,
+              test_capped_limits):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run
