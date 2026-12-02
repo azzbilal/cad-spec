@@ -7,7 +7,11 @@ Every expected value comes from the rule's definition, never from a run of the c
   without the form, and both copies of a repeated stem are excluded with their reason; the kept stems
   come out in ascending key order, which the test sorts itself;
 - order_text(): one stem per line, LF only, a final newline;
-- the pinned source: 18 shards, each with a 64-hex sha256, at a 40-hex revision.
+- the pinned source: 18 shards, each with a 64-hex sha256, at a 40-hex revision;
+- program_list() on synthetic parquet shards (pyarrow): programs come out in the frozen order with their own
+  code and the CC-BY-4.0 credit; an order file with another sha256, an order missing a kept stem, a missing
+  shard and a changed shard are refused; the order sha256 pinned in the script is the record's and the
+  committed order file's.
 
     python scripts/test_benchcad_sample.py
 """
@@ -15,8 +19,10 @@ Every expected value comes from the rule's definition, never from a run of the c
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -83,8 +89,74 @@ def test_pinned_source() -> None:
     check("code column never read", "code" not in bs.COLUMNS, bs.COLUMNS)
 
 
+def write_shard(path: Path, rows: list[tuple[str, str, str]]) -> str:
+    """A parquet shard with the stem, family and code columns; returns its sha256 (hashlib, not the code
+    under test)."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.table({"stem": [r[0] for r in rows], "family": [r[1] for r in rows],
+                             "code": [r[2] for r in rows]}), path)
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_program_list() -> None:
+    """The program list: frozen order, pinned shards, every kept stem once, credit in the meta line."""
+    rows1 = [("bolt_000001_s7", "bolt", "result = 1\n"), ("deepcad_x_000002_s7", "deepcad_x", "result = 2\n")]
+    rows2 = [("nut_000003_s7", "nut", "result = 3\n"), ("washer_000004_s7", "washer", "result = 4\n")]
+    kept = ["bolt_000001_s7", "nut_000003_s7", "washer_000004_s7"]  # the DeepCAD row is excluded
+    order = sorted(kept, key=lambda s: hashlib.sha256((SEED + s).encode("utf-8")).hexdigest())
+    code = {r[0]: r[2] for r in rows1 + rows2}
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp) / "data"
+        shards = {"code_gen/data/a.parquet": write_shard(data / "code_gen/data/a.parquet", rows1),
+                  "code_gen/data/b.parquet": write_shard(data / "code_gen/data/b.parquet", rows2)}
+        order_path = Path(tmp) / "order.txt"
+        order_path.write_bytes("".join(s + "\n" for s in order).encode("utf-8"))
+        order_sha = hashlib.sha256(order_path.read_bytes()).hexdigest()
+        text = bs.program_list(data, order_path, shards, order_sha)
+        lines = [json.loads(x) for x in text.splitlines()]
+        meta = lines[0].get("meta", {})
+        check("meta: credit names the licence and revision", "CC-BY-4.0" in meta.get("credit", "")
+              and bs.REVISION in meta.get("credit", ""), meta)
+        check("meta: population says reference programs", "reference programs" in meta.get("population", ""), meta)
+        check("programs in the frozen order", [x["id"] for x in lines[1:]] == order, lines[1:])
+        check("each program's own code", all(x["code"] == code[x["id"]] for x in lines[1:]), lines[1:])
+        check("LF only", "\r" not in text)
+
+        def refused(name: str, *args: object) -> None:
+            try:
+                bs.program_list(*args)  # type: ignore[arg-type]
+                check(f"refused: {name}", False, "accepted")
+            except ValueError:
+                pass
+
+        refused("order file with another sha256", data, order_path, shards, "0" * 64)
+        bad_order = Path(tmp) / "short.txt"
+        bad_order.write_bytes("".join(s + "\n" for s in order[:2]).encode("utf-8"))
+        short_sha = hashlib.sha256(bad_order.read_bytes()).hexdigest()
+        refused("order missing a kept stem", data, bad_order, shards, short_sha)
+        refused("a shard missing", data, order_path, {**shards, "code_gen/data/c.parquet": "0" * 64}, order_sha)
+        with (data / "code_gen/data/b.parquet").open("ab") as f:
+            f.write(b"x")
+        refused("a shard changed", data, order_path, shards, order_sha)
+        check("shard problems name the shard", any("b.parquet" in x for x in bs.shard_problems(data, shards)),
+              bs.shard_problems(data, shards))
+
+
+def test_run_time_pins() -> None:
+    check("order sha256 is the record's", bs.ORDER_SHA256
+          == "c4a498e0cb8687aa17fc3d086c083b96add23eaf6e88e88ab9aed3976ad62fc1", bs.ORDER_SHA256)
+    check("the committed order file has it", hashlib.sha256(bs.ORDER_FILE.read_bytes()).hexdigest() == bs.ORDER_SHA256)
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "l.jsonl"
+        check("--programs without --data refused", bs.main(["--programs", str(out)]) == 1 and not out.exists())
+
+
 def main() -> int:
-    for t in (test_key, test_select, test_order_text, test_pinned_source):
+    for t in (test_key, test_select, test_order_text, test_pinned_source, test_program_list,
+              test_run_time_pins):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run

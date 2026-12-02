@@ -14,7 +14,17 @@ Rule (record: docs/experiments/benchcad-replay-sample.md):
 3. The replay walks this order and stops after the 3,688th compared program (the record's amendment of 2 December 2026);
    which programs are compared depends on the shim's refusals only, never on a flag.
 
+Run time (after the order was frozen, PR #50): `--download DIR` fetches the 18 shards on the host and
+keeps each only if its sha256 is the pinned one. `--programs LIST.jsonl --data DIR` needs no network
+(it runs in the container, docs: Dockerfile.benchcad): it checks every shard's sha256 again, rebuilds the
+order from the shards' own `stem` and `family` columns and requires it to equal the frozen order file
+byte for byte, then writes the program list `answer_replay.py --programs` reads: a meta line with the
+population and the CC-BY-4.0 credit, then {"id": stem, "code": code} in the frozen order. This is the
+first step that reads the `code` column.
+
     python scripts/benchcad_sample.py --out DIR   # network: writes DIR/order.txt and DIR/summary.json
+    python scripts/benchcad_sample.py --download DATA_DIR                      # network, host side
+    python scripts/benchcad_sample.py --programs LIST.jsonl --data DATA_DIR    # offline, in the container
 """
 
 from __future__ import annotations
@@ -54,6 +64,13 @@ SHARDS = {
     "code_gen/data/code_gen-00017-of-00018.parquet": "8b1a15b5d94990de539fd08c28ecb330e10b071175be28408a2d52800878f363",
 }
 COLUMNS = ("stem", "family", "standard")
+ROOT = Path(__file__).resolve().parents[1]
+ORDER_FILE = ROOT / "docs" / "experiments" / "benchcad-replay-sample-order.txt"
+ORDER_SHA256 = "c4a498e0cb8687aa17fc3d086c083b96add23eaf6e88e88ab9aed3976ad62fc1"  # the record, "The order"
+CREDIT = ("BenchCAD Authors, \"BenchCAD: A Comprehensive, Industry-Standard Benchmark for Programmatic CAD\", "
+          f"arXiv:2605.10865; dataset {REPO}, config code_gen, revision {REVISION}; CC-BY-4.0")
+POPULATION = ("BenchCAD code_gen reference programs (generator-written, not model answers) in the frozen order "
+              "of docs/experiments/benchcad-replay-sample.md; a different population from the saved-answer replay")
 THIRD_PARTY = re.compile(r"fusion|f360|deepcad", re.IGNORECASE)
 
 
@@ -121,10 +138,101 @@ def summary(rows: list[dict[str, Any]], kept: list[str], excluded: list[tuple[st
     }
 
 
-def main() -> int:
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def shard_problems(data: Path, shards: dict[str, str] | None = None) -> list[str]:
+    """Every pinned shard missing under `data`, or whose sha256 is not the pinned one."""
+    shards = SHARDS if shards is None else shards
+    problems = []
+    for name, want in shards.items():
+        path = data / name
+        if not path.is_file():
+            problems.append(f"{name}: missing")
+        elif (got := sha256_file(path)) != want:
+            problems.append(f"{name}: sha256 {got[:12]} is not the pinned {want[:12]}")
+    return problems
+
+
+def download(data: Path) -> list[str]:
+    """Fetch every shard at REVISION into `data` (host side, network). A shard is kept only when its sha256 is
+    the pinned one; a shard already present with that sha256 is not fetched again. Returns the problems."""
+    import shutil
+    import urllib.request
+
+    problems = []
+    for name, want in SHARDS.items():
+        path = data / name
+        if path.is_file() and sha256_file(path) == want:
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = path.with_name(path.name + ".part")
+        url = f"https://huggingface.co/datasets/{REPO}/resolve/{REVISION}/{name}"
+        with urllib.request.urlopen(url, timeout=120) as r, part.open("wb") as f:
+            shutil.copyfileobj(r, f, 1 << 20)
+        if (got := sha256_file(part)) != want:
+            part.unlink()
+            problems.append(f"{name}: downloaded sha256 {got[:12]} is not the pinned {want[:12]}; not kept")
+        else:
+            part.replace(path)
+    return problems
+
+
+def program_list(data: Path, order_path: Path = ORDER_FILE, shards: dict[str, str] | None = None,
+                 order_sha256: str = ORDER_SHA256) -> str:
+    """The program list for `answer_replay.py --programs` (offline). Refuses (ValueError) unless the order file
+    has the recorded sha256, every shard has its pinned sha256, and the order rebuilt from the shards' own
+    `stem` and `family` columns equals the order file byte for byte (so every stem is present once)."""
+    import pyarrow.parquet as pq
+
+    shards = SHARDS if shards is None else shards
+    order = order_path.read_bytes()
+    if hashlib.sha256(order).hexdigest() != order_sha256:
+        raise ValueError(f"{order_path.name}: sha256 is not the recorded {order_sha256[:12]}")
+    problems = shard_problems(data, shards)
+    if problems:
+        raise ValueError("; ".join(problems))
+    rows: list[dict[str, Any]] = []
+    for name in shards:
+        rows.extend(pq.read_table(data / name, columns=["stem", "family", "code"]).to_pylist())
+    kept, _ = select(rows)
+    if order_text(kept).encode("utf-8") != order:
+        raise ValueError("the order rebuilt from the shards differs from the frozen order file")
+    code = {str(r["stem"]): r["code"] for r in rows}  # stems are unique: select() excludes repeats
+    meta = {"population": POPULATION, "credit": CREDIT, "revision": REVISION, "order_sha256": order_sha256}
+    return "".join(json.dumps(r) + "\n" for r in [{"meta": meta}, *({"id": s, "code": code[s]} for s in kept)])
+
+
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--out", required=True, help="output folder (a temporary one for a check)")
-    a = ap.parse_args()
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--out", help="output folder for the order rebuild (a temporary one for a check)")
+    mode.add_argument("--download", type=Path, help="fetch the pinned shards into this folder (network)")
+    mode.add_argument("--programs", type=Path, help="write the program list here (offline; needs --data)")
+    ap.add_argument("--data", type=Path, help="folder holding the shards (as --download writes them)")
+    a = ap.parse_args(argv)
+    if a.download:
+        problems = download(a.download)
+        for p in problems:
+            print("refused:", p, file=sys.stderr)
+        return 1 if problems else 0
+    if a.programs:
+        if a.data is None or a.programs.exists():
+            print("refused: --programs needs --data and a path that does not exist yet", file=sys.stderr)
+            return 1
+        try:
+            text = program_list(a.data)
+        except ValueError as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 1
+        a.programs.write_text(text, encoding="utf-8", newline="\n")
+        print(f"wrote {text.count(chr(10)) - 1} programs in the frozen order: {a.programs}")
+        return 0
     rows = fetch()
     kept, excluded = select(rows)
     s = summary(rows, kept, excluded)
