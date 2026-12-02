@@ -39,6 +39,7 @@ REFUSED: list[str] = []
 SELECTIONS: list[str] = []  # a signature of every selection, compared across levels by the caller
 _FACE_IDS = [0]
 _SURFACES: dict[int, tuple[Any, ...]] = {}  # face id -> surface in the primitive's local frame
+_MAX_R = [0.0]          # largest circle radius meshed in this run (mm); set_level resets it
 
 
 class NotSupported(BaseException):
@@ -57,6 +58,7 @@ def set_level(n: int) -> None:
     REFUSED.clear()
     SELECTIONS.clear()
     _SURFACES.clear()
+    _MAX_R[0] = 0.0
 
 
 def _mf() -> Any:
@@ -243,6 +245,7 @@ class Loop:
     def points(self, n: int) -> list[tuple[float, float]]:
         if self.kind == "circle":
             cx, cy, r = self.data
+            _MAX_R[0] = max(_MAX_R[0], abs(float(r)))
             return _circle_points(cx, cy, r, n)
         return list(self.data)
 
@@ -325,6 +328,72 @@ def _solid_count(parts: list[Any]) -> int:
     return sum(sum(1 for c in p.decompose() if c.volume() > 0) for p in parts)
 
 
+def _facet_depth() -> float:
+    """How far a true surface can lie outside its mesh in this run: the only curves the shim meshes are
+    circles, each an inscribed SEGMENTS-gon whose facets sit at most r (1 - cos(pi / n)) = 2 r sin^2(pi / 2n)
+    inside the circle (written with the sine, which keeps its digits at large n)."""
+    return 2.0 * _MAX_R[0] * math.sin(math.pi / (2 * SEGMENTS)) ** 2
+
+
+def _refuse_close(comps: list[Any], what: str) -> None:
+    """Refuse when two solids' meshes stand within twice the facet depth of each other: the mesh can lie
+    up to the facet depth inside the true surface, so the true solids may overlap or touch there and OCCT
+    may join or split them where the meshes do not (Codex review and blind check of PR #49; P27: refuse a
+    known bias, never fold it into a tolerance)."""
+    depth = _facet_depth()
+    if depth <= 0 or len(comps) < 2:
+        return
+    for i, ci in enumerate(comps):
+        for cj in comps[i + 1:]:
+            if ci.min_gap(cj, 4 * depth) <= 2 * depth:
+                raise NotSupported(f"{what} whose solids stand within the mesh's facet depth of each other "
+                                   "(they may overlap)")
+
+
+def _separate_union(parts: list[Any], what: str) -> Any:
+    """One manifold for several solids, refused when two of them overlap or touch (trust-check.md 9.12).
+
+    In a cut or a face query OCCT never merges the solids of an unfused stack (a fuse does): the
+    compound's faces are every solid's faces, and a cut splits overlapping argument solids against each
+    other (two overlapping 10 x 10 x 4 boxes cut by a 2 x 2 tool give 3 solids in OCCT 7.9). A union
+    merges overlapping or touching solids and so builds another shape, and the shim does not model OCCT's
+    splitting (FP07: refuse, never guess). Solids that stand clear of each other lose nothing in the
+    union, which then holds as many solids as its inputs; any merge lowers that count. Meshes can stand
+    clear while the true solids overlap, by up to the facet depth of each (Codex review of PR #49: two
+    cylinders r = 10 overlapping by 1e-4 mm have meshes 1.4e-3 mm apart at 256 segments). Inscribed facets
+    are a one-sided bias, so the union is refused unless every two solids stand more than twice the facet
+    depth apart (`_refuse_close`)."""
+    if len(parts) == 1:
+        return parts[0]
+    m3 = _mf()
+    u = m3.Manifold.batch_boolean(parts, m3.OpType.Add)
+    if _solid_count([u]) != _solid_count(parts):
+        raise NotSupported(f"{what} on an unfused stack whose solids overlap or touch")
+    _refuse_close([c for p in parts for c in p.decompose() if c.volume() > 0], f"{what} on an unfused stack")
+    return u
+
+
+class _Unordered(list):  # type: ignore[type-arg]
+    """Solids of a boolean result: OCCT decides their order and the shim does not reproduce it, so a
+    positional pick among several is refused (Codex review of PR #47): indexing, slicing and `pop`, and
+    `copy` keeps the mark. Iterating, counting and summing are order free and stay allowed, so a pick made
+    through iteration (unpacking, `next(iter(...))`, a loop with `break`, `list(...)[0]`) is not refused
+    (trust-check.md 9.12, open)."""
+
+    def __getitem__(self, i: Any) -> Any:
+        if len(self) > 1:
+            raise NotSupported("positional pick among unordered solids (OCCT's solid order is not reproduced)")
+        return super().__getitem__(i)
+
+    def pop(self, i: Any = -1) -> Any:
+        if len(self) > 1:
+            raise NotSupported("positional pick among unordered solids (OCCT's solid order is not reproduced)")
+        return super().pop(i)
+
+    def copy(self) -> _Unordered:
+        return _Unordered(self)
+
+
 class Shape:
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__"):
@@ -343,16 +412,14 @@ class Solid(Shape):
     def ShapeType(self) -> str:  # noqa: N802
         return "Solid" if len(self.parts) == 1 else "Compound"
 
-    def manifold(self) -> Any:
-        if len(self.parts) == 1:
-            return self.parts[0]
-        return _mf().Manifold.compose(self.parts)
+    def manifold(self, what: str = "a shape query") -> Any:
+        return _separate_union(self.parts, what)
 
     def Volume(self) -> float:  # noqa: N802
         return _volume(self.parts)
 
     def Center(self) -> Vector:  # noqa: N802
-        return Vector(_centre_of_mass(self.manifold()))
+        return Vector(_centre_of_mass(self.manifold("Center")))
 
     def translate(self, vec: Any) -> Solid:
         d = _vec(vec)
@@ -362,19 +429,22 @@ class Solid(Shape):
         return self
 
     def Faces(self) -> list[Face]:  # noqa: N802
-        return _faces_of(self.manifold())
+        return _faces_of(self.manifold("faces"))
 
     def Solids(self) -> list[Solid]:  # noqa: N802
         out = []
         for p in self.parts:
             out.extend(Solid([c]) for c in p.decompose() if c.volume() > 0)
-        return out
+        return _Unordered(out) if not self.ordered and len(out) > 1 else out
 
     def _bool(self, kind: str, tools: list[Solid], args: list[Any] | None = None) -> Solid:
         """One `_bool_op` call: `args` are the argument operands (default: this shape), tools the rest."""
         m3 = _mf()
         a_parts = args if args is not None else self.parts
-        a = a_parts[0] if len(a_parts) == 1 else m3.Manifold.batch_boolean(a_parts, m3.OpType.Add)
+        if kind == "cut":
+            a = _separate_union(a_parts, "cut")
+        else:  # a fuse merges its arguments as OCCT does
+            a = a_parts[0] if len(a_parts) == 1 else m3.Manifold.batch_boolean(a_parts, m3.OpType.Add)
         tool_parts = [p for t in tools for p in t.parts]
         if kind == "fuse":
             r = m3.Manifold.batch_boolean([a, *tool_parts], m3.OpType.Add)
@@ -385,6 +455,7 @@ class Solid(Shape):
         comps = [c for c in r.decompose() if abs(c.volume()) > 0]
         if any(c.volume() < 0 for c in comps):
             raise NotSupported("enclosed cavity")
+        _refuse_close(comps, f"{kind} result")
         out = Solid([r] if len(comps) <= 1 else comps, ordered=len(comps) <= 1)
         entry = {"kind": kind, "va": _volume(a_parts), "vt": _volume(tool_parts), "vr": r.volume(),
                  "solids": _solid_count([r])}
@@ -418,6 +489,7 @@ def _compound_fuse(c: Solid) -> Solid:
     if not c.ordered:
         LOG.append({"kind": "fuse", "unpaired": "first child of an unordered compound"})
         r = _mf().Manifold.batch_boolean(c.parts, _mf().OpType.Add)
+        _refuse_close([p for p in r.decompose() if p.volume() > 0], "fuse result")
         return Solid([r])
     return c._bool("fuse", [Solid(c.parts[1:])], args=c.parts[:1])
 
@@ -565,7 +637,7 @@ class Wire(Shape):
         out: list[Vertex] = []
         for x, y in self.loop.data:
             p = self.plane.to_world((x, y, 0.0))
-            if not any(np.allclose(p, q.p, atol=1e-9) for q in out):
+            if not any(np.allclose(p, q.p, rtol=0.0, atol=1e-9) for q in out):  # absolute: 1e-9 mm
                 out.append(Vertex(p))
         return out
 
@@ -668,7 +740,7 @@ class Workplane:
         ns = Workplane.__new__(Workplane)
         ns.plane = self.plane.copy()
         ns.parent = self
-        ns.objects = list(objs)
+        ns.objects = _Unordered(objs) if isinstance(objs, _Unordered) else list(objs)
         ns.ctx = self.ctx
         return ns
 
@@ -739,7 +811,8 @@ class Workplane:
             if found:
                 if len(found) == 1:
                     return found[0]
-                ordered = all(o.ordered for o in node.objects if isinstance(o, Solid))
+                ordered = not isinstance(node.objects, _Unordered) and all(
+                    o.ordered for o in node.objects if isinstance(o, Solid))
                 return Solid([p for s in found for p in s.parts], ordered=ordered and len(found) == len(
                     [o for o in node.objects if isinstance(o, Solid)]))
             node = node.parent
@@ -756,10 +829,13 @@ class Workplane:
         if selector is not None:
             raise NotSupported("solids(selector)")
         out: list[Any] = []
+        unordered = isinstance(self.objects, _Unordered)  # a second selection keeps the mark (Codex, PR #49)
         for o in self.objects:
             if isinstance(o, Solid):
-                out.extend(o.Solids())
-        return self.newObject(out)
+                kids = o.Solids()
+                unordered = unordered or isinstance(kids, _Unordered)
+                out.extend(kids)
+        return self.newObject(_Unordered(out) if unordered else out)
 
     # -- points -----------------------------------------------------------------
     def _points(self) -> list[np.ndarray]:
@@ -906,7 +982,7 @@ class Workplane:
         for o in src.objects:
             if isinstance(o, Wire):
                 for v in o.Vertices():
-                    if not any(np.allclose(v.p, q.p, atol=1e-9) for q in out):
+                    if not any(np.allclose(v.p, q.p, rtol=0.0, atol=1e-9) for q in out):  # absolute: 1e-9 mm
                         out.append(v)
             elif isinstance(o, (Solid, Face)):
                 raise NotSupported("vertices of a face or solid")
@@ -1039,13 +1115,14 @@ class Workplane:
             raise NotSupported("cutThruAll(taper/clean)")
         solid = self.findSolid()
         plane, loops = self._pending_faces()
-        m = solid.manifold()
+        m = solid.manifold("cutThruAll")
         lo, hi = np.array(m.bounding_box()[:3]), np.array(m.bounding_box()[3:])
         reach = float(np.linalg.norm(hi - lo)) + float(np.linalg.norm(plane.origin - (lo + hi) / 2)) + 1.0
         tool = _placed(_prism(loops, -reach, reach, SEGMENTS), plane, plane.origin)
         r = m - tool
         LOG.append({"kind": "dprism", "va": solid.Volume(), "vr": r.volume(), "solids": _solid_count([r])})
         comps = [c for c in r.decompose() if abs(c.volume()) > 0]
+        _refuse_close(comps, "cutThruAll result")
         return self.newObject([Solid([r] if len(comps) <= 1 else comps, ordered=len(comps) <= 1)])
 
     def hole(self, diameter: float, depth: Any = None, clean: bool = True) -> Workplane:
@@ -1053,7 +1130,7 @@ class Workplane:
             raise NotSupported("hole(clean=False)")
         solid = self.findSolid()
         if depth is None:
-            m = solid.manifold()
+            m = solid.manifold("hole")
             bb = m.bounding_box()
             depth = float(np.linalg.norm(np.array(bb[3:]) - np.array(bb[:3])))
         local = _prism([Loop("circle", (0.0, 0.0, diameter / 2.0))], -float(depth), 0.0, SEGMENTS)
@@ -1063,7 +1140,8 @@ class Workplane:
     def translate(self, vec: Any) -> Workplane:
         if any(not isinstance(o, Solid) for o in self.objects):
             raise NotSupported("translate of a selection that is not solids")
-        return self.newObject([o.translate(vec) for o in self.objects])
+        moved = [o.translate(vec) for o in self.objects]
+        return self.newObject(_Unordered(moved) if isinstance(self.objects, _Unordered) else moved)
 
     def union(self, toUnion: Any = None, clean: bool = True, glue: bool = False, tol: Any = None) -> Workplane:  # noqa: N803
         if clean is not True or glue or tol:
