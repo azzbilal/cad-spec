@@ -5,6 +5,30 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### BenchCAD replay container (`scripts/`, new Docker file; no package or scorer change; nothing built or run)
+- `scripts/answer_replay.py --programs LIST.jsonl` replays a program list
+  ({"id", "code"} per line, optional meta line with population and credit)
+  instead of the saved answers: each program one unit under its own id, in
+  list order, no git and no held-out list needed. `--stop-compared N` is
+  the BenchCAD record's stopping rule (the shortest prefix holding N
+  compared programs, the same for any `--jobs`); rows are appended as
+  programs finish and `--resume` continues them without re-running a
+  finished program. The report has its own header (population, credit,
+  stopping rule, the bound the interval quotes). `--export-programs`
+  writes the lowest-id dev or train programs of the frozen held-out list
+  in that format, for the container's smoke test. The comparison rule and
+  the workers are unchanged.
+- `scripts/benchcad_sample.py --download DIR` fetches the pinned shards
+  (host, network; each kept only at its pinned sha256); `--programs LIST
+  --data DIR` builds the program list offline, after checking every shard
+  and rebuilding the frozen order byte for byte.
+- `Dockerfile.benchcad` (with its own `.dockerignore`: only named files
+  enter the build context, never `results/`) and `scripts/benchcad_docker.py`,
+  which holds the lockdown flags (no network, data read-only, 8 GB memory
+  and swap cap, read-only root, capabilities dropped) and prints the
+  command unless `--execute` is given. Self-tests
+  `scripts/test_benchcad_docker.py` and new cases in
+  `scripts/test_answer_replay.py` and `scripts/test_benchcad_sample.py`.
 
 ### BenchCAD sample rule (record and `scripts/`; no package or scorer change)
 - `docs/experiments/benchcad-replay-sample.md` registers the BenchCAD
