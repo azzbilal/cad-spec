@@ -74,7 +74,7 @@ Guard: scripts/dual_engine_probe.py and its self-test (CI); D9 keeps it log-only
 ## L-014 [evaluation, held-out] Zero false flags after a fix on the same parts is not evidence
 Cause: the fix was fitted to the parts it was then scored on (trust-check.md 9.3).
 Fix: freeze a held-out list by file hash and commit it before the first run (ruling L1).
-Guard: none (active trap) until the frozen list is committed with the answer replay.
+Guard: scripts/answer_replay.py refuses a run unless the list is committed, unchanged and matches every blob (check_manifest, check_frozen; self-test).
 
 ## L-015 [topology, euler] Euler characteristic gave 27 false flags
 Cause: V - E + 2F - L over all wires undercounts by 1 per tangency (wires sharing a vertex bound one hole).
@@ -99,7 +99,7 @@ Guard: CLAUDE.md rules 3 and 8.
 ## L-019 [manifold3d, numpy] manifold3d Mesh64 rejects views and mismatched dtypes
 Cause: Mesh64 needs owned float64 arrays and a uint64 face_id; numpy views fail.
 Fix: pass `np.array(..., copy=True)` copies with the right dtypes.
-Guard: none (active trap) until test_cq_shim.py (branch loop/answer-replay) is merged.
+Guard: scripts/test_cq_shim.py in CI (merged in #47) builds every shim primitive through Mesh64.
 
 ## L-020 [git, workshop] Untracking NOW.md makes checkouts overwrite or delete it
 Cause: branches that still track .workshop/NOW.md write it on checkout and delete it when you leave them.
@@ -114,4 +114,9 @@ Guard: CLAUDE.md rule 7; scripts/check_workshop_notes.py for the notes.
 ## L-022 [gh, pr] A PR opened with a stale body after the body-file write failed
 Cause: the write of the body file and `gh pr create --body-file` ran in one parallel batch; the write failed, the PR used the old file.
 Fix: write the body file, confirm it, then push and create in a later step; `gh pr edit N --body-file` repairs it.
+Guard: none (active trap).
+
+## L-023 [review, codex, pr] A Codex finding was planned, then dropped without a record
+Cause: round-1 findings were triaged in my head; the delivered-stack count fix was left out of the patch, unlisted, and caused all 31 replay false flags (PR #47).
+Fix: before a PR opens, record every Codex finding with a status, fixed (commit) or rejected (reason), in .workshop/reviews/ and the PR body.
 Guard: none (active trap).
