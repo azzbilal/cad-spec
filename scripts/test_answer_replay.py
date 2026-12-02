@@ -14,13 +14,20 @@
   unresolved counted neither way, true flags in the denominator), the NOT FINAL upper bound while a flag
   is pending, coverage, and the per-operation secondary line. Expected numbers are set by the rows;
 - end to end: three synthetic programs through both worker processes (agree, OCCT failure, refusal) and
-  the report (LF only, no em dash).
+  the report (LF only, no em dash);
+- twin fixes after run 1 (trust-check.md 9.12): the shim's delivered solid count is a sum over the
+  stack's objects, as OCCT counts the solids of the compound it builds (two boxes 10 x 10 x 4 added
+  without fusing are 2 solids and 800 mm3 whether they overlap, touch or stand clear); decided calls of a
+  refused program reach the per-operation totals; an adjudication settles only the flag it reviewed
+  (program id and the discrepancy text); every program runs in fresh worker processes, so state one
+  program leaves behind cannot reach the next.
 
     python scripts/test_answer_replay.py
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import subprocess
@@ -272,6 +279,9 @@ def test_render() -> None:
     adj = {by["p_false"]: {"verdict": "false flag", "truth": "exact volume 1000", "review": "blind checker"},
            by["p_unres"]: {"verdict": "unresolved", "truth": "SDF inconclusive", "review": "blind checker"},
            by["p_true"]: {"verdict": "true flag", "truth": "exact volume 990", "review": "blind checker"}}
+    for r in rows:
+        if r["pid"] in adj:
+            adj[r["pid"]]["flag"] = fingerprint(r["pid"], r["why"])
     text = ar.render(rows, progs, "list", ar.Counter(), adj)
     # Compared answers 3 + 2 + 1 + 4 = 10 of 15; false flags 2; unresolved 1 leaves 9 in the denominator.
     check("final headline: 2 false of 9", "| saved answer | 2 | 9 | 0.2222 |" in text, text)
@@ -282,7 +292,7 @@ def test_render() -> None:
     check("independence note", "come from 5 distinct programs (the largest carries 5 answers)" in text, text)
     # Clopper-Pearson of 2 in 9, from the beta quantiles (scipy.stats.beta.ppf, outside this code).
     check("interval is Clopper-Pearson of 2 in 9", "0.0281 to 0.6001" in text, text)
-    bare = {k: {"verdict": v["verdict"], "truth": None, "review": None} for k, v in adj.items()}
+    bare = {k: {**v, "truth": None, "review": None} for k, v in adj.items()}
     text2 = ar.render(rows, progs, "list", ar.Counter(), bare)
     check("a verdict without truth and review stays pending", "NOT FINAL: 3" in text2, text2)
     text = ar.render(rows, progs, "list", ar.Counter(), {})
@@ -310,8 +320,68 @@ def test_end_to_end() -> None:
     check("report counts the agreement", "| agree | 1 | 1 |" in text, text[:600])
 
 
+def fingerprint(pid: str, why: str) -> str:
+    """The flag id, computed here from its definition (sha256 of program id, newline, discrepancy text)."""
+    return hashlib.sha256(f"{pid}\n{why}".encode()).hexdigest()[:16]
+
+
+def test_delivered() -> None:
+    import cq_shim
+
+    for x, how in ((5, "overlapping"), (10, "touching"), (20, "clear")):
+        for n in (256, 1024):
+            cq_shim.set_level(n)
+            res = cq_shim.Workplane().box(10, 10, 4).add(cq_shim.Workplane().center(x, 0).box(10, 10, 4))
+            d = ar.shim_delivered(res)
+            check(f"delivered {how} at {n}: 2 solids, 800 mm3, no cavity",
+                  d["solids"] == 2 and abs(d["volume"] - 800.0) <= 1e-9 and d["cavities"] == 0, d)
+
+
+def test_render_fixes() -> None:
+    rows = [row("p_agree", "agree", 1, paired=True, calls=1, call_kinds={"cut": 1}, flagged_calls={}),
+            row("p_ref", "refused", 1, why="delivered volume: convergence ratio 1.5", paired=True, calls=2,
+                call_kinds={"cut": 1, "fuse": 1}, flagged_calls={}),
+            row("p_flag", "flag", 1, why="delivered solids 2 vs 1", paired=True, calls=0, call_kinds={},
+                flagged_calls={})]
+    progs = []
+    for r in rows:
+        p = ar.Program(r["pid"], "core")
+        p.answers.append({"file": "results/runs/x.jsonl", "spec_id": "s", "key": ["r", "L1", "s", "0", "0"]})
+        progs.append(p)
+        r["pid"] = p.pid
+    text = ar.render(rows, progs, "list", ar.Counter())
+    # One cut in the compared program, one cut and one fuse decided in the refused one.
+    check("per operation counts decided calls of refused programs", "cut 0 flagged of 2, fuse 0 flagged of 1"
+          in text, text)
+    check("the refused program stays out of the rate", "| saved answer | 1 | 2 | 0.5000 |" in text, text)
+    pid, why = rows[2]["pid"], rows[2]["why"]
+    good = {"verdict": "false flag", "truth": "exact volume", "review": "blind checker", "flag": fingerprint(pid, why)}
+    text = ar.render(rows, progs, "list", ar.Counter(), {pid: good})
+    check("a bound adjudication settles its flag", "Every flag is adjudicated" in text, text)
+    check("the report prints the flag id", fingerprint(pid, why) in text, text)
+    for name, d in (("another discrepancy", {**good, "flag": fingerprint(pid, "delivered solids 3 vs 1")}),
+                    ("no flag id", {k: v for k, v in good.items() if k != "flag"})):
+        text = ar.render(rows, progs, "list", ar.Counter(), {pid: d})
+        check(f"an adjudication with {name} stays pending", "NOT FINAL: 1" in text, text)
+
+
+# The shim worker leaves a mark on its own `Workplane` class; OCCT's worker never does. If the next program
+# ran in the same shim process it would see the mark and build a 3 mm cube instead of a 2 mm one.
+LEAK = ('import cadquery as cq\nif cq.__name__ != "cadquery":\n    cq.Workplane.replay_leak = 1\n'
+        'result = cq.Workplane().box(1, 1, 1)\n')
+SEE = ('import cadquery as cq\ns = 3 if getattr(cq.Workplane, "replay_leak", 0) else 2\n'
+       'result = cq.Workplane().box(s, s, s)\n')
+
+
+def test_fresh_workers() -> None:
+    progs = [ar.Program(LEAK, "core"), ar.Program(SEE, "core")]
+    rows = ar.run(progs, jobs=1)
+    check("fresh workers: the second program agrees", [r["outcome"] for r in rows] == ["agree", "agree"], rows)
+
+
 def main() -> int:
-    for t in (test_compare, test_interval, test_programs, test_freeze, test_render, test_end_to_end):
+    for t in (test_compare, test_interval, test_programs, test_freeze, test_render, test_end_to_end,
+              test_delivered, test_render_fixes, test_fresh_workers):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run

@@ -26,15 +26,21 @@ refusal. Calls are paired by index when both engines logged the same kinds in th
 lists differ, only the delivered shape is compared (the probe has the construction and never meets this
 case). A refusal is never counted as agreement.
 
-Trust: the workers run saved model code in plain subprocesses (no sandbox on Windows). Every program in
-the list already ran on this machine when the scorer built it (`reuse` mode), so the replay adds no new
-code; it is still model code, and the run belongs on a machine where that is acceptable.
+Trust: every program runs in two fresh worker processes (one per engine) that exit after it, so nothing a
+program leaves in Python state reaches the next one. Each worker gets its own temporary folder (working
+and temp directory, deleted afterwards) and a scrubbed environment; on POSIX also its own session (killed
+whole) and rlimits on CPU time, file size, open files and address space. That is not a sandbox: a worker
+runs as the user, can read what the user can read and can reach the network. Saved answers already ran on
+this machine when the scorer built them (`reuse` mode); third-party programs did not, and belong in a
+container or on a disposable machine (trust-check.md 9.12).
 
 Counting (rulings L2 and L3): a flag is a false flag only when a third truth (an exact volume or an SDF)
 and a blind-checker review say the answer's shape is right; a flag that cannot be settled is unresolved,
 reported on its own line and counted neither way. The headline is the false-flag rate per saved answer
 with its exact 95% Clopper-Pearson interval; per-operation counts are a secondary line. Adjudications are
-read from a JSON file (`--adjudication`); until every flag has one, the headline says it is not final.
+read from a JSON file (`--adjudication`), keyed by program id; an entry settles a flag only when its
+`flag` field is that flag's id (`flag_id`: the program id and the discrepancy text), so a review of one
+discrepancy never settles another. Until every flag has one, the headline says it is not final.
 
     python scripts/answer_replay.py --freeze                 # once, before the first run; never rewritten
     python scripts/answer_replay.py --out FILE.md --jobs 4   # the run (report, plus FILE.jsonl rows)
@@ -49,6 +55,7 @@ import json
 import math
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -286,13 +293,42 @@ def occt_worker() -> None:
         out.flush()
 
 
+def shim_delivered(res: Any) -> dict[str, Any]:
+    """The shim's delivered shape, measured as OCCT measures the compound `_result_topods` builds from the
+    stack: every solid of every stack object counts, overlapping or not, and volumes add. Run 1 composed the
+    stack into one manifold and counted its union, the cause of all 31 false flags (trust-check.md 9.11)."""
+    import cq_shim
+    from dual_engine_probe import mtopo
+
+    items = res.vals() if isinstance(res, cq_shim.Workplane) else [res]
+    solids = [o for o in items if isinstance(o, cq_shim.Solid)]
+    if not solids or any(isinstance(o, cq_shim.Shape) and not isinstance(o, cq_shim.Solid) for o in items):
+        raise cq_shim.NotSupported("delivered shape is not solids only")
+    parts = [p for s in solids for p in s.parts]
+    topo = [mtopo(p) for p in parts]
+    return {"volume": float(sum(p.volume() for p in parts)), "solids": sum(t[0] for t in topo),
+            "cavities": sum(t[1] for t in topo), "euler": sum(t[2] for t in topo)}
+
+
+def _posix_limits(cpu_s: int) -> Any:
+    """rlimits for a POSIX worker (the scorer's fork mode sets the same kinds, measure.py)."""
+    def apply() -> None:
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu_s, cpu_s))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (64 << 20, 64 << 20))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
+        if sys.platform.startswith("linux"):
+            resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30))
+    return apply
+
+
 def shim_worker() -> None:
     _quiet_crash_dialogs()
     import io
     import types
 
     import cq_shim
-    from dual_engine_probe import mtopo
 
     sys.modules["cadquery"] = cq_shim  # type: ignore[assignment]
     blocked = types.ModuleType("OCP")
@@ -314,17 +350,7 @@ def shim_worker() -> None:
             sys.stdout = io.StringIO()
             try:
                 exec(compile(job["code"], "<model>", "exec"), ns)
-                res = ns.get("result")
-                items = res.vals() if isinstance(res, cq_shim.Workplane) else [res]
-                solids = [o for o in items if isinstance(o, cq_shim.Solid)]
-                if not solids or any(isinstance(o, cq_shim.Shape) and not isinstance(o, cq_shim.Solid)
-                                     for o in items):
-                    raise cq_shim.NotSupported("delivered shape is not solids only")
-                parts = [p for s in solids for p in s.parts]
-                m = parts[0] if len(parts) == 1 else cq_shim._mf().Manifold.compose(parts)
-                s_, c_, e_ = mtopo(m)
-                lev.update({"ok": True, "volume": float(sum(p.volume() for p in parts)), "solids": s_,
-                            "cavities": c_, "euler": e_})
+                lev.update({"ok": True, **shim_delivered(ns.get("result"))})
             except cq_shim.NotSupported as exc:
                 lev.update({"ok": False, "refused": str(exc)})
             except BaseException as exc:
@@ -344,22 +370,29 @@ def shim_worker() -> None:
 
 
 class Worker:
-    """A persistent child process; a job that exceeds its timeout kills and restarts the child."""
+    """A child process with its own temporary folder; `run` starts it on demand, `close` kills it and
+    deletes the folder. `run()` below uses a fresh pair of workers for every program."""
 
     def __init__(self, engine: str) -> None:
         self.engine = engine
         self.proc: subprocess.Popen[str] | None = None
         self.lines: queue.Queue[str | None] = queue.Queue()
+        self.tmp: str | None = None
 
     def _start(self) -> None:
+        self.tmp = tempfile.mkdtemp(prefix=f"replay-{self.engine}-")
         keep = ("PATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR",
                 "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS", "LANG", "LC_ALL", "HOME", "USERPROFILE",
                 "LOCALAPPDATA", "APPDATA", "VIRTUAL_ENV")
         env = {**{k: v for k, v in os.environ.items() if k.upper() in keep}, "PYTHONIOENCODING": "utf-8",
-               "PYTHONPATH": os.pathsep.join([str(ROOT / "environments" / "cad_spec"), str(ROOT / "scripts")])}
+               "PYTHONPATH": os.pathsep.join([str(ROOT / "environments" / "cad_spec"), str(ROOT / "scripts")]),
+               "TEMP": self.tmp, "TMP": self.tmp, "TMPDIR": self.tmp}
+        posix: dict[str, Any] = {}
+        if os.name == "posix":
+            posix = {"start_new_session": True, "preexec_fn": _posix_limits(int(TIMEOUT_S[self.engine]) + 30)}
         self.proc = subprocess.Popen([sys.executable, __file__, "--worker", self.engine], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-                                     encoding="utf-8", env=env, cwd=tempfile.gettempdir())
+                                     encoding="utf-8", env=env, cwd=self.tmp, **posix)
         self.lines = queue.Queue()
         stdout = self.proc.stdout
         assert stdout is not None
@@ -390,9 +423,18 @@ class Worker:
 
     def close(self) -> None:
         if self.proc is not None:
+            if os.name == "posix":
+                import contextlib
+                import signal
+
+                with contextlib.suppress(OSError):  # the whole session, descendants included
+                    os.killpg(self.proc.pid, signal.SIGKILL)
             self.proc.kill()
             self.proc.wait()
             self.proc = None
+        if self.tmp is not None:
+            shutil.rmtree(self.tmp, ignore_errors=True)
+            self.tmp = None
 
 
 # --------------------------------------------------------------------------
@@ -545,28 +587,26 @@ def clopper_pearson(k: int, n: int, conf: float = 0.95) -> tuple[float, float]:
 def run(progs: list[Program], jobs: int, levels: tuple[int, ...] = LEVELS) -> list[dict[str, Any]]:
     from concurrent.futures import ThreadPoolExecutor
 
-    pool: queue.Queue[tuple[Worker, Worker]] = queue.Queue()
-    for _ in range(jobs):
-        pool.put((Worker("occt"), Worker("shim")))
-
     def one(p: Program) -> dict[str, Any]:
-        wo, ws = pool.get()
+        wo, ws = Worker("occt"), Worker("shim")  # fresh processes: no state survives into the next program
         try:
             occt = wo.run({"id": p.pid, "code": p.code})
             shim = ws.run({"id": p.pid, "code": p.code, "levels": list(levels)}) if occt.get("ok") else {}
         finally:
-            pool.put((wo, ws))
+            wo.close()
+            ws.close()
         res = compare(occt, shim)
         return {"pid": p.pid, "tier": p.tier, "answers": len(p.answers), **res,
                 "occt_seconds": occt.get("seconds"), "shim_seconds": shim.get("seconds")}
 
-    try:
-        with ThreadPoolExecutor(jobs) as ex:
-            return list(ex.map(one, progs))
-    finally:
-        while not pool.empty():
-            for w in pool.get():
-                w.close()
+    with ThreadPoolExecutor(jobs) as ex:
+        return list(ex.map(one, progs))
+
+
+def flag_id(row: dict[str, Any]) -> str:
+    """The id of one flag: the program and the discrepancy text. An adjudication names it in its `flag`
+    field, so a review settles only the discrepancy it reviewed (Codex review of PR #47)."""
+    return hashlib.sha256(f"{row['pid']}\n{row['why']}".encode()).hexdigest()[:16]
 
 
 def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped: Counter[str],
@@ -581,13 +621,15 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
 
     compared = [r for r in rows if r["outcome"] in ("agree", "flag")]
     flags = [r for r in compared if r["outcome"] == "flag"]
-    def settled(d: dict[str, str]) -> str:
-        """A verdict counts only with its third truth and its blind review written down (ruling L2)."""
+    def settled(r: dict[str, Any]) -> str:
+        """A verdict counts only with its third truth and its blind review written down (ruling L2), and
+        only for the flag it names."""
+        d = adj.get(r["pid"], {})
         v = d.get("verdict", "")
         ok = all(isinstance(d.get(k), str) and d[k].strip() for k in ("truth", "review"))
-        return v if v in VERDICTS and ok else ""
+        return v if v in VERDICTS and ok and d.get("flag") == flag_id(r) else ""
 
-    verdict = {r["pid"]: settled(adj.get(r["pid"], {})) for r in flags}
+    verdict = {r["pid"]: settled(r) for r in flags}
     group = {v: [r for r in flags if verdict[r["pid"]] == v] for v in VERDICTS}
     pending = [r for r in flags if verdict[r["pid"]] not in VERDICTS]
     n_all, n_cmp = answers(rows), answers(compared)
@@ -628,12 +670,13 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
               f"({answers(group['unresolved'])} answers, counted neither way), {len(pending)} pending.", ""]
     kinds: Counter[str] = Counter()
     flagged: Counter[str] = Counter()
-    for r in compared:
+    for r in rows:  # a refused program's decided calls count here; the program stays out of the rate above
         kinds.update(r.get("call_kinds", {}))
         flagged.update(r.get("flagged_calls", {}))
     per_op = ", ".join(f"{kd} {flagged[kd]} flagged of {kinds[kd]}" for kd in sorted(kinds)) or "none paired"
     per_op += " (flagged calls of any verdict)"
-    lines += [f"Per operation (secondary, ruling L3; paired boolean calls in compared programs): {per_op}.",
+    lines += [f"Per operation (secondary, ruling L3; decided boolean calls in every program, refused ones "
+              f"included): {per_op}.",
               f"Programs with calls paired: {sum(1 for r in compared if r.get('paired'))} of {len(compared)}.", "",
               f"Independence: the {n_all} answers come from {len(rows)} distinct programs (the largest carries "
               f"{biggest} answers). Answers that share a program are not independent; the interval treats each "
@@ -644,13 +687,15 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
             continue
         lines += [f"## {name} ({len(rs)})", ""]
         if name == "flag":
-            lines += ["| Program | Answers | First answer | What disagrees | Adjudication |", "|---|---|---|---|---|"]
+            lines += ["| Program | Flag id | Answers | First answer | What disagrees | Adjudication |",
+                      "|---|---|---|---|---|---|"]
             for r in rs:
                 a = by_pid[r["pid"]].answers[0]
                 d = adj.get(r["pid"], {})
-                note = f"{d.get('verdict', 'pending')}: {d.get('truth', '')} {d.get('review', '')}".strip()
-                lines.append(f"| `{r['pid']}` | {r['answers']} | {a['file']} {a['spec_id']} r{a['key'][3]} | "
-                             f"{r['why']} | {note} |")
+                v = verdict[r["pid"]]
+                note = f"{v}: {d.get('truth', '')} {d.get('review', '')}".strip() if v else "pending"
+                lines.append(f"| `{r['pid']}` | `{flag_id(r)}` | {r['answers']} | {a['file']} {a['spec_id']} "
+                             f"r{a['key'][3]} | {r['why']} | {note} |")
         else:
             reasons = Counter(str(r["why"])[:120] for r in rs)
             lines += ["| Reason | Programs |", "|---|---|"]
@@ -668,7 +713,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, help="markdown path (default: a new temporary folder)")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--rows", type=Path, help="re-render saved rows (.jsonl) instead of running")
-    ap.add_argument("--adjudication", type=Path, help="JSON: program id -> {verdict, truth, review} (ruling L2)")
+    ap.add_argument("--adjudication", type=Path,
+                    help="JSON: program id -> {flag, verdict, truth, review} (ruling L2; flag = the flag id)")
     args = ap.parse_args(argv)
     if args.worker == "occt":
         occt_worker()
