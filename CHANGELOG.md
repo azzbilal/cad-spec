@@ -5,6 +5,18 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+
+### BenchCAD sample rule (record and `scripts/`; no package or scorer change)
+- `docs/experiments/benchcad-replay-sample.md` registers the BenchCAD
+  sample for the twin-fixed replay (ruling D14 as changed 2 December 2026):
+  pinned dataset revision and shard hashes, licence and credit, the
+  exclusion rule (Fusion 360 Gallery, DeepCAD, untraced rows; 0 of 17,900
+  excluded), a seeded order of every kept program, and a stopping rule at
+  3,000 compared programs, amended the same day to 3,688 so the two-sided
+  95% interval can fall under 0.1% with 0 flags.
+- `scripts/benchcad_sample.py` builds the order from three metadata
+  columns only (never the code); self-test `scripts/test_benchcad_sample.py`.
+
 ### Twin fixes after replay run 1 (`scripts/`; no package or scorer change)
 - Every twin defect listed in trust-check.md 9.11 is fixed or refused,
   each with a hand-built test that failed on run 1's code (ruling D14;
@@ -36,6 +48,7 @@ Scores are only comparable within one scorer version
   open for Bilal (9.12).
 - Run 1 stays as recorded. The decision code changed, so run 1 is refused
   on this code and re-renders from commit 2e06c4c.
+
 
 ### Saved-answer replay of the dual-engine check (`scripts/`; no package or scorer change)
 - New `scripts/cq_shim.py`: a manifold3d-backed stand-in for the part of

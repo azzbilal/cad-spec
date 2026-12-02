@@ -132,3 +132,6 @@ State file of the integrator loop. Untracked; not part of any PR.
 - 2026-12-01 decision: L4 ruled (a) by Bilal; test and replication splits sealed until the final honest score.
 - 2026-12-02 decision: D14 ruled (a) with five changes by Bilal (twin fixes on hand-built tests, 5,000 seeded BenchCAD programs, run only on his word)
 - 2026-12-02 decision: PR #46 rebuilt on main as loop/handoff-lessons-v2 by cherry-pick (no rebase, no force); LOG.md and CHANGELOG.md conflicts kept both sides
+- 2026-12-02 finding: Codex review of PR #49 (c849d4c): 4 findings (facet-hidden overlap in stack cuts, unordered mark lost on a second solids(), rlimits above inherited hard limit, silent undeleted folders); all fixed in be5d236
+- 2026-12-02 finding: blind check of be5d236 FIX: rmtree onexc handler re-called os.open (TypeError on POSIX), fuse results had no facet guard; fixed in 3918592 (tests failed on be5d236)
+- 2026-12-02 decision: BenchCAD sample registered on loop/benchcad-sample (PR #50): 0 of 17,900 rows excluded, frozen key order, stop at 3,000 compared (replaces D14.1's fixed 5,000); 3,000 gives "under 0.1%" only one-sided (two-sided needs 3,688)
