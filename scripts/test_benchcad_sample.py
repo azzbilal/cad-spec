@@ -154,9 +154,45 @@ def test_run_time_pins() -> None:
         check("--programs without --data refused", bs.main(["--programs", str(out)]) == 1 and not out.exists())
 
 
+def test_download() -> None:
+    """download() with a stubbed urlopen: a shard with its pinned sha256 is kept, a shard with another is
+    deleted and reported, a shard already present with its sha256 is not fetched again."""
+    import io
+    import urllib.request
+
+    content = {"x/good.parquet": b"good bytes", "x/bad.parquet": b"tampered", "x/have.parquet": b"have bytes"}
+    pins = {"x/good.parquet": hashlib.sha256(b"good bytes").hexdigest(),
+            "x/bad.parquet": hashlib.sha256(b"the real bytes").hexdigest(),
+            "x/have.parquet": hashlib.sha256(b"have bytes").hexdigest()}
+    fetched: list[str] = []
+
+    def fake_urlopen(url: str, timeout: float = 0) -> io.BytesIO:
+        name = url.split(f"/resolve/{bs.REVISION}/", 1)[1]
+        fetched.append(name)
+        return io.BytesIO(content[name])
+
+    real_open, real_shards = urllib.request.urlopen, bs.SHARDS
+    urllib.request.urlopen = fake_urlopen  # type: ignore[assignment]
+    bs.SHARDS = pins
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / "x").mkdir()
+            (data / "x/have.parquet").write_bytes(b"have bytes")
+            problems = bs.download(data)
+            check("good shard kept", (data / "x/good.parquet").read_bytes() == b"good bytes")
+            check("bad shard deleted and reported", not (data / "x/bad.parquet").exists()
+                  and not (data / "x/bad.parquet.part").exists()
+                  and len(problems) == 1 and "bad.parquet" in problems[0], problems)
+            check("present shard not fetched again", "x/have.parquet" not in fetched, fetched)
+    finally:
+        urllib.request.urlopen = real_open
+        bs.SHARDS = real_shards
+
+
 def main() -> int:
     for t in (test_key, test_select, test_order_text, test_pinned_source, test_program_list,
-              test_run_time_pins):
+              test_run_time_pins, test_download):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run

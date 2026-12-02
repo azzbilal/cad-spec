@@ -37,11 +37,26 @@ LOCKDOWN = ("--network", "none", "--read-only", "--tmpfs", "/tmp:rw,size=1g,mode
             "no-new-privileges")
 
 
+def _overlap(a: Path, b: Path) -> bool:
+    return a == b or a.is_relative_to(b) or b.is_relative_to(a)
+
+
 def _outside_repo(path: Path, what: str) -> Path:
+    """The folder, refused when it overlaps the repository (inside it, or holding it: a writable /out over
+    the repository's parent would expose the sealed splits; Codex review of this PR)."""
     p = path.resolve()
-    if p == ROOT or p.is_relative_to(ROOT):
-        raise ValueError(f"{what} {p} is inside the repository; use a folder outside it")
+    if _overlap(p, ROOT):
+        raise ValueError(f"{what} {p} overlaps the repository; use a folder apart from it")
     return p
+
+
+def _user() -> list[str]:
+    """On POSIX the container runs as the caller, so the output folder the caller owns is writable inside it
+    (the image's own user, uid 10001, usually cannot write there; Codex review). Docker Desktop on Windows
+    maps bind mounts for any user."""
+    import os
+
+    return ["--user", f"{os.getuid()}:{os.getgid()}"] if hasattr(os, "getuid") else []
 
 
 def _bind(source: Path, target: str, readonly: bool) -> list[str]:
@@ -56,7 +71,8 @@ def command(kind: str, data: Path | None = None, out: Path | None = None, progra
         return ["docker", "build", "-f", str(ROOT / DOCKERFILE), "-t", IMAGE, str(ROOT)]
     if out is None:
         raise ValueError("--out is required")
-    mounts = _bind(_outside_repo(out, "--out"), "/out", readonly=False)
+    out = _outside_repo(out, "--out")
+    mounts = _bind(out, "/out", readonly=False)
     replay = ["python", "scripts/answer_replay.py", "--jobs", str(jobs)]
     if kind == "smoke":
         if programs is None:
@@ -66,14 +82,17 @@ def command(kind: str, data: Path | None = None, out: Path | None = None, progra
     elif kind == "run":
         if data is None:
             raise ValueError("run needs --data (python scripts/benchcad_sample.py --download DATA_DIR)")
-        mounts += _bind(_outside_repo(data, "--data"), "/data", readonly=True)
+        data = _outside_repo(data, "--data")
+        if _overlap(out, data):
+            raise ValueError("--out and --data overlap: the shards would be writable through /out")
+        mounts += _bind(data, "/data", readonly=True)
         walk = [*replay, "--programs", "/tmp/programs.jsonl", "--stop-compared", str(STOP),
                 "--out", "/out/benchcad-replay.md", *(["--resume"] if resume else [])]
         prep = ["python", "scripts/benchcad_sample.py", "--programs", "/tmp/programs.jsonl", "--data", "/data"]
         inner = ["sh", "-c", f"{shlex.join(prep)} && {shlex.join(walk)}"]
     else:
         raise ValueError(f"unknown command {kind!r}")
-    return ["docker", "run", "--rm", *LOCKDOWN, *mounts, IMAGE, *inner]
+    return ["docker", "run", "--rm", *LOCKDOWN, *_user(), *mounts, IMAGE, *inner]
 
 
 def main(argv: list[str] | None = None) -> int:

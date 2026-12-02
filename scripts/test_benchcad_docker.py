@@ -68,6 +68,10 @@ def test_run_command() -> None:
         check("run: program list built offline from /data first", inner.index("benchcad_sample.py --programs")
               < inner.index("answer_replay.py") and "--data /data" in inner, inner)
         check("run: no resume by default", "--resume" not in inner, inner)
+        import os
+
+        if hasattr(os, "getuid"):  # POSIX: the caller's uid, so the caller's output folder is writable
+            check("run: as the caller on POSIX", pair(flags, "--user", f"{os.getuid()}:{os.getgid()}"), flags)
         check("run: resume reaches answer_replay", "--resume" in " ".join(bd.command("run", Path(d), Path(o),
                                                                                      resume=True)))
 
@@ -93,7 +97,11 @@ def test_refusals() -> None:
         for name, kwargs in (("output inside the repo", {"data": Path(o), "out": ROOT / "tmp-out"}),
                              ("data inside the repo", {"data": ROOT / "data", "out": Path(o)}),
                              ("run without data", {"out": Path(o)}),
-                             ("run without output", {"data": Path(o)})):
+                             ("run without output", {"data": Path(o)}),
+                             ("output holding the repo", {"data": Path(o), "out": ROOT.parent}),
+                             ("output equal to the data", {"data": Path(o), "out": Path(o)}),
+                             ("data inside the output", {"data": Path(o) / "shards", "out": Path(o)}),
+                             ("output inside the data", {"data": Path(o), "out": Path(o) / "out"})):
             try:
                 bd.command("run", **kwargs)
                 check(f"refused: {name}", False, "accepted")

@@ -563,11 +563,81 @@ def test_run_ordered() -> None:
           rows)
 
 
+def test_run_ordered_window_and_interrupt() -> None:
+    """Codex review of this PR: a slow head cannot let the walk run far past the stop, and an interrupted
+    walk records the programs that were already running."""
+    import time as _time
+
+    progs = [ar.Program(f"code {i}", "core", ident=f"p{i}") for i in range(40)]
+
+    def slow_head(p: ar.Program) -> dict[str, Any]:
+        if p.pid == "p0":
+            _time.sleep(0.5)
+        return {"pid": p.pid, "answers": 1, "outcome": "agree", "why": ""}
+
+    rows, past = ar.run_ordered(progs, 2, stop=1, one=slow_head)
+    check("blocked head: the stop closes at the head", [r["pid"] for r in rows] == ["p0"], rows)
+    check("blocked head: at most jobs - 1 past the stop", past <= 1, past)
+    sunk: list[int] = []
+
+    def interrupted(p: ar.Program) -> dict[str, Any]:
+        if p.pid == "p0":
+            raise KeyboardInterrupt
+        _time.sleep(0.2)
+        return {"pid": p.pid, "answers": 1, "outcome": "agree", "why": ""}
+
+    try:
+        ar.run_ordered(progs, 2, stop=5, one=interrupted, sink=lambda i, r: sunk.append(i))
+        check("interrupt propagates", False, "no KeyboardInterrupt")
+    except KeyboardInterrupt:
+        pass
+    check("interrupt: the running program is recorded", sunk == [1], sunk)
+
+
+def test_list_precision() -> None:
+    """0 false flags in 3,688 compared: the upper end 1 - 0.025^(1/3688) = 0.00099974 must print under 0.001;
+    at 3,687 it is 0.0010000x (the record's arithmetic)."""
+    for n, want in ((3688, "| program | 0 | 3688 | 0.0000 | 0 to 0.0009997 |"),
+                    (3687, "| program | 0 | 3687 | 0.0000 | 0 to 0.001 |")):
+        progs = [ar.Program("c", "core", ident=f"s{i}") for i in range(n)]
+        rows = [row(f"s{i}", "agree", 1) for i in range(n)]
+        text = ar.render(rows, progs, "l", ar.Counter(), {}, intro=["# t"])
+        check(f"{n} compared, 0 flags: interval printed", want in text,
+              [ln for ln in text.splitlines() if ln.startswith("| program")])
+
+
 def test_program_lines() -> None:
     progs = [ar.Program("c", "core", ident=i) for i in ("d", "a", "c", "b")]
     lines = [json.loads(x) for x in ar.program_lines(progs, 2, {"population": "dev"}).splitlines()]
     check("meta first", lines[0] == {"meta": {"population": "dev"}}, lines[0])
     check("the two lowest ids, in id order", [x["id"] for x in lines[1:]] == ["a", "b"], lines)
+
+
+def test_list_render() -> None:
+    """A program-list report with a flag: one unit per program, the list's own id in the flag table and
+    the adjudication, NOT FINAL until it is settled; the stopping-rule line at its edges."""
+    progs = [ar.Program("code a", "core", ident="stem_a"), ar.Program("code b", "core", ident="stem_b"),
+             ar.Program("code c", "refused", "fillet", ident="stem_c")]
+    for p in progs:
+        p.answers.append({"where": f"l.jsonl {p.pid}"})
+    rows = [row("stem_a", "agree", 1), row("stem_b", "flag", 1, why="volume differs"),
+            {**row("stem_c", "refused", 1), "why": "static: fillet"}]
+    intro = ar.list_intro({"population": "three"}, "l.jsonl", 2, 3, 0, 3, 1, True)
+    text = ar.render(rows, progs, "l.jsonl", ar.Counter(), {}, intro=intro)
+    check("list flag pending: counted as false, upper bound", "| program | 1 | 2 | 0.5000 |" in text
+          and "NOT FINAL: 1" in text, text)
+    check("flag table names the list id", "| `stem_b` |" in text and "l.jsonl stem_b" in text, text)
+    check("coverage counts the programs in the report", "Coverage: 2 of the 3 programs in this report" in text, text)
+    adj = {"stem_b": {"verdict": "false flag", "truth": "exact volume", "review": "blind checker",
+                      "flag": fingerprint("stem_b", "volume differs")}}
+    text = ar.render(rows, progs, "l.jsonl", ar.Counter(), adj, intro=intro)
+    check("adjudication keyed by the list id settles the flag", "Every flag is adjudicated" in text
+          and "| program | 1 | 2 | 0.5000 |" in text, text)
+    exact = " ".join(ar.list_intro({}, "l", 2, 3, 0, 3, 1, True))
+    check("stop met on the last program: the prefix wording", "here the first 3 of 3; 0 more" in exact, exact)
+    fewer = " ".join(ar.list_intro({}, "l", 5, 3, 0, 3, 1, False))
+    check("list holds fewer: the whole-list wording", "the list holds fewer, so this report covers all 3" in fewer,
+          fewer)
 
 
 def test_list_end_to_end() -> None:
@@ -619,7 +689,8 @@ def main() -> int:
     for t in (test_compare, test_interval, test_programs, test_freeze, test_render, test_end_to_end,
               test_delivered, test_render_fixes, test_fresh_workers, test_undeleted_folder_reported,
               test_capped_limits, test_blob_id, test_load_programs, test_stop_prefix, test_run_ordered,
-              test_program_lines, test_list_end_to_end):
+              test_program_lines, test_list_render, test_run_ordered_window_and_interrupt,
+              test_list_precision, test_list_end_to_end):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run

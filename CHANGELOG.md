@@ -13,8 +13,11 @@ Scores are only comparable within one scorer version
   the BenchCAD record's stopping rule (the shortest prefix holding N
   compared programs, the same for any `--jobs`); rows are appended as
   programs finish and `--resume` continues them without re-running a
-  finished program. The report has its own header (population, credit,
-  stopping rule, the bound the interval quotes). `--export-programs`
+  finished program; a program starts only within `--jobs` places of the
+  first unfinished one, and an interrupt records the running programs
+  first. The report has its own header (population, credit, stopping
+  rule, the bound the interval quotes) and prints the interval to four
+  significant digits (0 in 3,688 compared: 0 to 0.0009997). `--export-programs`
   writes the lowest-id dev or train programs of the frozen held-out list
   in that format, for the container's smoke test. The comparison rule and
   the workers are unchanged.
@@ -25,8 +28,9 @@ Scores are only comparable within one scorer version
 - `Dockerfile.benchcad` (with its own `.dockerignore`: only named files
   enter the build context, never `results/`) and `scripts/benchcad_docker.py`,
   which holds the lockdown flags (no network, data read-only, 8 GB memory
-  and swap cap, read-only root, capabilities dropped) and prints the
-  command unless `--execute` is given. Self-tests
+  and swap cap, read-only root, capabilities dropped; on POSIX the
+  caller's uid), refuses an output folder that overlaps the repository or
+  the data, and prints the command unless `--execute` is given. Self-tests
   `scripts/test_benchcad_docker.py` and new cases in
   `scripts/test_answer_replay.py` and `scripts/test_benchcad_sample.py`.
 

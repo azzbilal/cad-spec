@@ -761,24 +761,39 @@ def run_ordered(progs: list[Program], jobs: int, stop: int | None = None, levels
         return stop is not None and sum(rows[i]["outcome"] in COMPARED for i in range(head())) >= stop
 
     pending: dict[Any, int] = {}
+    width = max(1, jobs)
+
+    def keep(f: Any) -> None:
+        i = pending.pop(f)
+        rows[i] = f.result()
+        if sink is not None:
+            sink(i, rows[i])
+
     nxt = 0
-    with ThreadPoolExecutor(max(1, jobs)) as ex:
-        while True:
-            while not enough() and len(pending) < max(1, jobs):
-                while nxt in rows:
+    with ThreadPoolExecutor(width) as ex:
+        try:
+            while True:
+                # Start a program only within `width` places of the first unfinished one, so a slow head
+                # cannot let the walk run far past the stop (Codex review of this PR).
+                while not enough() and len(pending) < width:
+                    while nxt in rows:
+                        nxt += 1
+                    if nxt >= len(progs) or nxt >= head() + width:
+                        break
+                    pending[ex.submit(task, progs[nxt])] = nxt
                     nxt += 1
-                if nxt >= len(progs):
+                if not pending:
                     break
-                pending[ex.submit(task, progs[nxt])] = nxt
-                nxt += 1
-            if not pending:
-                break
-            finished, _ = wait(pending, return_when=FIRST_COMPLETED)
-            for f in finished:
-                i = pending.pop(f)
-                rows[i] = f.result()
-                if sink is not None:
-                    sink(i, rows[i])
+                finished, _ = wait(pending, return_when=FIRST_COMPLETED)
+                for f in finished:
+                    keep(f)
+        except BaseException:
+            # Interrupted (Ctrl-C, a failing sink): start nothing more, let the running programs finish
+            # and record them, so a resume never runs a finished program again (Codex review).
+            for f in list(pending):
+                with contextlib.suppress(BaseException):
+                    keep(f)
+            raise
     h = head()
     cut = stop_prefix([rows[i]["outcome"] for i in range(h)], stop)
     return [rows[i] for i in range(cut)], len(rows) - cut
@@ -835,8 +850,8 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
     unbuilt = skipped.get("did not build in the scorer", 0)
     cov = f"{n_cmp / (n_all + unbuilt):.1%}" if n_all + unbuilt else "n/a"
     if listed:
-        lines += ["", f"Coverage: {n_cmp} of {n_all} listed programs compared ({cov}); the rest were refused or "
-                  "failed, and none of those says anything about false flags.", ""]
+        lines += ["", f"Coverage: {n_cmp} of the {n_all} programs in this report compared ({cov}); the rest were "
+                  "refused or failed, and none of those says anything about false flags.", ""]
     else:
         lines += ["", f"Coverage: {n_cmp} of {n_all + unbuilt} held-out answers compared ({cov}); {unbuilt} did "
                   "not build in the scorer and the rest were refused or failed; none of those says anything about "
@@ -845,6 +860,9 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
     n = n_cmp - answers(group["unresolved"])
     lo, hi = clopper_pearson(k, n)
     rate = f"{k / n:.4f}" if n else "n/a"
+    # A program list prints four significant digits: 0 in 3,688 gives an upper end of 0.0009997, which four
+    # decimals would round to 0.0010, hiding that it is under 0.1% (the record's amendment; Codex review).
+    span = f"{lo:.4g} to {hi:.4g}" if listed else f"{lo:.4f} to {hi:.4f}"
     if pending:
         lines.append(f"NOT FINAL: {len(pending)} flagged programs ({answers(pending)} answers) await adjudication "
                      "(ruling L2). They are counted as false flags below, so the rate is an upper bound.")
@@ -852,7 +870,7 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
         lines.append("Every flag is adjudicated (ruling L2).")
     lines += ["", "| Unit | False flags | Compared, less unresolved | Rate | 95% exact interval |",
               "|---|---|---|---|---|",
-              f"| {'program' if listed else 'saved answer'} | {k} | {n} | {rate} | {lo:.4f} to {hi:.4f} |", "",
+              f"| {'program' if listed else 'saved answer'} | {k} | {n} | {rate} | {span} |", "",
               f"Flags: {len(group['true flag'])} true (the third truth says OCCT's shape is wrong), "
               f"{len(group['false flag'])} false, {len(group['unresolved'])} unresolved "
               f"({answers(group['unresolved'])} answers, counted neither way), {len(pending)} pending.", ""]
@@ -927,7 +945,7 @@ def read_rows(path: Path) -> tuple[dict[str, Any], dict[int, dict[str, Any]], st
 
 
 def list_intro(meta: dict[str, Any], label: str, stop: int | None, cut: int, past: int, total: int,
-               jobs: int) -> list[str]:
+               jobs: int, reached: bool) -> list[str]:
     """The header of a program-list report: population, credit, list provenance, the stopping rule and the
     bound the interval quotes (the BenchCAD record asks the report to say which)."""
     lines = ["# Dual-engine replay of a program list", "",
@@ -940,7 +958,7 @@ def list_intro(meta: dict[str, Any], label: str, stop: int | None, cut: int, pas
     lines.append(f"List and engines: {label}; {jobs} programs at a time.")
     if stop is None:
         lines.append(f"No stopping rule: all {total} listed programs.")
-    elif cut < total or past:
+    elif reached:
         lines.append(f"Stopping rule: the shortest prefix of the list holding {stop} compared programs, here the "
                      f"first {cut} of {total}; {past} more finished past it and are left out of this report.")
     else:
@@ -1021,7 +1039,8 @@ def main_list(args: argparse.Namespace) -> int:
 
             rows, past = run_ordered(progs, jobs, stop, done=done, sink=sink)
         label += f"; rows {sidecar.name} sha256 {hashlib.sha256(sidecar.read_bytes()).hexdigest()[:16]}"
-    intro = list_intro(meta, label, stop, len(rows), past, len(progs), jobs)
+    reached = stop is not None and sum(r["outcome"] in COMPARED for r in rows) >= stop
+    intro = list_intro(meta, label, stop, len(rows), past, len(progs), jobs, reached)
     with out.open("w", encoding="utf-8", newline="\n") as f:
         f.write(render(rows, progs, label, Counter(), adjudication, intro=intro))
     print(" ".join(f"{k}: {v}" for k, v in Counter(r["outcome"] for r in rows).items()),
