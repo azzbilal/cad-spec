@@ -572,22 +572,69 @@ def test_memory_gate() -> None:
         events)
     check("gated run: the gate held (it said no 6 times, and was asked again)", events.count("deny") == 6, events)
     check("this platform has a memory probe", ar.memory_probe_supported())
-    # Two free slots at once: the second program is admitted only `settle` seconds after the first started,
-    # so its reading sees the first one's memory (Codex review, round 7). The truth is the settle given.
-    starts: list[float] = []
+    # Codex review, round 8: only a platform without /proc/meminfo is unsupported; an error while inspecting
+    # it is a failed reading, left to the gate. The truth is the stub's behaviour.
+    from unittest import mock
 
-    def slow(p: ar.Program) -> dict[str, Any]:
-        time.sleep(0.6)
+    class Meminfo:
+        def __init__(self, path: str) -> None:
+            self.path = path
+
+        def is_file(self) -> bool:
+            if kind == "denied":
+                raise PermissionError(13, "Permission denied", self.path)
+            return kind == "present"
+
+    got_probe: dict[str, bool] = {}
+    with mock.patch.object(ar.sys, "platform", "linux"), mock.patch.object(ar, "Path", Meminfo):
+        for kind in ("present", "absent", "denied"):
+            got_probe[kind] = ar.memory_probe_supported()
+    check("probe: Linux with /proc/meminfo yes, without it no, an access error is not a missing probe",
+          got_probe == {"present": True, "absent": False, "denied": True}, got_probe)
+
+    # Two free slots at once: each start waits `settle` seconds after the one before it, so its reading sees
+    # that program's memory (Codex review, round 7), even when a row finishes inside the settle (round 8:
+    # program 0 ends after program 1 started and before its settle ran out). The truth is the settle given,
+    # on the same monotonic clock the controller reads.
+    import threading
+
+    settle = 0.3
+    starts: dict[int, float] = {}
+    finish: dict[int, float] = {}
+    second = threading.Event()
+
+    def note_start(i: int) -> None:
+        starts[i] = time.monotonic()
+        if i == 1:
+            second.set()
+
+    def timed(p: ar.Program) -> dict[str, Any]:
+        i = int(p.pid[1:])
+        if i == 0:  # ends right after program 1 starts, inside its settle (30 s only guards a hang)
+            second.wait(30)
+        finish[i] = time.monotonic()
         return {"pid": p.pid, "answers": 1, "outcome": "agree", "why": ""}
 
-    ar.run_ordered(progs[:2], 2, stop=None, one=slow, room=lambda: True, poll=0.01, settle=0.3,
-                   on_start=lambda i: starts.append(time.perf_counter()))
-    check("gated run: the second start waits the settle time", len(starts) == 2 and starts[1] - starts[0] >= 0.25,
-          starts)
-    starts.clear()
-    ar.run_ordered(progs[:2], 2, stop=None, one=slow, on_start=lambda i: starts.append(time.perf_counter()))
-    check("ungated run: both start at once (the check above can fail)", len(starts) == 2
-          and starts[1] - starts[0] < 0.25, starts)
+    ar.run_ordered(progs[:3], 2, stop=None, one=timed, room=lambda: True, poll=0.01, settle=settle,
+                   on_start=note_start)
+    gaps = [starts[i + 1] - starts[i] for i in range(2)] if len(starts) == 3 else []
+    check("gated run: each start waits the settle time after the one before", len(gaps) == 2
+          and min(gaps) >= settle, starts)
+    check("gated run: program 0 finished after program 1 started (the case round 8 found)",
+          len(starts) == 3 and finish.get(0, -1.0) >= starts[1], (starts, finish))
+    # Without the gate nothing waits: program 1 starts while program 0 is still running. Program 0 blocks
+    # until program 1's start line, so this checks the order, not a wall-clock deadline (the 30 s wait only
+    # stops a broken scheduler from hanging the test).
+    begun = threading.Event()
+    seen: list[bool] = []
+
+    def overlap(p: ar.Program) -> dict[str, Any]:
+        if p.pid == "p0":
+            seen.append(begun.wait(30))
+        return {"pid": p.pid, "answers": 1, "outcome": "agree", "why": ""}
+
+    ar.run_ordered(progs[:2], 2, stop=None, one=overlap, on_start=lambda i: begun.set() if i == 1 else None)
+    check("ungated run: program 1 starts before program 0 ends (the gated check can fail)", seen == [True], seen)
 
 
 def test_run_ordered() -> None:

@@ -975,8 +975,14 @@ def run(progs: list[Program], jobs: int, levels: tuple[int, ...] = LEVELS) -> li
 
 def memory_probe_supported() -> bool:
     """Whether free_memory_mb has a way to read this platform's memory (a failed reading is another
-    matter: the gate holds until a reading succeeds)."""
-    return sys.platform == "win32" or Path("/proc/meminfo").is_file()
+    matter: the gate holds until a reading succeeds). Only a platform without the file is unsupported: an
+    error while inspecting /proc/meminfo is a failed reading, left to the gate (Codex review, round 8)."""
+    if sys.platform == "win32":
+        return True
+    try:
+        return Path("/proc/meminfo").is_file()
+    except OSError:
+        return True
 
 
 def free_memory_mb() -> int | None:
@@ -1048,8 +1054,9 @@ def run_ordered(progs: list[Program], jobs: int, stop: int | None = None, levels
     (not even its start line), the running programs go on and are recorded, and it is asked again every
     `poll` seconds (Bilal, 3 December 2026: no new program while free memory is under 3 GB). With `room`,
     one reading admits one program: the next is asked at the earliest `settle` seconds later, once the
-    program just started has taken its memory (Codex review, round 7). It changes when a program starts,
-    never an outcome or the cut."""
+    program just started has taken its memory (Codex review, round 7). That deadline holds across rows
+    finishing in between: a finished row is recorded at once, but starts nothing before it (round 8). It
+    changes when a program starts, never an outcome or the cut."""
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
     rows = dict(done or {})
@@ -1077,6 +1084,7 @@ def run_ordered(progs: list[Program], jobs: int, stop: int | None = None, levels
             sink(i, rows[i])
 
     nxt = 0
+    earliest = 0.0  # time.monotonic() before which the gate is not asked: the settle after a start
     with ThreadPoolExecutor(width) as ex:
         try:
             while True:
@@ -1088,22 +1096,27 @@ def run_ordered(progs: list[Program], jobs: int, stop: int | None = None, levels
                         nxt += 1
                     if nxt >= len(progs) or nxt >= head() + width:
                         break
-                    if room is not None and not room():
-                        held = True
-                        break
+                    if room is not None:
+                        if time.monotonic() < earliest:  # still settling (Codex review, round 8)
+                            settling = True
+                            break
+                        if not room():
+                            held = True
+                            break
                     if on_start is not None:
                         on_start(nxt)
                     pending[ex.submit(task, progs[nxt])] = nxt
                     nxt += 1
                     if room is not None:  # one start per reading (Codex review, round 7)
+                        earliest = time.monotonic() + settle
                         settling = True
                         break
-                if not pending and not held:
+                if not pending and not held and not settling:
                     break
+                timeout = poll if held else max(0.0, earliest - time.monotonic()) if settling else None
                 if not pending:
-                    time.sleep(poll)
+                    time.sleep(timeout or 0.0)
                     continue
-                timeout = poll if held else settle if settling else None
                 finished, _ = wait(pending, timeout=timeout, return_when=FIRST_COMPLETED)
                 for f in finished:
                     keep(f)

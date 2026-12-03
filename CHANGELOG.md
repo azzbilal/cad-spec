@@ -73,7 +73,10 @@ Scores are only comparable within one scorer version
   starts, never an outcome or the cut. Codex round 7: one reading admits
   one program, and the next is asked at the earliest 5 s later, once the
   first has taken its memory; a failed reading at the start holds the gate
-  like one later (only a platform with no probe is refused).
+  like one later (only a platform with no probe is refused). Codex round 8:
+  the 5 s holds even when a row finishes inside it (the row is recorded at
+  once but starts nothing earlier), and an error while inspecting
+  `/proc/meminfo` holds the gate instead of refusing the run.
 - `Dockerfile.benchcad` (with its own `.dockerignore`: only named files
   enter the build context, never `results/`) and `scripts/benchcad_docker.py`,
   which holds the lockdown flags (no network, data read-only, 8 GB memory
