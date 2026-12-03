@@ -145,3 +145,24 @@ The sections above keep their original text.
    to go on if one remains.
 
 The sections above keep their original text.
+
+## Amendment, 3 December 2026, third part (Bilal, ruling on the version rule, before any run and before any program's code was read)
+
+Item 1 of the second part is replaced; its text above stays as written.
+
+1. Stage, kept: an exception counts here only when raised while the program runs, before `result` is read.
+2. API error. On the CadQuery engine, raised at that stage, wherever its innermost frame lies: an
+   AttributeError (a missing method on a cadquery object included), a TypeError (wrong keywords and
+   multimethod's DispatchError included), an ImportError (ModuleNotFoundError included), or a NameError for
+   a cadquery name (the missing name is one the installed cadquery package defines at its top level). Its
+   outcome is `api error (version or program)`: not compared, its own report line, checked before any
+   other failure of the program. The label says it: such an error may come from the CadQuery version or
+   from the program itself, and this rule does not tell them apart.
+3. OCCT failure. Only an exception raised by OCCT itself counts as `occt failed`: an exception whose class
+   comes from the OCP bindings (Standard_Failure, StdFail_NotDone and every other OCP exception; their
+   classes live in `OCP.*` modules), at any stage.
+4. Every other failure on the CadQuery engine (any other exception while the program runs, a syntax error,
+   no `result`, a `result` that holds no shape) is `program failed`: not compared, its own report line.
+   None of the three outcomes is compared, so the stopping rule does not change.
+
+The sections above keep their original text.
