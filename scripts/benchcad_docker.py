@@ -1,22 +1,27 @@
-"""Build and run the BenchCAD replay container (ruling D14; record docs/experiments/benchcad-replay-sample.md).
+"""Build the BenchCAD replay image and drive the replay with one fresh container per program
+(ruling D14; record docs/experiments/benchcad-replay-sample.md and its amendment of 3 December 2026).
 
-The lockdown lives in the `docker run` flags, so they are written once here and checked by
-scripts/test_benchcad_docker.py: no network, read-only root filesystem, a 1 GB /tmp, memory capped at
-8 GB with swap capped at the same 8 GB (no swap beyond the cap), a process limit, every capability dropped,
-no privilege gain. The data goes in read-only; the only writable mount is the output folder, which must
-lie outside the repository (as must the data: dataset files are never committed).
+Ruling 6 on PR #51 (Bilal, 3 December 2026): the controller (answer_replay.py: the walk, the comparison,
+the rows file, the report) runs on the host, and every program runs in its own fresh container that gets
+only that program's code on stdin. A container has no mount at all, so no program can reach the rows
+file, the shards or another program. The lockdown flags are written once here and checked by
+scripts/test_benchcad_docker.py: no network, read-only root filesystem, a 512 MB /tmp, memory capped with
+swap capped at the same value, a process limit, every capability dropped, no privilege gain. With
+--jobs 2 each container gets 4 GB, so the replay stays within 8 GB (ruling 4).
 
-Without --execute the command is printed, not run. Run nothing until Bilal says go: lane 2's heavy job
-must not overlap (ruling D14.4; the handoff of 2 December 2026).
+Without --execute the commands are printed, not run. Run nothing until Bilal says go (ruling 1: after
+lane 2's regression).
 
     python scripts/benchcad_docker.py build
     python scripts/answer_replay.py --export-programs DEV10.jsonl --split eval --limit 10
-    python scripts/benchcad_docker.py smoke --programs DEV10.jsonl --out OUT_DIR       # 10 dev programs
-    python scripts/benchcad_sample.py --download DATA_DIR                             # host, network
-    python scripts/benchcad_docker.py run --data DATA_DIR --out OUT_DIR [--resume]     # the BenchCAD walk
+    python scripts/benchcad_docker.py smoke --programs DEV10.jsonl --out OUT_DIR   # host run, container run
+    python scripts/benchcad_docker.py smoke-summary --out OUT_DIR                  # outcomes and extra time
+    python scripts/benchcad_sample.py --download DATA_DIR                          # host, network
+    python scripts/benchcad_docker.py run --data DATA_DIR --out OUT_DIR [--resume]  # the BenchCAD walk
 
-Add --execute to any of them to run the printed command. The walk writes OUT_DIR/benchcad-replay.md and,
-as programs finish, OUT_DIR/benchcad-replay.jsonl; after a crash, --resume continues that file.
+Add --execute to build, smoke or run to run the printed commands in order. The smoke test passes when
+every program has the same outcome on the host and in its container; the summary also gives the extra
+wall time per program that the container costs (ruling 6).
 """
 
 from __future__ import annotations
@@ -26,96 +31,138 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "cad-spec-benchcad"
 DOCKERFILE = "Dockerfile.benchcad"
 STOP = 3688  # compared programs: the record's amendment of 2 December 2026
-JOBS = 2  # programs at a time: two worker processes each, inside the 8 GB cap
-LOCKDOWN = ("--network", "none", "--read-only", "--tmpfs", "/tmp:rw,size=1g,mode=1777", "--memory", "8g",
-            "--memory-swap", "8g", "--pids-limit", "1024", "--cap-drop", "ALL", "--security-opt",
-            "no-new-privileges")
+JOBS = 2  # programs at a time (ruling 4)
+TOTAL_MEMORY_MB = 8192  # all containers together (ruling D14 as changed 2 December 2026; ruling 4)
+
+
+def lockdown(memory: str) -> list[str]:
+    return ["--network", "none", "--read-only", "--tmpfs", "/tmp:rw,size=512m,mode=1777", "--memory", memory,
+            "--memory-swap", memory, "--pids-limit", "512", "--cap-drop", "ALL", "--security-opt",
+            "no-new-privileges"]
+
+
+def container_memory(jobs: int) -> str:
+    """Each container's cap, so that `jobs` containers at once stay within TOTAL_MEMORY_MB."""
+    return f"{TOTAL_MEMORY_MB // max(1, jobs)}m"
+
+
+def contained_command(image: str, name: str, memory: str) -> list[str]:
+    """The docker argv for one program: stdin open for its code, no mounts, removed when it exits."""
+    return ["docker", "run", "--rm", "-i", "--name", name, *lockdown(memory), image,
+            "python", "scripts/answer_replay.py", "--contained"]
 
 
 def _overlap(a: Path, b: Path) -> bool:
     return a == b or a.is_relative_to(b) or b.is_relative_to(a)
 
 
-def _outside_repo(path: Path, what: str) -> Path:
-    """The folder, refused when it overlaps the repository (inside it, or holding it: a writable /out over
-    the repository's parent would expose the sealed splits; Codex review of this PR)."""
+def _apart(path: Path, what: str) -> Path:
+    """The folder, refused when it overlaps the repository (dataset files and outputs are never committed,
+    and nothing here may write into the checkout)."""
     p = path.resolve()
     if _overlap(p, ROOT):
         raise ValueError(f"{what} {p} overlaps the repository; use a folder apart from it")
     return p
 
 
-def _user() -> list[str]:
-    """On POSIX the container runs as the caller, so the output folder the caller owns is writable inside it
-    (the image's own user, uid 10001, usually cannot write there; Codex review). Docker Desktop on Windows
-    maps bind mounts for any user."""
-    import os
-
-    return ["--user", f"{os.getuid()}:{os.getgid()}"] if hasattr(os, "getuid") else []
-
-
-def _bind(source: Path, target: str, readonly: bool) -> list[str]:
-    return ["--mount", f"type=bind,source={source},target={target}" + (",readonly" if readonly else "")]
-
-
-def command(kind: str, data: Path | None = None, out: Path | None = None, programs: Path | None = None,
-            jobs: int = JOBS, resume: bool = False) -> list[str]:
-    """The docker argv for `build`, `smoke` (a program list, e.g. 10 dev programs) or `run` (the BenchCAD
-    walk). Raises ValueError for a missing or misplaced folder."""
+def commands(kind: str, data: Path | None = None, out: Path | None = None, programs: Path | None = None,
+             jobs: int = JOBS, resume: bool = False) -> list[list[str]]:
+    """The host commands, in order, for `build`, `smoke` (a program list on the host, then in one container
+    per program) or `run` (the BenchCAD walk). Raises ValueError for a missing or misplaced folder."""
+    py = sys.executable
     if kind == "build":
-        return ["docker", "build", "-f", str(ROOT / DOCKERFILE), "-t", IMAGE, str(ROOT)]
+        return [["docker", "build", "-f", str(ROOT / DOCKERFILE), "-t", IMAGE, str(ROOT)]]
     if out is None:
         raise ValueError("--out is required")
-    out = _outside_repo(out, "--out")
-    mounts = _bind(out, "/out", readonly=False)
-    replay = ["python", "scripts/answer_replay.py", "--jobs", str(jobs)]
+    out = _apart(out, "--out")
+    replay = [py, str(ROOT / "scripts" / "answer_replay.py"), "--jobs", str(jobs)]
+    boxed = ["--container", IMAGE, "--container-memory", container_memory(jobs)]
     if kind == "smoke":
         if programs is None:
             raise ValueError("smoke needs --programs (python scripts/answer_replay.py --export-programs ...)")
-        mounts += _bind(programs.resolve(), "/in/programs.jsonl", readonly=True)
-        inner = [*replay, "--programs", "/in/programs.jsonl", "--out", "/out/smoke.md"]
-    elif kind == "run":
+        lst = str(programs.resolve())
+        return [[*replay, "--programs", lst, "--out", str(out / "smoke-host.md")],
+                [*replay, *boxed, "--programs", lst, "--out", str(out / "smoke-container.md")]]
+    if kind == "run":
         if data is None:
             raise ValueError("run needs --data (python scripts/benchcad_sample.py --download DATA_DIR)")
-        data = _outside_repo(data, "--data")
+        data = _apart(data, "--data")
         if _overlap(out, data):
-            raise ValueError("--out and --data overlap: the shards would be writable through /out")
-        mounts += _bind(data, "/data", readonly=True)
-        walk = [*replay, "--programs", "/tmp/programs.jsonl", "--stop-compared", str(STOP),
-                "--out", "/out/benchcad-replay.md", *(["--resume"] if resume else [])]
-        prep = ["python", "scripts/benchcad_sample.py", "--programs", "/tmp/programs.jsonl", "--data", "/data"]
-        inner = ["sh", "-c", f"{shlex.join(prep)} && {shlex.join(walk)}"]
-    else:
-        raise ValueError(f"unknown command {kind!r}")
-    return ["docker", "run", "--rm", *LOCKDOWN, *_user(), *mounts, IMAGE, *inner]
+            raise ValueError("--out and --data overlap; keep the shards apart from the outputs")
+        lst = str(out / "programs.jsonl")
+        prep = [py, str(ROOT / "scripts" / "benchcad_sample.py"), "--programs", lst, "--data", str(data)]
+        walk = [*replay, *boxed, "--programs", lst, "--stop-compared", str(STOP),
+                "--out", str(out / "benchcad-replay.md"), *(["--resume"] if resume else [])]
+        return [walk] if resume else [prep, walk]  # a resume reuses the program list it started with
+    raise ValueError(f"unknown command {kind!r}")
+
+
+def smoke_summary(host_rows: Path, container_rows: Path) -> tuple[str, bool]:
+    """The smoke test's verdict: every program's outcome in its container equals its outcome on the host;
+    and the extra wall time per program the container costs (mean over programs that ran in workers)."""
+    import answer_replay as ar
+
+    _, host, _, _ = ar.read_rows(host_rows)
+    _, boxed, _, _ = ar.read_rows(container_rows)
+    ids = sorted(set(host) | set(boxed))
+    differ = [i for i in ids if (host.get(i) or {}).get("outcome") != (boxed.get(i) or {}).get("outcome")]
+    timed = [i for i in ids if isinstance((host.get(i) or {}).get("wall_seconds"), int | float)
+             and isinstance((boxed.get(i) or {}).get("wall_seconds"), int | float)]
+    lines = ["# BenchCAD container smoke test", "",
+             f"Programs: {len(ids)}; same outcome on the host and in the container: {len(ids) - len(differ)}."]
+    for i in differ:
+        h, b = host.get(i) or {}, boxed.get(i) or {}
+        lines.append(f"- differs: `{h.get('pid') or b.get('pid')}` host {h.get('outcome')!r}, "
+                     f"container {b.get('outcome')!r} ({b.get('why', '')})")
+    if timed:
+        extra = [boxed[i]["wall_seconds"] - host[i]["wall_seconds"] for i in timed]
+        lines.append(f"Extra wall time per program in a container: mean {sum(extra) / len(extra):.2f} s, "
+                     f"min {min(extra):.2f} s, max {max(extra):.2f} s (over {len(timed)} programs).")
+    ok = bool(ids) and not differ
+    lines += ["", "PASS" if ok else "FAIL", ""]
+    return "\n".join(lines), ok
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("kind", choices=("build", "smoke", "run"))
-    ap.add_argument("--data", type=Path, help="run: folder with the shards (mounted read-only)")
-    ap.add_argument("--out", type=Path, help="smoke, run: output folder outside the repository (writable)")
-    ap.add_argument("--programs", type=Path, help="smoke: program list (mounted read-only)")
+    ap.add_argument("kind", choices=("build", "smoke", "smoke-summary", "run"))
+    ap.add_argument("--data", type=Path, help="run: folder with the shards (read on the host only)")
+    ap.add_argument("--out", type=Path, help="smoke, smoke-summary, run: output folder apart from the repository")
+    ap.add_argument("--programs", type=Path, help="smoke: program list")
     ap.add_argument("--jobs", type=int, default=JOBS)
     ap.add_argument("--resume", action="store_true", help="run: continue OUT/benchcad-replay.jsonl")
-    ap.add_argument("--execute", action="store_true", help="run the command (only after Bilal's go)")
+    ap.add_argument("--execute", action="store_true", help="run the commands (only after Bilal's go)")
     a = ap.parse_args(argv)
+    if a.kind == "smoke-summary":
+        if a.out is None:
+            print("refused: --out is required", file=sys.stderr)
+            return 1
+        text, ok = smoke_summary(a.out / "smoke-host.jsonl", a.out / "smoke-container.jsonl")
+        (a.out / "smoke-summary.md").write_text(text, encoding="utf-8", newline="\n")
+        print(text)
+        return 0 if ok else 1
     try:
-        cmd = command(a.kind, a.data, a.out, a.programs, a.jobs, a.resume)
+        cmds = commands(a.kind, a.data, a.out, a.programs, a.jobs, a.resume)
     except ValueError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1
-    print(shlex.join(cmd))
+    for cmd in cmds:
+        print(shlex.join(cmd))
     if not a.execute:
         return 0
-    if a.out is not None:  # a bind mount needs an existing source; on Linux uid 10001 must be able to write it
+    if a.out is not None:
         a.out.mkdir(parents=True, exist_ok=True)
-    return subprocess.run(cmd).returncode
+    for cmd in cmds:
+        code: Any = subprocess.run(cmd).returncode
+        if code:
+            return int(code)
+    return 0
 
 
 if __name__ == "__main__":

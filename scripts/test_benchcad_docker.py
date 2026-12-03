@@ -1,17 +1,20 @@
-"""Self-test for scripts/benchcad_docker.py and Dockerfile.benchcad, without Docker (nothing is built or run).
+"""Self-test for scripts/benchcad_docker.py, Dockerfile.benchcad and the CI build job, without Docker
+(nothing is built or run).
 
-Expected values come from the record and the ruling, not from the code under test:
-- the lockdown (ruling D14 as changed 2 December 2026: no network, data read-only, memory capped at 8 GB):
-  `--network none`, `--read-only`, `--memory 8g` with `--memory-swap 8g` (no swap beyond the cap),
-  `--cap-drop ALL`, `--security-opt no-new-privileges`, all before the image name;
-- mounts: the data read-only at /data, the program list read-only at /in, the output folder the only
-  writable mount; data and output inside the repository are refused;
-- the walk stops at 3,688 compared programs (the record's amendment of 2 December 2026) and builds the
-  program list offline from /data first; --resume reaches answer_replay;
-- the image: every COPY source exists, is allowed by Dockerfile.benchcad.dockerignore, and none lies under
-  results/; every decision file of answer_replay.CODE_FILES and the frozen order file are copied; the
-  engines are pinned with ==;
-- without --execute the command is printed and nothing is run.
+Expected values come from the record and the rulings, not from the code under test:
+- one container per program (ruling 6 on PR #51): the docker argv has stdin open, a name (to kill it on a
+  timeout), no mount of any kind, `--network none`, `--read-only`, memory and swap capped at the same
+  value, `--cap-drop ALL`, `no-new-privileges`, all before the image, and runs `answer_replay.py
+  --contained`; with 2 jobs each container gets 8192 / 2 = 4096 MB (ruling 4);
+- host commands: smoke runs the list on the host and then with --container; run builds the program list
+  from the shards on the host, then walks with --container and --stop-compared 3688; a resume reuses the
+  list; output and data folders that overlap the repository or each other are refused;
+- the smoke summary: PASS only when every program has the same outcome on the host and in its container;
+  the extra wall time is the mean of the per-program differences, set by hand here;
+- the image: every COPY source exists, is allowed by Dockerfile.benchcad.dockerignore, none lies under
+  results/; every decision file of answer_replay.CODE_FILES is copied; engines pinned with ==;
+- CI (ruling 7): a job builds Dockerfile.benchcad and never runs the image;
+- without --execute the commands are printed and nothing is run.
 
     python scripts/test_benchcad_docker.py
 """
@@ -19,6 +22,7 @@ Expected values come from the record and the ruling, not from the code under tes
 from __future__ import annotations
 
 import fnmatch
+import json
 import re
 import sys
 import tempfile
@@ -43,82 +47,82 @@ def pair(argv: list[str], flag: str, value: str) -> bool:
     return any(argv[i] == flag and argv[i + 1] == value for i in range(len(argv) - 1))
 
 
-def mounts(argv: list[str]) -> list[str]:
-    return [argv[i + 1] for i in range(len(argv) - 1) if argv[i] == "--mount"]
+def test_contained_command() -> None:
+    argv = bd.contained_command("sha256:abc", "cad-spec-replay-x", "4096m")
+    image = argv.index("sha256:abc")
+    flags = argv[:image]
+    for flag, value in (("--network", "none"), ("--memory", "4096m"), ("--memory-swap", "4096m"),
+                        ("--cap-drop", "ALL"), ("--security-opt", "no-new-privileges"),
+                        ("--name", "cad-spec-replay-x")):
+        check(f"container: {flag} {value} before the image", pair(flags, flag, value), flags)
+    check("container: read-only root, stdin open, removed", {"--read-only", "-i", "--rm"} <= set(flags), flags)
+    check("container: no mount of any kind", not any(f in ("--mount", "-v", "--volume") for f in flags), flags)
+    check("container: runs the contained entry", argv[image + 1:] == ["python", "scripts/answer_replay.py",
+                                                                      "--contained"], argv)
+    check("4 GB each for 2 jobs (8 GB in all)", bd.container_memory(2) == "4096m", bd.container_memory(2))
 
 
-def test_run_command() -> None:
+def test_host_commands() -> None:
     with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as o:
-        argv = bd.command("run", data=Path(d), out=Path(o))
-        image = argv.index(bd.IMAGE)
-        flags = argv[:image]
-        for flag, value in (("--network", "none"), ("--memory", "8g"), ("--memory-swap", "8g"),
-                            ("--cap-drop", "ALL"), ("--security-opt", "no-new-privileges")):
-            check(f"run: {flag} {value} before the image", pair(flags, flag, value), flags)
-        check("run: read-only root", "--read-only" in flags, flags)
-        m = mounts(flags)
-        data = [x for x in m if "target=/data" in x]
-        check("run: data mounted read-only", len(data) == 1 and data[0].endswith(",readonly")
-              and f"source={Path(d).resolve()}" in data[0], m)
-        writable = [x for x in m if not x.endswith(",readonly")]
-        check("run: the output folder is the only writable mount", len(writable) == 1 and "target=/out" in writable[0],
-              m)
-        inner = " ".join(argv[image + 1:])
-        check("run: stops at 3,688 compared", "--stop-compared 3688" in inner, inner)
-        check("run: program list built offline from /data first", inner.index("benchcad_sample.py --programs")
-              < inner.index("answer_replay.py") and "--data /data" in inner, inner)
-        check("run: no resume by default", "--resume" not in inner, inner)
-        import os
-
-        if hasattr(os, "getuid"):  # POSIX: the caller's uid, so the caller's output folder is writable
-            check("run: as the caller on POSIX", pair(flags, "--user", f"{os.getuid()}:{os.getgid()}"), flags)
-        check("run: resume reaches answer_replay", "--resume" in " ".join(bd.command("run", Path(d), Path(o),
-                                                                                     resume=True)))
-
-
-def test_smoke_and_build() -> None:
-    with tempfile.TemporaryDirectory() as o:
-        lst = Path(o) / "dev10.jsonl"
-        argv = bd.command("smoke", out=Path(o) / "out", programs=lst)
-        image = argv.index(bd.IMAGE)
-        m = mounts(argv[:image])
-        check("smoke: list mounted read-only", any("target=/in/programs.jsonl" in x and x.endswith(",readonly")
-                                                   for x in m), m)
-        check("smoke: no /data mount", not any("target=/data" in x for x in m), m)
-        check("smoke: network none", pair(argv[:image], "--network", "none"), argv)
-        check("smoke: replays the list", "/in/programs.jsonl" in argv[image + 1:], argv)
-    build = bd.command("build")
-    check("build: the BenchCAD Dockerfile, not the scoring sandbox",
-          pair(build, "-f", str(ROOT / "Dockerfile.benchcad")) and pair(build, "-t", bd.IMAGE), build)
-
-
-def test_refusals() -> None:
+        cmds = bd.commands("run", data=Path(d), out=Path(o))
+        check("run: two host commands", len(cmds) == 2, cmds)
+        prep, walk = (" ".join(c) for c in cmds)
+        check("run: program list from the shards, on the host", "benchcad_sample.py --programs" in prep
+              and str(Path(d).resolve()) in prep, prep)
+        check("run: one container per program", "--container cad-spec-benchcad --container-memory 4096m" in walk,
+              walk)
+        check("run: stops at 3,688 compared", "--stop-compared 3688" in walk, walk)
+        check("run: no docker command on the host side", all(c[0] != "docker" for c in cmds), cmds)
+        resumed = bd.commands("run", Path(d), Path(o), resume=True)
+        check("resume: reuses the list, continues the rows", len(resumed) == 1 and "--resume" in resumed[0], resumed)
+        smoke = bd.commands("smoke", out=Path(o), programs=Path(o) / "dev10.jsonl")
+        check("smoke: host run, then container run", len(smoke) == 2 and "--container" not in smoke[0]
+              and "--container" in smoke[1], smoke)
+    check("build: the BenchCAD Dockerfile", pair(bd.commands("build")[0], "-f", str(ROOT / "Dockerfile.benchcad")))
     with tempfile.TemporaryDirectory() as o:
         for name, kwargs in (("output inside the repo", {"data": Path(o), "out": ROOT / "tmp-out"}),
-                             ("data inside the repo", {"data": ROOT / "data", "out": Path(o)}),
-                             ("run without data", {"out": Path(o)}),
-                             ("run without output", {"data": Path(o)}),
                              ("output holding the repo", {"data": Path(o), "out": ROOT.parent}),
+                             ("data inside the repo", {"data": ROOT / "data", "out": Path(o)}),
                              ("output equal to the data", {"data": Path(o), "out": Path(o)}),
                              ("data inside the output", {"data": Path(o) / "shards", "out": Path(o)}),
-                             ("output inside the data", {"data": Path(o), "out": Path(o) / "out"})):
+                             ("run without data", {"out": Path(o)}),
+                             ("run without output", {"data": Path(o)})):
             try:
-                bd.command("run", **kwargs)
+                bd.commands("run", **kwargs)
                 check(f"refused: {name}", False, "accepted")
             except ValueError:
                 pass
-        try:
-            bd.command("smoke", out=Path(o))
-            check("refused: smoke without a list", False, "accepted")
-        except ValueError:
-            pass
+
+
+def rows_file(path: Path, rows: list[dict[str, Any]]) -> Path:
+    lines = [{"provenance": {}}] + [{"i": i, **r} for i, r in enumerate(rows)]
+    path.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8", newline="\n")
+    return path
+
+
+def test_smoke_summary() -> None:
+    with tempfile.TemporaryDirectory() as t:
+        host = rows_file(Path(t) / "h.jsonl", [{"pid": "a", "outcome": "agree", "wall_seconds": 10.0},
+                                               {"pid": "b", "outcome": "refused", "why": "static: x"},
+                                               {"pid": "c", "outcome": "flag", "wall_seconds": 20.0}])
+        same = rows_file(Path(t) / "s.jsonl", [{"pid": "a", "outcome": "agree", "wall_seconds": 12.5},
+                                               {"pid": "b", "outcome": "refused", "why": "static: x"},
+                                               {"pid": "c", "outcome": "flag", "wall_seconds": 21.5}])
+        text, ok = bd.smoke_summary(host, same)
+        # Extra time: (12.5 - 10) and (21.5 - 20): mean 2.00, min 1.50, max 2.50 over 2 timed programs.
+        check("same outcomes: PASS", ok and "PASS" in text, text)
+        check("extra time by hand", "mean 2.00 s, min 1.50 s, max 2.50 s (over 2 programs)" in text, text)
+        other = rows_file(Path(t) / "o.jsonl", [{"pid": "a", "outcome": "harness", "why": "container exit 137"},
+                                                {"pid": "b", "outcome": "refused"}, {"pid": "c", "outcome": "flag"}])
+        text, ok = bd.smoke_summary(host, other)
+        check("an outcome differs: FAIL naming the program", not ok and "FAIL" in text and "`a`" in text, text)
 
 
 def test_print_only() -> None:
     real = bd.subprocess.run
 
     def boom(*a: Any, **k: Any) -> Any:
-        raise AssertionError("docker was called")
+        raise AssertionError("a command was run")
 
     bd.subprocess.run = boom  # type: ignore[assignment]
     try:
@@ -132,8 +136,7 @@ def ignored(path: str, patterns: list[str]) -> bool:
     out = False
     for pat in patterns:
         neg = pat.startswith("!")
-        p = pat[1:] if neg else pat
-        p = p.rstrip("/")
+        p = (pat[1:] if neg else pat).rstrip("/")
         under_any = p.startswith("**/") and f"/{p[3:]}/" in f"/{path}/"
         if fnmatch.fnmatch(path, p) or path.startswith(p + "/") or under_any:
             out = not neg
@@ -154,19 +157,24 @@ def test_dockerfile() -> None:
         check(f"COPY source not under results/: {s}", not s.startswith("results"), s)
         check(f"COPY source in the build context: {s}", not ignored(s, patterns), patterns)
     check("results/ out of the build context", ignored("results/runs/x.jsonl", patterns), patterns)
-    copied = set(sources)
     for f in ar.CODE_FILES:
-        check(f"decision file copied: {f}", f in copied or any(f.startswith(s.rstrip("/") + "/") for s in copied),
+        check(f"decision file copied: {f}", f in sources or any(f.startswith(s.rstrip("/") + "/") for s in sources),
               sources)
-    check("frozen order copied", "docs/experiments/benchcad-replay-sample-order.txt" in copied, sources)
-    for pkg in ("manifold3d", "numpy", "pyarrow"):
+    for pkg in ("manifold3d", "numpy"):
         check(f"{pkg} pinned", re.search(rf"\b{pkg}==\d", text) is not None, pkg)
     check("constraints.txt pins CadQuery", "-c environments/cad_spec/constraints.txt" in text)
     check("not root at run time", re.search(r"^USER (?!root)\w+", text, re.M) is not None)
 
 
+def test_ci_job() -> None:
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    check("CI builds the BenchCAD image", re.search(r"docker build[^\n]*-f Dockerfile\.benchcad", ci) is not None)
+    check("CI never runs the BenchCAD image", re.search(r"docker run[^\n]*cad-spec-benchcad", ci) is None)
+
+
 def main() -> int:
-    for t in (test_run_command, test_smoke_and_build, test_refusals, test_print_only, test_dockerfile):
+    for t in (test_contained_command, test_host_commands, test_smoke_summary, test_print_only, test_dockerfile,
+              test_ci_job):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run

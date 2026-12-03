@@ -290,3 +290,14 @@ jobs:
           docker run --rm --network none --read-only --tmpfs /tmp:size=64m \
             --memory 2g --pids-limit 128 --cap-drop ALL --security-opt no-new-privileges \
             -v "$PWD/answer.py:/in/answer.py:ro" cad-spec score plate-01 /in/answer.py
+
+  # Ruling 7 on PR #51 (Bilal, 3 December 2026): build the BenchCAD replay image on every push; never run it
+  # here (third-party programs run only on Bilal's go, one container per program from the host).
+  docker-benchcad:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the BenchCAD replay image (BuildKit, so its own dockerignore applies; no run)
+        env:
+          DOCKER_BUILDKIT: "1"
+        run: docker build -f Dockerfile.benchcad -t cad-spec-benchcad .

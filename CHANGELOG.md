@@ -25,6 +25,15 @@ Scores are only comparable within one scorer version
   (host, network; each kept only at its pinned sha256); `--programs LIST
   --data DIR` builds the program list offline, after checking every shard
   and rebuilding the frozen order byte for byte.
+- Bilal's rulings on PR #51 (3 December 2026; dated amendment to the
+  sample record): `--container IMAGE` keeps the controller on the host and
+  runs every program in its own fresh container with no mounts, the code
+  on stdin (`--contained`), the image pinned by id and its decision code
+  checked against the checkout; each start is logged and a program with no
+  saved row runs at most once more after a crash; both engines get a no-op
+  `show_object`; CI builds the image (never runs it). The launcher's
+  `smoke` runs the dev list on the host and in containers, and
+  `smoke-summary` checks equal outcomes and the extra time per program.
 - `Dockerfile.benchcad` (with its own `.dockerignore`: only named files
   enter the build context, never `results/`) and `scripts/benchcad_docker.py`,
   which holds the lockdown flags (no network, data read-only, 8 GB memory

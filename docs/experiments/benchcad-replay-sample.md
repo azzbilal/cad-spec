@@ -104,3 +104,23 @@ The walk extends until 3,688 programs are compared, so that 0 flags can bring th
 Clopper-Pearson upper end, the interval the report prints, under 0.1% (1 - 0.025^(1/3,688) = 0.09998%).
 In step 3 of the stopping rule, 3,000 is replaced by 3,688; everything else stands. The sections above
 keep their original text.
+
+## Amendment, 3 December 2026 (Bilal, rulings on PR #51, before any run and before any program's code was read)
+
+1. Resume after a crash (ruling 5). Step 4 of the stopping rule ("No program is re-run or replaced") now
+   reads: a program with a saved row is never run again. A program that started and left no saved row (the
+   run crashed while it ran) may run once more, and the report names it. A program that started twice
+   without a saved row is not run a third time; it is a harness outcome. Every start is logged in the rows
+   file before the program starts, so these cases can be told apart.
+2. Where programs run (ruling 6). The controller (the walk, the comparison, the rows file, the report)
+   runs on the host. Every program runs in its own fresh container that receives only that program's code
+   on its standard input, with no network and no mounted folder, so no program can reach the rows file,
+   the shards or another program. This replaces "data mounted read-only" in the changes of 2 December
+   2026: the shards are read on the host only. The memory cap of 8 GB holds for all containers together:
+   with 2 programs at a time (ruling 4) each container is capped at 4 GB.
+3. `show_object` (ruling 2). Both engines get a `show_object` that does nothing, as BenchCAD's own harness
+   defines one, so a program that calls it is not lost to a missing name.
+4. CadQuery version (ruling 3). CadQuery 2.8.0 is kept. A program that fails for version reasons is not
+   compared and gets its own line in the report.
+
+The sections above keep their original text.

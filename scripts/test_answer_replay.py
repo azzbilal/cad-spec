@@ -640,6 +640,108 @@ def test_list_render() -> None:
           fewer)
 
 
+def test_resume_rule() -> None:
+    """Ruling 5 on PR #51: a saved row is never run again; a start without a row may run once more; a
+    second start without a row gets a harness row instead of a third run. Starts are logged before a
+    program starts."""
+    progs = [ar.Program(f"code {i}", "core", ident=f"p{i}") for i in range(4)]
+    done = {0: {"pid": "p0", "answers": 1, "outcome": "agree", "why": ""}}
+    starts = ar.Counter({0: 1, 1: 1, 2: 2})
+    plan = ar.resume_plan(progs, done, starts)
+    check("only the twice-started program without a row is given up", list(plan) == [2]
+          and plan[2]["outcome"] == "harness" and "ruling 5" in plan[2]["why"], plan)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = write_list(Path(tmp) / "r.jsonl", [{"provenance": {"stop": 1}}, {"i": 0, "start": "p0"},
+                                                  {"i": 0, "pid": "p0", "outcome": "agree"}, {"i": 1, "start": "p1"},
+                                                  {"i": 1, "start": "p1"}])
+        prov, rows, got, _ = ar.read_rows(path)
+        check("read_rows: starts counted apart from rows", got == ar.Counter({0: 1, 1: 2}) and list(rows) == [0]
+              and prov == {"stop": 1}, (got, rows))
+    order: list[str] = []
+
+    def fake(p: ar.Program) -> dict[str, Any]:
+        order.append(f"run {p.pid}")
+        return {"pid": p.pid, "answers": 1, "outcome": "agree", "why": ""}
+
+    ar.run_ordered(progs, 1, stop=2, one=fake, on_start=lambda i: order.append(f"start p{i}"))
+    check("each start is logged before its program runs", order == ["start p0", "run p0", "start p1", "run p1"],
+          order)
+    intro = " ".join(ar.list_intro({}, "l", 2, 2, 0, 4, 1, True, ["p1"]))
+    check("the report names programs started more than once", "Started more than once after a crash" in intro
+          and "`p1`" in intro, intro)
+
+
+class FakeRun:
+    """Stands in for subprocess.run: answers `docker image inspect` and `docker run` from canned records."""
+
+    def __init__(self, record: dict[str, Any] | None, timeout: bool = False, image: str = "sha256:feed") -> None:
+        self.record, self.timeout, self.image, self.calls = record, timeout, image, []  # type: ignore[var-annotated]
+
+    def __call__(self, cmd: list[str], **kw: Any) -> Any:
+        self.calls.append(cmd)
+        if cmd[:3] == ["docker", "image", "inspect"]:
+            return subprocess.CompletedProcess(cmd, 0 if self.image else 1, stdout=self.image + "\n", stderr="")
+        if cmd[:2] == ["docker", "kill"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if self.timeout:
+            raise subprocess.TimeoutExpired(cmd, 1)
+        out = "noise\n" + (ar.TAG + json.dumps(self.record) + "\n" if self.record is not None else "")
+        return subprocess.CompletedProcess(cmd, 0 if self.record is not None else 137, stdout=out, stderr="")
+
+
+def test_container_controller() -> None:
+    """Ruling 6 on PR #51: the host compares what one container per program reports; a stale image stops
+    the run; a timeout kills the container by name; a container that prints no record is a harness
+    outcome."""
+    code_ids = {f: ar.blob_id(ar.ROOT / f) for f in ar.CODE_FILES}
+    p = ar.Program(PLATE, "planar selectors", ident="one")
+    truth = 1000.0
+    rec = {"code": code_ids, "engines": {"cadquery": "x"}, "occt": occt(truth),
+           "shim": shim(levels(truth, 0.01))}
+    run = FakeRun(rec)
+    row = ar.replay_container(p, "sha256:feed", "4096m", code_ids, run=run)
+    docker = run.calls[0]
+    check("agreement decided on the host", row["outcome"] == "agree" and row["pid"] == "one", row)
+    check("the container gets no mount and stdin", "-i" in docker and not any(f in ("--mount", "-v") for f in docker),
+          docker)
+    check("wall time recorded", isinstance(row.get("wall_seconds"), float), row)
+    stale = FakeRun({**rec, "code": {**code_ids, "scripts/cq_shim.py": "0" * 40}})
+    try:
+        ar.replay_container(p, "sha256:feed", "4096m", code_ids, run=stale)
+        check("stale image stops the run", False, "accepted")
+    except RuntimeError:
+        pass
+    slow = FakeRun(rec, timeout=True)
+    row = ar.replay_container(p, "sha256:feed", "4096m", code_ids, run=slow)
+    name = docker[docker.index("--name") + 1]
+    check("timeout: harness, container killed by name", row["outcome"] == "harness"
+          and slow.calls[-1][:2] == ["docker", "kill"] and slow.calls[-1][2].startswith("cad-spec-replay-")
+          and name.startswith("cad-spec-replay-"), (row, slow.calls))
+    row = ar.replay_container(p, "sha256:feed", "4096m", code_ids, run=FakeRun(None))
+    check("no record: harness with the exit code", row["outcome"] == "harness" and "137" in row["why"], row)
+    image_id, versions = ar.container_setup("cad-spec-benchcad", "4096m", code_ids, run=FakeRun(rec))
+    check("setup: image id and the image's engines", image_id == "sha256:feed" and versions == {"cadquery": "x"},
+          (image_id, versions))
+    for name, fake in (("unknown image", FakeRun(rec, image="")),
+                       ("stale image", FakeRun({**rec, "code": {}}))):
+        try:
+            ar.container_setup("cad-spec-benchcad", "4096m", code_ids, run=fake)
+            check(f"setup refuses: {name}", False, "accepted")
+        except RuntimeError:
+            pass
+
+
+def test_contained_and_show_object() -> None:
+    """The in-container entry with real workers (as inside the image), and ruling 2: a program that calls
+    show_object, undefined in both engines' namespaces, now builds in both and agrees."""
+    info = ar.contained({"info": True})
+    check("info: decision code ids as git has them, no records", info["code"] == ar.git_blobs(list(ar.CODE_FILES))
+          and "occt" not in info, info)
+    rec = ar.contained({"id": "s", "code": PLATE + "show_object(result)\nshow_object(result, name='plate')\n"})
+    res = ar.compare(rec["occt"], rec["shim"])
+    check("show_object stub: both engines build, agree", res["outcome"] == "agree", (res, rec["occt"]))
+
+
 def test_list_end_to_end() -> None:
     """A program list through both real workers, the report, a re-render and a resume that runs nothing."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -661,8 +763,8 @@ def test_list_end_to_end() -> None:
         side = out.with_suffix(".jsonl")
         lines = side.read_text(encoding="utf-8").splitlines() if side.exists() else []
         head = json.loads(lines[0]) if lines else {}
-        check("rows: provenance then one row", len(lines) == 2 and head["provenance"]["stop"] == 1
-              and json.loads(lines[1])["i"] == 0, lines)
+        check("rows: provenance, the start of program 0, its row", len(lines) == 3 and head["provenance"]["stop"] == 1
+              and json.loads(lines[1]) == {"i": 0, "start": "one"} and json.loads(lines[2])["i"] == 0, lines)
         check("provenance code ids match git's", head.get("provenance", {}).get("code")
               == ar.git_blobs(list(ar.CODE_FILES)), head)
         out2 = t / "r2.md"
@@ -690,7 +792,8 @@ def main() -> int:
               test_delivered, test_render_fixes, test_fresh_workers, test_undeleted_folder_reported,
               test_capped_limits, test_blob_id, test_load_programs, test_stop_prefix, test_run_ordered,
               test_program_lines, test_list_render, test_run_ordered_window_and_interrupt,
-              test_list_precision, test_list_end_to_end):
+              test_list_precision, test_resume_rule, test_container_controller, test_contained_and_show_object,
+              test_list_end_to_end):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run

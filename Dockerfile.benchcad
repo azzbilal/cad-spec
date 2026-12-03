@@ -1,15 +1,18 @@
-# BenchCAD replay image (ruling D14; record docs/experiments/benchcad-replay-sample.md).
+# BenchCAD replay image (ruling D14; record docs/experiments/benchcad-replay-sample.md and its
+# amendment of 3 December 2026).
 #
-# NOT the scoring sandbox (that is `Dockerfile`, promise P-06). This image runs the dual-engine replay
-# (scripts/answer_replay.py --programs) on third-party programs. Build and run it only through
-# scripts/benchcad_docker.py, which holds the lockdown flags: no network, the shards mounted read-only,
-# memory capped at 8 GB with no swap beyond it, read-only root filesystem, all capabilities dropped.
+# NOT the scoring sandbox (that is `Dockerfile`, promise P-06). One fresh container of this image runs one
+# program (ruling 6 on PR #51): `python scripts/answer_replay.py --contained` reads that program's code on
+# stdin, runs it in the OCCT and shim workers and prints their two records. The controller (the walk, the
+# comparison, the rows file, the report) stays on the host. Start containers only through
+# scripts/benchcad_docker.py and answer_replay.py --container, which hold the lockdown flags: no network,
+# no mounts, read-only root filesystem, memory capped with no swap beyond it, all capabilities dropped.
 #
 #   python scripts/benchcad_docker.py build            # prints the command; --execute runs it
 #
-# Only named files are copied (Dockerfile.benchcad.dockerignore also keeps everything else, results/ and
-# its sealed splits included, out of the build context). The repository layout is kept under
-# /opt/cad-spec because answer_replay.py finds the package and the order file from its own path.
+# Only named files are copied (Dockerfile.benchcad.dockerignore keeps everything else, results/ and its
+# sealed splits included, out of the build context under BuildKit). The repository layout is kept under
+# /opt/cad-spec because answer_replay.py finds the package and its workers from its own path.
 FROM python:3.12.10-slim
 
 RUN apt-get update \
@@ -21,14 +24,13 @@ COPY environments/cad_spec/constraints.txt environments/cad_spec/pyproject.toml 
 COPY environments/cad_spec/cad_spec environments/cad_spec/cad_spec
 # The engines of the host venv used for run 1 and the twin fixes: CadQuery and OCP from constraints.txt.
 RUN pip install --no-cache-dir -c environments/cad_spec/constraints.txt ./environments/cad_spec \
-    manifold3d==3.5.5 numpy==2.5.3 pyarrow==26.0.1
+    manifold3d==3.5.5 numpy==2.5.3
 
-COPY scripts/answer_replay.py scripts/cq_shim.py scripts/dual_engine_probe.py scripts/shim_coverage.py scripts/benchcad_sample.py scripts/
-COPY docs/experiments/benchcad-replay-sample-order.txt docs/experiments/
+COPY scripts/answer_replay.py scripts/cq_shim.py scripts/dual_engine_probe.py scripts/shim_coverage.py scripts/
 
 RUN useradd --create-home --uid 10001 replay
 USER replay
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONIOENCODING=utf-8 \
     HOME=/tmp
-CMD ["python", "scripts/answer_replay.py", "--help"]
+CMD ["python", "scripts/answer_replay.py", "--contained"]

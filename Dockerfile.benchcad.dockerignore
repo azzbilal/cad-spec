@@ -9,6 +9,4 @@
 !scripts/cq_shim.py
 !scripts/dual_engine_probe.py
 !scripts/shim_coverage.py
-!scripts/benchcad_sample.py
-!docs/experiments/benchcad-replay-sample-order.txt
 **/__pycache__
