@@ -973,6 +973,12 @@ def run(progs: list[Program], jobs: int, levels: tuple[int, ...] = LEVELS) -> li
         return list(ex.map(lambda p: replay_one(p, levels), progs))
 
 
+def memory_probe_supported() -> bool:
+    """Whether free_memory_mb has a way to read this platform's memory (a failed reading is another
+    matter: the gate holds until a reading succeeds)."""
+    return sys.platform == "win32" or Path("/proc/meminfo").is_file()
+
+
 def free_memory_mb() -> int | None:
     """Free physical memory of this machine in MB (Windows: GlobalMemoryStatusEx's available physical
     memory; Linux: MemAvailable), or None when it cannot be read."""
@@ -1029,7 +1035,7 @@ def stop_prefix(outcomes: list[str], stop: int | None) -> int:
 
 def run_ordered(progs: list[Program], jobs: int, stop: int | None = None, levels: tuple[int, ...] = LEVELS,
                 done: dict[int, dict[str, Any]] | None = None, one: Any = None, sink: Any = None,
-                on_start: Any = None, room: Any = None, poll: float = 10.0,
+                on_start: Any = None, room: Any = None, poll: float = 10.0, settle: float = 5.0,
                 ) -> tuple[list[dict[str, Any]], int]:
     """Replay `progs` in list order, at most `jobs` at a time, and stop starting new ones once the finished
     head of the list holds `stop` compared programs. Returns the rows of the shortest such prefix (the whole
@@ -1040,8 +1046,10 @@ def run_ordered(progs: list[Program], jobs: int, stop: int | None = None, levels
     container, or a stand-in in self-tests). A statically refused program never
     starts a worker. `room()`, when given, is asked before each start; while it says no, nothing new starts
     (not even its start line), the running programs go on and are recorded, and it is asked again every
-    `poll` seconds (Bilal, 3 December 2026: no new program while free memory is under 3 GB). It changes
-    when a program starts, never an outcome or the cut."""
+    `poll` seconds (Bilal, 3 December 2026: no new program while free memory is under 3 GB). With `room`,
+    one reading admits one program: the next is asked at the earliest `settle` seconds later, once the
+    program just started has taken its memory (Codex review, round 7). It changes when a program starts,
+    never an outcome or the cut."""
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
     rows = dict(done or {})
@@ -1072,7 +1080,7 @@ def run_ordered(progs: list[Program], jobs: int, stop: int | None = None, levels
     with ThreadPoolExecutor(width) as ex:
         try:
             while True:
-                held = False
+                held = settling = False
                 # Start a program only within `width` places of the first unfinished one, so a slow head
                 # cannot let the walk run far past the stop (Codex review of this PR).
                 while not enough() and len(pending) < width:
@@ -1087,12 +1095,16 @@ def run_ordered(progs: list[Program], jobs: int, stop: int | None = None, levels
                         on_start(nxt)
                     pending[ex.submit(task, progs[nxt])] = nxt
                     nxt += 1
+                    if room is not None:  # one start per reading (Codex review, round 7)
+                        settling = True
+                        break
                 if not pending and not held:
                     break
                 if not pending:
                     time.sleep(poll)
                     continue
-                finished, _ = wait(pending, timeout=poll if held else None, return_when=FIRST_COMPLETED)
+                timeout = poll if held else settle if settling else None
+                finished, _ = wait(pending, timeout=timeout, return_when=FIRST_COMPLETED)
                 for f in finished:
                     keep(f)
         except BaseException:
@@ -1313,8 +1325,10 @@ def _main_list(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     if stop is not None and stop < 1:
         print("refused: --stop-compared must be at least 1")
         return 1
-    if args.min_free_mb < 0 or (args.min_free_mb and not args.rows and free_memory_mb() is None):
-        print("refused: --min-free-mb must be at least 0, and this machine's free memory must be readable")
+    # Only a platform with no memory probe is refused here; a reading that fails now or later holds the
+    # gate until one succeeds (Codex review, round 7).
+    if args.min_free_mb < 0 or (args.min_free_mb and not args.rows and not memory_probe_supported()):
+        print("refused: --min-free-mb must be at least 0, and needs Windows or Linux (/proc/meminfo)")
         return 1
     code_ids = {f: blob_id(ROOT / f) for f in CODE_FILES}
     versions = classifier = engines()  # the static tiers above came from this host's CadQuery API

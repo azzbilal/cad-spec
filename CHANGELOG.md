@@ -70,7 +70,10 @@ Scores are only comparable within one scorer version
   Bilal's rule of 3 December): no new program starts, not even its start
   line, while the machine's free memory is under N MB or cannot be read;
   running programs go on and are recorded. It changes when a program
-  starts, never an outcome or the cut.
+  starts, never an outcome or the cut. Codex round 7: one reading admits
+  one program, and the next is asked at the earliest 5 s later, once the
+  first has taken its memory; a failed reading at the start holds the gate
+  like one later (only a platform with no probe is refused).
 - `Dockerfile.benchcad` (with its own `.dockerignore`: only named files
   enter the build context, never `results/`) and `scripts/benchcad_docker.py`,
   which holds the lockdown flags (no network, data read-only, 8 GB memory

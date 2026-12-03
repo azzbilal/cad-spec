@@ -550,21 +550,44 @@ def test_memory_gate() -> None:
 
     want, _ = ar.run_ordered(progs, 2, stop=None, one=fake)
     answers = iter([False, False, True, False, True, False, False, False, True])
-    asked: list[int] = []
     events: list[str] = []
 
     def room_seq() -> bool:
         ok = next(answers, True)
-        asked.append(len(events))
+        events.append("allow" if ok else "deny")
         return ok
 
-    rows, past = ar.run_ordered(progs, 2, stop=None, one=fake, room=room_seq, poll=0.01,
+    rows, past = ar.run_ordered(progs, 2, stop=None, one=fake, room=room_seq, poll=0.01, settle=0.01,
                                 on_start=lambda i: events.append(f"start {i}"),
                                 sink=lambda i, r: events.append(f"row {i}"))
     check("gated run: the same rows as the ungated run", rows == want and past == 0, rows)
     check("gated run: every program started once, in list order",
           [e for e in events if e.startswith("start")] == [f"start {i}" for i in range(5)], events)
-    check("gated run: a refusal of the gate was asked again (it held, then went on)", len(asked) >= 9, asked)
+    # Codex review, round 7: no start line while the gate says no (it would count as an attempt on a
+    # resume), and one reading admits one program.
+    check("gated run: every start line comes right after an allow, never after a deny",
+          all(k > 0 and events[k - 1] == "allow" for k, e in enumerate(events) if e.startswith("start")), events)
+    check("gated run: each allow admits at most one program", all(
+        not (events[k].startswith("start") and events[k + 1].startswith("start")) for k in range(len(events) - 1)),
+        events)
+    check("gated run: the gate held (it said no 6 times, and was asked again)", events.count("deny") == 6, events)
+    check("this platform has a memory probe", ar.memory_probe_supported())
+    # Two free slots at once: the second program is admitted only `settle` seconds after the first started,
+    # so its reading sees the first one's memory (Codex review, round 7). The truth is the settle given.
+    starts: list[float] = []
+
+    def slow(p: ar.Program) -> dict[str, Any]:
+        time.sleep(0.6)
+        return {"pid": p.pid, "answers": 1, "outcome": "agree", "why": ""}
+
+    ar.run_ordered(progs[:2], 2, stop=None, one=slow, room=lambda: True, poll=0.01, settle=0.3,
+                   on_start=lambda i: starts.append(time.perf_counter()))
+    check("gated run: the second start waits the settle time", len(starts) == 2 and starts[1] - starts[0] >= 0.25,
+          starts)
+    starts.clear()
+    ar.run_ordered(progs[:2], 2, stop=None, one=slow, on_start=lambda i: starts.append(time.perf_counter()))
+    check("ungated run: both start at once (the check above can fail)", len(starts) == 2
+          and starts[1] - starts[0] < 0.25, starts)
 
 
 def test_run_ordered() -> None:
@@ -772,9 +795,10 @@ def test_container_controller() -> None:
               and argv[argv.index("cad-spec.run=feedc0de") - 1] == "--label", argv)
     check("setup: image id and the image's engines", image_id == "sha256:feed" and versions == {"cadquery": "x"},
           (image_id, versions))
+    other = f"{sys.version_info[0]}.{sys.version_info[1] + 1}"  # never the controller's own version
     for name, fake in (("unknown image", FakeRun(rec, image="")),
                        ("stale image", FakeRun({**rec, "code": {}})),
-                       ("another Python minor version (Codex, round 6)", FakeRun({**rec, "python": "3.11"})),
+                       ("another Python minor version (Codex, rounds 6, 7)", FakeRun({**rec, "python": other})),
                        ("no Python version", FakeRun({k: v for k, v in rec.items() if k != "python"}))):
         try:
             ar.container_setup("cad-spec-benchcad", "4096m", code_ids, "feedc0de", run=fake)
