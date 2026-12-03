@@ -64,7 +64,13 @@ Scores are only comparable within one scorer version
   failed` (it was reported `refused`); `occt failed` checks the raised
   class's own module, so a program's subclass of an OCP exception is not
   one; the cadquery names include `__version__` and the other underscored
-  top-level names.
+  top-level names. Codex round 6: a container run refuses an image whose
+  Python minor version differs from the controller's (the static parse
+  would use another grammar). `--min-free-mb N` (the walk passes 3072,
+  Bilal's rule of 3 December): no new program starts, not even its start
+  line, while the machine's free memory is under N MB or cannot be read;
+  running programs go on and are recorded. It changes when a program
+  starts, never an outcome or the cut.
 - `Dockerfile.benchcad` (with its own `.dockerignore`: only named files
   enter the build context, never `results/`) and `scripts/benchcad_docker.py`,
   which holds the lockdown flags (no network, data read-only, 8 GB memory

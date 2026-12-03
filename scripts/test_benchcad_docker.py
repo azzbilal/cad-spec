@@ -74,6 +74,7 @@ def test_host_commands() -> None:
         check("run: one container per program", "--container cad-spec-benchcad --container-memory 4096m" in walk,
               walk)
         check("run: stops at 3,688 compared", "--stop-compared 3688" in walk, walk)
+        check("run: no new program under 3 GB free (Bilal, 3 Dec)", "--min-free-mb 3072" in walk, walk)
         check("run: no docker command on the host side", all(c[0] != "docker" for c in cmds), cmds)
         resumed = bd.commands("run", Path(d), Path(o), resume=True)
         check("resume: reuses the list, continues the rows", len(resumed) == 1 and "--resume" in resumed[0], resumed)

@@ -45,6 +45,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -526,6 +527,46 @@ def test_stop_prefix() -> None:
     check("empty list", ar.stop_prefix([], 3) == 0)
 
 
+def test_memory_gate() -> None:
+    """Bilal, 3 December 2026: no new program while free memory is under 3 GB. The gate changes when a
+    program starts, never the rows: the truth is the ungated run of the same stand-in programs."""
+    said: list[str] = []
+    readings = iter([5000, 3072, 3071, None, 4000, 4000])
+    room = ar.memory_gate(3072, probe=lambda: next(readings), say=said.append)
+    got = [room() for _ in range(6)]
+    check("gate: yes at and above the floor, no below it or unreadable",
+          got == [True, True, False, False, True, True], got)
+    check("gate: one line when it holds, one when it releases", len(said) == 2 and "holding" in said[0]
+          and "free 3071 MB" in said[0] and "released" in said[1], said)
+    free = ar.free_memory_mb()
+    check("this machine's free memory is readable", isinstance(free, int) and free > 0, free)
+
+    seq = ["agree", "flag", "agree", "occt failed", "agree"]
+    progs = [ar.Program(f"code {i}", "core", ident=f"p{i}") for i in range(len(seq))]
+
+    def fake(p: ar.Program) -> dict[str, Any]:
+        time.sleep(0.02)
+        return {"pid": p.pid, "answers": 1, "outcome": seq[int(p.pid[1:])], "why": ""}
+
+    want, _ = ar.run_ordered(progs, 2, stop=None, one=fake)
+    answers = iter([False, False, True, False, True, False, False, False, True])
+    asked: list[int] = []
+    events: list[str] = []
+
+    def room_seq() -> bool:
+        ok = next(answers, True)
+        asked.append(len(events))
+        return ok
+
+    rows, past = ar.run_ordered(progs, 2, stop=None, one=fake, room=room_seq, poll=0.01,
+                                on_start=lambda i: events.append(f"start {i}"),
+                                sink=lambda i, r: events.append(f"row {i}"))
+    check("gated run: the same rows as the ungated run", rows == want and past == 0, rows)
+    check("gated run: every program started once, in list order",
+          [e for e in events if e.startswith("start")] == [f"start {i}" for i in range(5)], events)
+    check("gated run: a refusal of the gate was asked again (it held, then went on)", len(asked) >= 9, asked)
+
+
 def test_run_ordered() -> None:
     """The cut depends on outcomes in list order only: the same rows for 1 and 4 jobs, whatever order the
     programs finish in (later ones are made to finish first)."""
@@ -701,7 +742,7 @@ def test_container_controller() -> None:
     code_ids = {f: ar.blob_id(ar.ROOT / f) for f in ar.CODE_FILES}
     p = ar.Program(PLATE, "planar selectors", ident="one")
     truth = 1000.0
-    rec = {"code": code_ids, "engines": {"cadquery": "x"}, "occt": occt(truth),
+    rec = {"code": code_ids, "engines": {"cadquery": "x"}, "python": ar.python_grammar(), "occt": occt(truth),
            "shim": shim(levels(truth, 0.01))}
     run = FakeRun(rec)
     row = ar.replay_container(p, "sha256:feed", "4096m", code_ids, "feedc0de", run=run)
@@ -732,7 +773,9 @@ def test_container_controller() -> None:
     check("setup: image id and the image's engines", image_id == "sha256:feed" and versions == {"cadquery": "x"},
           (image_id, versions))
     for name, fake in (("unknown image", FakeRun(rec, image="")),
-                       ("stale image", FakeRun({**rec, "code": {}}))):
+                       ("stale image", FakeRun({**rec, "code": {}})),
+                       ("another Python minor version (Codex, round 6)", FakeRun({**rec, "python": "3.11"})),
+                       ("no Python version", FakeRun({k: v for k, v in rec.items() if k != "python"}))):
         try:
             ar.container_setup("cad-spec-benchcad", "4096m", code_ids, "feedc0de", run=fake)
             check(f"setup refuses: {name}", False, "accepted")
@@ -947,6 +990,8 @@ def test_contained_and_show_object() -> None:
     info = ar.contained({"info": True})
     check("info: decision code ids as git has them, no records", info["code"] == ar.git_blobs(list(ar.CODE_FILES))
           and "occt" not in info, info)
+    check("info: the Python minor version", info.get("python") == f"{sys.version_info[0]}.{sys.version_info[1]}",
+          info)
     rec = ar.contained({"id": "s", "code": PLATE + "show_object(result)\nshow_object(result, name='plate')\n"})
     res = ar.compare(rec["occt"], rec["shim"])
     check("show_object stub: both engines build, agree", res["outcome"] == "agree", (res, rec["occt"]))
@@ -1028,7 +1073,7 @@ def main() -> int:
               test_capped_limits, test_blob_id, test_load_programs, test_stop_prefix, test_run_ordered,
               test_program_lines, test_list_render, test_run_ordered_window_and_interrupt,
               test_list_precision, test_resume_rule, test_container_controller, test_container_memory,
-              test_run_label, test_failure_kind, test_list_static_outcomes,
+              test_run_label, test_failure_kind, test_list_static_outcomes, test_memory_gate,
               test_contained_and_show_object,
               test_list_end_to_end):
         try:

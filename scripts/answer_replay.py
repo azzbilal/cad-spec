@@ -781,6 +781,12 @@ def replay_one(p: Program, levels: tuple[int, ...] = LEVELS) -> dict[str, Any]:
     return _row(p, occt, shim, time.perf_counter() - t0)
 
 
+def python_grammar() -> str:
+    """This interpreter's major.minor: the grammar `ast` parses with, so the static classification of a list
+    (code that does not parse is `program failed`) matches the workers only on the same minor version."""
+    return f"{sys.version_info.major}.{sys.version_info.minor}"
+
+
 def engines() -> dict[str, str]:
     from importlib.metadata import version
 
@@ -791,7 +797,8 @@ def contained(job: dict[str, Any]) -> dict[str, Any]:
     """Inside a per-program container (ruling 6 on PR #51): the decision code's blob ids and the engine
     versions, and, unless the job only asks for that ({"info": true}), the two engine records of the one
     program on stdin. The comparison and the rows stay with the controller on the host."""
-    out: dict[str, Any] = {"code": {f: blob_id(ROOT / f) for f in CODE_FILES}, "engines": engines()}
+    out: dict[str, Any] = {"code": {f: blob_id(ROOT / f) for f in CODE_FILES}, "engines": engines(),
+                           "python": python_grammar()}
     if not job.get("info"):
         out["occt"], out["shim"] = engine_records(str(job["id"]), str(job["code"]),
                                                   tuple(job.get("levels", LEVELS)))
@@ -903,8 +910,9 @@ def ask_container(cmd: list[str], name: str, job: dict[str, Any], run: Any = sub
 def container_setup(image: str, memory: str, code_ids: dict[str, str], rid: str, run: Any = subprocess.run,
                     ) -> tuple[str, dict[str, str]]:
     """The image's id (every program then runs that exact image, even if the tag moves) and its engine
-    versions, from one container that runs no program. Refuses (RuntimeError) an unknown image or one whose
-    decision code differs from this checkout."""
+    versions, from one container that runs no program. Refuses (RuntimeError) an unknown image, one whose
+    decision code differs from this checkout, or one whose Python minor version differs from the
+    controller's (Codex review, round 6)."""
     import uuid
 
     import benchcad_docker as bd
@@ -920,6 +928,9 @@ def container_setup(image: str, memory: str, code_ids: dict[str, str], rid: str,
         raise RuntimeError(f"the image does not answer: {why}")
     if rec.get("code") != code_ids:
         raise RuntimeError("the image's decision code differs from this checkout: rebuild the image")
+    if rec.get("python") != python_grammar():  # Codex review, round 6
+        raise RuntimeError(f"the image's Python {rec.get('python')} is not this controller's {python_grammar()}: "
+                           "the static parse of the list would use another grammar than the workers")
     return image_id, dict(rec["engines"])
 
 
@@ -962,6 +973,48 @@ def run(progs: list[Program], jobs: int, levels: tuple[int, ...] = LEVELS) -> li
         return list(ex.map(lambda p: replay_one(p, levels), progs))
 
 
+def free_memory_mb() -> int | None:
+    """Free physical memory of this machine in MB (Windows: GlobalMemoryStatusEx's available physical
+    memory; Linux: MemAvailable), or None when it cannot be read."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            class Status(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong),
+                            *((f, ctypes.c_ulonglong) for f in ("total", "avail", "page_total", "page_avail",
+                                                                "virt_total", "virt_avail", "ext_avail"))]
+
+            st = Status()
+            st.length = ctypes.sizeof(Status)
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):  # type: ignore[attr-defined]
+                return None
+            return int(st.avail // (1024 * 1024))
+        for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) // 1024
+    except (OSError, ValueError, AttributeError):
+        return None
+    return None
+
+
+def memory_gate(min_mb: int, probe: Any = free_memory_mb, say: Any = print) -> Any:
+    """A `room()` for run_ordered: yes while free memory is at least `min_mb` MB. A probe that cannot read
+    the memory counts as no room (fail closed). `say` gets one line when the gate starts holding and one
+    when it lets programs start again."""
+    state = {"held": False}
+
+    def room() -> bool:
+        free = probe()
+        ok = free is not None and free >= min_mb
+        if ok == state["held"]:
+            state["held"] = not ok
+            say(f"memory gate: {'holding' if not ok else 'released'}, free {free} MB, floor {min_mb} MB")
+        return ok
+
+    return room
+
+
 def stop_prefix(outcomes: list[str], stop: int | None) -> int:
     """Length of the shortest prefix holding `stop` compared outcomes; the whole list if it holds fewer."""
     if stop is None:
@@ -976,7 +1029,7 @@ def stop_prefix(outcomes: list[str], stop: int | None) -> int:
 
 def run_ordered(progs: list[Program], jobs: int, stop: int | None = None, levels: tuple[int, ...] = LEVELS,
                 done: dict[int, dict[str, Any]] | None = None, one: Any = None, sink: Any = None,
-                on_start: Any = None,
+                on_start: Any = None, room: Any = None, poll: float = 10.0,
                 ) -> tuple[list[dict[str, Any]], int]:
     """Replay `progs` in list order, at most `jobs` at a time, and stop starting new ones once the finished
     head of the list holds `stop` compared programs. Returns the rows of the shortest such prefix (the whole
@@ -985,7 +1038,10 @@ def run_ordered(progs: list[Program], jobs: int, stop: int | None = None, levels
     it finishes and `on_start(index)` each program before it starts (ruling 5 on PR #51: a resume can then
     tell a program that started but left no row); `one(program)` replaces the real replay (a per-program
     container, or a stand-in in self-tests). A statically refused program never
-    starts a worker."""
+    starts a worker. `room()`, when given, is asked before each start; while it says no, nothing new starts
+    (not even its start line), the running programs go on and are recorded, and it is asked again every
+    `poll` seconds (Bilal, 3 December 2026: no new program while free memory is under 3 GB). It changes
+    when a program starts, never an outcome or the cut."""
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
     rows = dict(done or {})
@@ -1016,6 +1072,7 @@ def run_ordered(progs: list[Program], jobs: int, stop: int | None = None, levels
     with ThreadPoolExecutor(width) as ex:
         try:
             while True:
+                held = False
                 # Start a program only within `width` places of the first unfinished one, so a slow head
                 # cannot let the walk run far past the stop (Codex review of this PR).
                 while not enough() and len(pending) < width:
@@ -1023,13 +1080,19 @@ def run_ordered(progs: list[Program], jobs: int, stop: int | None = None, levels
                         nxt += 1
                     if nxt >= len(progs) or nxt >= head() + width:
                         break
+                    if room is not None and not room():
+                        held = True
+                        break
                     if on_start is not None:
                         on_start(nxt)
                     pending[ex.submit(task, progs[nxt])] = nxt
                     nxt += 1
-                if not pending:
+                if not pending and not held:
                     break
-                finished, _ = wait(pending, return_when=FIRST_COMPLETED)
+                if not pending:
+                    time.sleep(poll)
+                    continue
+                finished, _ = wait(pending, timeout=poll if held else None, return_when=FIRST_COMPLETED)
                 for f in finished:
                     keep(f)
         except BaseException:
@@ -1250,6 +1313,9 @@ def _main_list(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     if stop is not None and stop < 1:
         print("refused: --stop-compared must be at least 1")
         return 1
+    if args.min_free_mb < 0 or (args.min_free_mb and not args.rows and free_memory_mb() is None):
+        print("refused: --min-free-mb must be at least 0, and this machine's free memory must be readable")
+        return 1
     code_ids = {f: blob_id(ROOT / f) for f in CODE_FILES}
     versions = classifier = engines()  # the static tiers above came from this host's CadQuery API
     one = None
@@ -1349,7 +1415,9 @@ def _main_list(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             for i, row in resume_plan(progs, done, starts).items():
                 done[i] = row
                 sink(i, row)
-            rows, past = run_ordered(progs, jobs, stop, done=done, sink=sink, on_start=started, one=one)
+            room = memory_gate(args.min_free_mb, say=lambda m: print(m, flush=True)) if args.min_free_mb else None
+            rows, past = run_ordered(progs, jobs, stop, done=done, sink=sink, on_start=started, one=one,
+                                     room=room)
         label += f"; rows {sidecar.name} sha256 {hashlib.sha256(sidecar.read_bytes()).hexdigest()[:16]}"
     label += "; " + ", ".join(f"{m} {v}" for m, v in provenance.get("engines", {}).items())
     if provenance.get("container"):
@@ -1403,6 +1471,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--programs", type=Path, help="replay a program list (.jsonl) instead of the saved answers")
     ap.add_argument("--stop-compared", type=int, help="program list: stop at the shortest prefix with N compared")
     ap.add_argument("--resume", action="store_true", help="program list: continue the rows beside --out")
+    ap.add_argument("--min-free-mb", type=int, default=0,
+                    help="program list: start no new program while free memory is under N MB (0: no gate)")
     ap.add_argument("--export-programs", type=Path, help="write a program list of held-out programs (smoke test)")
     ap.add_argument("--split", choices=("eval", "train"), default="eval", help="--export-programs: which split")
     ap.add_argument("--limit", type=int, default=10, help="--export-programs: how many (lowest ids)")

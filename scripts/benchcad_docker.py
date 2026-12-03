@@ -40,6 +40,7 @@ DOCKERFILE = "Dockerfile.benchcad"
 STOP = 3688  # compared programs: the record's amendment of 2 December 2026
 JOBS = 2  # programs at a time (ruling 4)
 TOTAL_MEMORY_MB = 8192  # all containers together (ruling D14 as changed 2 December 2026; ruling 4)
+MIN_FREE_MB = 3072  # the walk starts no new program while the host has less free memory (Bilal, 3 Dec 2026)
 
 
 def lockdown(memory: str) -> list[str]:
@@ -122,7 +123,7 @@ def commands(kind: str, data: Path | None = None, out: Path | None = None, progr
             raise ValueError("--out and --data overlap; keep the shards apart from the outputs")
         lst = str(out / "programs.jsonl")
         prep = [py, str(ROOT / "scripts" / "benchcad_sample.py"), "--programs", lst, "--data", str(data)]
-        walk = [*replay, *boxed, "--programs", lst, "--stop-compared", str(STOP),
+        walk = [*replay, *boxed, "--programs", lst, "--stop-compared", str(STOP), "--min-free-mb", str(MIN_FREE_MB),
                 "--out", str(out / "benchcad-replay.md"), *(["--resume"] if resume else [])]
         # A resume, or a run whose list was built but which stopped before its first row (Codex review,
         # round 2), reuses the list; answer_replay checks it against the rows' provenance on a resume.
