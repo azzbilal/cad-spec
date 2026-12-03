@@ -138,3 +138,9 @@ State file of the integrator loop. Untracked; not part of any PR.
 - 2026-12-03 decision: PR #51 (loop/benchcad-container) opened: program-list replay with the record's stopping rule, offline BenchCAD program list, Dockerfile.benchcad and a launcher holding the lockdown flags; image not built, no container run (Bilal: wait for go)
 - 2026-12-03 finding: Codex round 1 of PR #51: 7 findings; 6 fixed in 88eca21 (run-ahead past the prefix, interrupt lost running rows, interval rounded 0.0009997 to 0.0010, stop wording, output overlap with repo or data, Linux output uid); 1 open (rows file writable by workers sharing the uid)
 - 2026-12-03 correction: Bitdefender blocks inline shell code as malicious; never pass code inline, use script files (L-024)
+
+- 2026-12-02 PR #50 opened (BenchCAD sample rule; order rebuilt twice byte for byte). (moved from NOW)
+- 2026-12-03 #51: Bilal's rulings on Codex r2 items 4 and 7. Amendment 32c57f6 written before code;
+  cc1b673 run label cad-spec.run, timeout --signal=KILL inside each container, leftover removal on
+  start and resume, version-failure outcome; Codex r3 (5 findings) -> de51e98 run lock, docker call
+  deadlines, second sweep, note at zero; macOS case finding rejected. Pushed; comment on #51.
