@@ -336,6 +336,24 @@ def test_face_contact_weld() -> None:
     result, log = run(tilted)
     check("tilted contact: one solid", [e["solids"] for e in log] == [1], log)
     check("tilted contact: volume", close(volume(result), 30.1 * 20.3 * 4.42 + 10.1 * 8.7 * 3.33), volume(result))
+    # The walk's tables: a top on four legs flush with its corners, a back on the top, on a YZ workplane
+    # (contact planes x = const). The legs meet the top across fl(fl(h + t/2) - t/2) - fl(h/2 + h/2) =
+    # +7.1e-15 and the back overlaps it by fl(h + t) - fl(fl(h + t/2) + t/2) = -1.4e-14 (computed below).
+    h, t, s = 62.03, 4.235, 10.75
+    below = ((h + t / 2) + (-t / 2)) - ((h / 2) + (h / 2))
+    above = (h + t) - ((h + t / 2) + t / 2)
+    check("construction: legs gapped, back overlapped", below > 0 > above, (below, above))
+    table = (f"h, t, s = {h}, {t}, {s}\nw = cq.Workplane('YZ')\n"
+             "top = w.workplane(offset=h + t / 2).box(120.07, 60.03, t)\n"
+             "legs = (w.workplane(offset=h / 2).pushPoints([(a * (120.07 - s) / 2, b * (60.03 - s) / 2)"
+             " for a in (-1, 1) for b in (-1, 1)]).box(s, s, h))\n"
+             "back = w.workplane(offset=h + t).center(0, 20).box(120.07, 20.03, 9.1, centered=(True, True, False))\n"
+             "result = top.union(legs).union(back)")
+    result, log = run(table)
+    want = 120.07 * 60.03 * t + 4 * s * s * h + 120.07 * 20.03 * 9.1
+    check("table: legs 4 solids, then one solid twice", [e["solids"] for e in log] == [4, 1, 1], log)
+    check("table: delivered one solid", len(result.val().Solids()) == 1, len(result.val().Solids()))
+    check("table: volume is the sum of the boxes", close(volume(result), want), (volume(result), want))
     # An unfused stack whose boxes touch cannot be cut (OCCT keeps two solids, the twin cannot split them).
     stack = ("c = (True, True, False)\n"
              "a = cq.Workplane('XY').box(10.3, 10.3, 5.765, centered=c)\n"

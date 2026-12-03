@@ -270,15 +270,20 @@ def _exact_points(xy: np.ndarray, exact: np.ndarray) -> np.ndarray:
     10,000 mm), so a 39.56 x 3.96 x 3.96 box came out 9.9e-7 mm3 small: a known bias of the twin, corrected
     here rather than folded into a tolerance (P27; BenchCAD walk, 3 December 2026). A vertex farther than
     SNAP_RADIUS from every input point was made by Clipper (crossing outlines) and is refused."""
-    out = np.empty_like(xy)
-    step = max(1, 4_000_000 // max(1, len(exact)))
-    for k in range(0, len(xy), step):
-        d = np.linalg.norm(xy[k:k + step, None, :] - exact[None], axis=-1)
-        near = d.argmin(axis=1)
-        if (d[np.arange(len(near)), near] > SNAP_RADIUS).any():
-            raise NotSupported("a profile whose outlines cross (a vertex that is no input point)")
-        out[k:k + step] = exact[near]
-    return out
+    order = np.argsort(exact[:, 0], kind="stable")
+    xs = exact[order, 0]
+    lo = np.searchsorted(xs, xy[:, 0] - SNAP_RADIUS, "left")
+    k = np.searchsorted(xs, xy[:, 0] + SNAP_RADIUS, "right") - lo  # input points within the radius in x
+    if (k == 0).any():
+        raise NotSupported("a profile whose outlines cross (a vertex that is no input point)")
+    seg = np.repeat(np.arange(len(xy)), k)
+    cand = order[np.repeat(lo, k) + np.arange(int(k.sum())) - np.repeat(np.cumsum(k) - k, k)]
+    d = np.linalg.norm(xy[seg] - exact[cand], axis=1)
+    o = np.lexsort((d, seg))
+    first = o[np.searchsorted(seg[o], np.arange(len(xy)))]  # nearest candidate of each vertex
+    if (d[first] > SNAP_RADIUS).any():
+        raise NotSupported("a profile whose outlines cross (a vertex that is no input point)")
+    return exact[cand[first]]
 
 
 def _prism(loops: list[Loop], z0: float, z1: float, n: int) -> Any:
@@ -469,6 +474,8 @@ def _weld_groups(m: Any) -> list[list[Any]]:
         groups.setdefault(find(i), []).append(c)
     out = list(groups.values())
     _GROUPS[id(m)] = (m, out)
+    while len(_GROUPS) > 16:  # the cache keeps its manifolds alive: hold only the latest few
+        del _GROUPS[next(iter(_GROUPS))]
     return out
 
 
