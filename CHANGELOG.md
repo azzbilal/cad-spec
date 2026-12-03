@@ -60,6 +60,11 @@ Scores are only comparable within one scorer version
   name, raised while the program runs, wherever raised), `occt failed`
   (only an exception whose class comes from OCP) and `program failed`
   (anything else, a syntax error included). None is compared.
+  Codex round 5: in a list run, code that does not parse is `program
+  failed` (it was reported `refused`); `occt failed` checks the raised
+  class's own module, so a program's subclass of an OCP exception is not
+  one; the cadquery names include `__version__` and the other underscored
+  top-level names.
 - `Dockerfile.benchcad` (with its own `.dockerignore`: only named files
   enter the build context, never `results/`) and `scripts/benchcad_docker.py`,
   which holds the lockdown flags (no network, data read-only, 8 GB memory

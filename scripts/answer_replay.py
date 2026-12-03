@@ -113,8 +113,9 @@ OUTCOMES = ("agree", "flag", "refused", "shim failed", "occt failed", API_ERROR,
 FAILURE_NOTE = ("api error (version or program): an AttributeError, TypeError (DispatchError included), "
                 "ImportError, or NameError for a cadquery name, raised while the program ran; it may come "
                 "from the CadQuery version (2.8.0 kept, ruling 3) or from the program, and this does not tell "
-                "them apart. occt failed: an exception from OCCT itself (an OCP class). program failed: any "
-                "other failure of the program on the CadQuery engine.")
+                "them apart. occt failed: an exception from OCCT itself (its own class from OCP). program "
+                "failed: any other failure of the program on the CadQuery engine, code that does not parse "
+                "included.")
 LIST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
 
@@ -320,11 +321,13 @@ def failure_kind(exc: BaseException, running: bool, cq_names: set[str] | frozens
     amendment of 3 December 2026, third part). `exc` is what was raised (for a failure while the program ran,
     the exception measure.BuildError wraps), `running` that it was raised while the program ran, before
     `result` was read, and `cq_names` the cadquery package's top-level names.
-    "occt": the exception's class comes from the OCP bindings (an `OCP.*` module), at any stage.
+    "occt": the raised exception's own class comes from the OCP bindings (an `OCP.*` module), at any stage;
+    a program's own subclass of an OCP exception does not count (Codex review, round 5).
     "api": while running, an AttributeError, TypeError or ImportError wherever raised, or a NameError for a
     cadquery name; the outcome `api error (version or program)`, since this cannot tell the two apart.
     "program": anything else (another exception, a syntax error, no `result`, a `result` with no shape)."""
-    if any(c.__module__ == "OCP" or c.__module__.startswith("OCP.") for c in type(exc).__mro__):
+    module = type(exc).__module__
+    if module == "OCP" or module.startswith("OCP."):
         return "occt"
     if running and (isinstance(exc, API_ERRORS)
                     or (isinstance(exc, NameError) and getattr(exc, "name", None) in cq_names)):
@@ -344,7 +347,7 @@ def occt_worker() -> None:
     from OCP.TopExp import TopExp_Explorer
 
     shapes = cq.occ_impl.shapes
-    cq_names = frozenset(n for n in dir(cq) if not n.startswith("_"))
+    cq_names = frozenset(dir(cq))  # every top-level name, `__version__` included (Codex review, round 5)
     log: list[dict[str, Any]] = []
 
     def volume(s: Any) -> float:
@@ -941,8 +944,15 @@ def replay_container(p: Program, image: str, memory: str, code_ids: dict[str, st
     return _row(p, dict(rec.get("occt", {})), dict(rec.get("shim", {})), wall)
 
 
+PARSE_FAILURE = "does not parse"  # shim_coverage.classify's only reason for code `ast` cannot parse
+
+
 def static_row(p: Program) -> dict[str, Any]:
-    return {"pid": p.pid, "tier": p.tier, "answers": len(p.answers), "outcome": "refused", "why": f"static: {p.why}"}
+    """The row of a statically refused list program, which never starts a worker. Code that does not parse
+    is `program failed` (record amendment, 3 December 2026, third part: a syntax error; Codex review, round
+    5); any other static refusal stays `refused`."""
+    outcome = "program failed" if p.why == PARSE_FAILURE else "refused"
+    return {"pid": p.pid, "tier": p.tier, "answers": len(p.answers), "outcome": outcome, "why": f"static: {p.why}"}
 
 
 def run(progs: list[Program], jobs: int, levels: tuple[int, ...] = LEVELS) -> list[dict[str, Any]]:

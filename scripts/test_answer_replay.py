@@ -877,6 +877,7 @@ def test_failure_kind() -> None:
     occ = type("StdFail_NotDone", (Exception,), {"__module__": "OCP.OCP.StdFail"})
     near = type("StdFail_NotDone", (Exception,), {"__module__": "OCPX.StdFail"})
     top = type("Standard_Failure", (Exception,), {"__module__": "OCP"})
+    own = type("MyFailure", (occ,), {"__module__": "program"})  # a program's subclass (Codex, round 5)
     for name, exc, running, want in (
             ("AttributeError while running", AttributeError("x"), True, "api"),
             ("AttributeError after the program ran", AttributeError("x"), False, "program"),
@@ -889,7 +890,8 @@ def test_failure_kind() -> None:
             ("an OCP class (OCP.OCP.StdFail)", occ("x"), True, "occt"),
             ("an OCP class after the program ran", occ("x"), False, "occt"),
             ("a class in module OCP", top("x"), True, "occt"),
-            ("a class in module OCPX (just outside)", near("x"), True, "program")):
+            ("a class in module OCPX (just outside)", near("x"), True, "program"),
+            ("a program's own subclass of an OCP class", own("x"), True, "program")):
         got = ar.failure_kind(exc, running, names)
         check(f"failure kind: {name}", got == want, got)
     err = "BuildError: execution failed [raised in model code]: AttributeError: x"
@@ -905,6 +907,7 @@ def test_failure_kind() -> None:
         "missing method on a cadquery object": ("result = cq.Workplane().no_such_method()", "api"),
         "wrong keyword": ("result = cq.Workplane().box(1, 1, 1, no_such_keyword=2)", "api"),
         "NameError for a cadquery name": ("result = Workplane().box(1, 1, 1)", "api"),
+        "NameError for cadquery's __version__ (Codex, round 5)": ("result = __version__", "api"),
         "fillet larger than the box (StdFail_NotDone from OCCT)": (
             "result = cq.Workplane().box(1, 1, 1).edges().fillet(5)", "occt"),
         "division by zero": ("result = 1 / 0", "program"),
@@ -994,13 +997,38 @@ def test_list_end_to_end() -> None:
         check("incomplete last line refused", code == 1, code)
 
 
+def test_list_static_outcomes() -> None:
+    """Codex review, round 5: in a list run, code that does not parse never starts a worker and is `program
+    failed` (record amendment, 3 December 2026, third part), while another static refusal (a selector
+    string, which shim_coverage refuses) stays `refused`. The truth is each program's text."""
+    with tempfile.TemporaryDirectory() as tmp:
+        t = Path(tmp)
+        sel = 'import cadquery as cq\nresult = cq.Workplane().box(5, 5, 5).edges("|Z").fillet(1)\n'
+        lst = write_list(t / "l.jsonl", [{"meta": {"population": "p", "credit": "synthetic, CC0"}},
+                                         {"id": "a", "code": "import cadquery as cq\nresult = (\n"},
+                                         {"id": "b", "code": sel}, {"id": "c", "code": PLATE}])
+        out = t / "r.md"
+        code = ar.main(["--programs", str(lst), "--stop-compared", "1", "--jobs", "1", "--out", str(out)])
+        side = out.with_suffix(".jsonl")
+        rows = [json.loads(ln) for ln in side.read_text(encoding="utf-8").splitlines()] if side.exists() else []
+        got = {r["pid"]: (r["outcome"], r["why"]) for r in rows if "outcome" in r}
+        check("list run with static outcomes exits 0", code == 0, code)
+        check("code that does not parse is a program failure", got.get("a") == ("program failed",
+                                                                                 "static: does not parse"), got)
+        check("a selector string stays refused", got.get("b", ("",))[0] == "refused", got)
+        check("the plate agrees", got.get("c", ("",))[0] == "agree", got)
+        text = out.read_text(encoding="utf-8") if out.exists() else ""
+        check("report: one program failed, one refused", "| program failed | 1 | 1 |" in text
+              and "| refused | 1 | 1 |" in text, text)
+
+
 def main() -> int:
     for t in (test_compare, test_interval, test_programs, test_freeze, test_render, test_end_to_end,
               test_delivered, test_render_fixes, test_fresh_workers, test_undeleted_folder_reported,
               test_capped_limits, test_blob_id, test_load_programs, test_stop_prefix, test_run_ordered,
               test_program_lines, test_list_render, test_run_ordered_window_and_interrupt,
               test_list_precision, test_resume_rule, test_container_controller, test_container_memory,
-              test_run_label, test_failure_kind,
+              test_run_label, test_failure_kind, test_list_static_outcomes,
               test_contained_and_show_object,
               test_list_end_to_end):
         try:
