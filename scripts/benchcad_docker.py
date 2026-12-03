@@ -27,6 +27,7 @@ wall time per program that the container costs (ruling 6).
 from __future__ import annotations
 
 import argparse
+import json
 import shlex
 import subprocess
 import sys
@@ -71,6 +72,23 @@ def _apart(path: Path, what: str) -> Path:
     return p
 
 
+SMOKE_MARK = "container smoke test"  # in the meta population answer_replay --export-programs writes
+
+
+def _smoke_list(programs: Path) -> None:
+    """The smoke test runs its list on the host too, so it takes only a dev export of the frozen held-out
+    list (programs that already ran here when the scorer built them), never a BenchCAD list (Codex review of
+    PR #51, round 2: third-party programs run only in their containers)."""
+    with programs.open(encoding="utf-8") as f:
+        first = f.readline()
+    try:
+        meta = json.loads(first).get("meta", {})
+    except (json.JSONDecodeError, AttributeError):
+        meta = {}
+    if not isinstance(meta, dict) or SMOKE_MARK not in str(meta.get("population", "")) or meta.get("credit"):
+        raise ValueError(f"{programs.name} is not a dev export (answer_replay.py --export-programs)")
+
+
 def commands(kind: str, data: Path | None = None, out: Path | None = None, programs: Path | None = None,
              jobs: int = JOBS, resume: bool = False) -> list[list[str]]:
     """The host commands, in order, for `build`, `smoke` (a program list on the host, then in one container
@@ -86,6 +104,7 @@ def commands(kind: str, data: Path | None = None, out: Path | None = None, progr
     if kind == "smoke":
         if programs is None:
             raise ValueError("smoke needs --programs (python scripts/answer_replay.py --export-programs ...)")
+        _smoke_list(programs)
         lst = str(programs.resolve())
         return [[*replay, "--programs", lst, "--out", str(out / "smoke-host.md")],
                 [*replay, *boxed, "--programs", lst, "--out", str(out / "smoke-container.md")]]
@@ -99,7 +118,9 @@ def commands(kind: str, data: Path | None = None, out: Path | None = None, progr
         prep = [py, str(ROOT / "scripts" / "benchcad_sample.py"), "--programs", lst, "--data", str(data)]
         walk = [*replay, *boxed, "--programs", lst, "--stop-compared", str(STOP),
                 "--out", str(out / "benchcad-replay.md"), *(["--resume"] if resume else [])]
-        return [walk] if resume else [prep, walk]  # a resume reuses the program list it started with
+        # A resume, or a run whose list was built but which stopped before its first row (Codex review,
+        # round 2), reuses the list; answer_replay checks it against the rows' provenance on a resume.
+        return [walk] if resume or Path(lst).exists() else [prep, walk]
     raise ValueError(f"unknown command {kind!r}")
 
 
@@ -108,8 +129,11 @@ def smoke_summary(host_rows: Path, container_rows: Path) -> tuple[str, bool]:
     and the extra wall time per program the container costs (mean over programs that ran in workers)."""
     import answer_replay as ar
 
-    _, host, _, _ = ar.read_rows(host_rows)
-    _, boxed, _, _ = ar.read_rows(container_rows)
+    host_prov, host, _, _ = ar.read_rows(host_rows)
+    box_prov, boxed, _, _ = ar.read_rows(container_rows)
+    if host_prov.get("programs") != box_prov.get("programs") or any(
+            (host.get(i) or {}).get("pid") != (boxed.get(i) or {}).get("pid") for i in set(host) & set(boxed)):
+        return "# BenchCAD container smoke test\n\nFAIL: the two runs come from different program lists.\n", False
     ids = sorted(set(host) | set(boxed))
     differ = [i for i in ids if (host.get(i) or {}).get("outcome") != (boxed.get(i) or {}).get("outcome")]
     timed = [i for i in ids if isinstance((host.get(i) or {}).get("wall_seconds"), int | float)

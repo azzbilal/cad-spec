@@ -34,6 +34,10 @@ Scores are only comparable within one scorer version
   `show_object`; CI builds the image (never runs it). The launcher's
   `smoke` runs the dev list on the host and in containers, and
   `smoke-summary` checks equal outcomes and the extra time per program.
+  Codex round 2: the image carries the shim's helper modules and fails
+  its build if one is missing; each container's cap is 8192 MB / jobs
+  (an explicit cap above that is refused); smoke takes only a dev export;
+  the rows record the host CadQuery used for the static tiers.
 - `Dockerfile.benchcad` (with its own `.dockerignore`: only named files
   enter the build context, never `results/`) and `scripts/benchcad_docker.py`,
   which holds the lockdown flags (no network, data read-only, 8 GB memory

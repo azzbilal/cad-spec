@@ -753,6 +753,20 @@ def contained(job: dict[str, Any]) -> dict[str, Any]:
 
 
 CONTAINER_TIMEOUT_S = TIMEOUT_S["occt"] + TIMEOUT_S["shim"] + 120.0  # both workers plus container start
+TOTAL_MEMORY_MB = 8192  # all containers together (ruling D14 as changed 2 December 2026; ruling 4 on PR #51)
+
+
+def container_memory(asked: str | None, jobs: int) -> str | None:
+    """Each container's memory cap: TOTAL_MEMORY_MB / jobs by default; an explicit cap (`4096m`, `4g`) is
+    kept only if `jobs` containers at that cap stay within the total (Codex review of PR #51, round 2)."""
+    share = TOTAL_MEMORY_MB // max(1, jobs)
+    if asked is None:
+        return f"{share}m"
+    m = re.fullmatch(r"(\d+)([mg])", asked.strip().lower())
+    if m is None:
+        return None
+    mb = int(m.group(1)) * (1024 if m.group(2) == "g" else 1)
+    return f"{mb}m" if 0 < mb <= share else None
 
 
 def ask_container(cmd: list[str], name: str, job: dict[str, Any], run: Any = subprocess.run,
@@ -1108,24 +1122,28 @@ def main_list(args: argparse.Namespace) -> int:
         print("refused: --stop-compared must be at least 1")
         return 1
     code_ids = {f: blob_id(ROOT / f) for f in CODE_FILES}
-    versions = engines()
+    versions = classifier = engines()  # the static tiers above came from this host's CadQuery API
     one = None
     container: dict[str, str] = {}
     if args.container and not args.rows:
+        memory = container_memory(args.container_memory, args.jobs)
+        if memory is None:
+            print(f"refused: --container-memory over {TOTAL_MEMORY_MB} MB / --jobs {args.jobs} (ruling 4)")
+            return 1
         try:
-            image_id, versions = container_setup(args.container, args.container_memory, code_ids)
+            image_id, versions = container_setup(args.container, memory, code_ids)
         except RuntimeError as exc:
             print(f"refused: {exc}")
             return 1
-        container = {"image": image_id, "memory": args.container_memory}
+        container = {"image": image_id, "memory": memory}
 
         def one(p: Program) -> dict[str, Any]:
-            return replay_container(p, image_id, args.container_memory, code_ids)
+            return replay_container(p, image_id, memory, code_ids)
     elif args.rows:
         versions = {}  # a re-render takes the engines from the rows' provenance (host or container)
     provenance = {"programs": hashlib.sha256(path.read_bytes()).hexdigest(), "meta": meta,
-                  "code": code_ids, "levels": list(LEVELS), "engines": versions, "stop": stop, "jobs": args.jobs,
-                  **({"container": container} if container else {})}
+                  "code": code_ids, "levels": list(LEVELS), "engines": versions, "classifier": classifier,
+                  "stop": stop, "jobs": args.jobs, **({"container": container} if container else {})}
     label = f"{path.name} sha256 {provenance['programs'][:16]}"
     out = _new_report_path(args.out, "program-replay", rows_beside=args.resume)
     if out is None:
@@ -1245,7 +1263,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--split", choices=("eval", "train"), default="eval", help="--export-programs: which split")
     ap.add_argument("--limit", type=int, default=10, help="--export-programs: how many (lowest ids)")
     ap.add_argument("--container", help="program list: run each program in a fresh container of this image")
-    ap.add_argument("--container-memory", default="4g", help="--container: memory cap of each container")
+    ap.add_argument("--container-memory", help="--container: each container's cap (default 8192 MB / --jobs)")
     ap.add_argument("--contained", action="store_true", help=argparse.SUPPRESS)  # inside a per-program container
     args = ap.parse_args(argv)
     if args.worker == "occt":

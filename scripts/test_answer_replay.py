@@ -731,6 +731,15 @@ def test_container_controller() -> None:
             pass
 
 
+def test_container_memory() -> None:
+    """All containers together stay within 8192 MB (ruling 4; Codex review of PR #51, round 2)."""
+    for asked, jobs, want in ((None, 2, "4096m"), (None, 4, "2048m"), ("4g", 2, "4096m"), ("4096m", 2, "4096m"),
+                              ("3000m", 2, "3000m"), ("4g", 4, None), ("5000m", 2, None), ("lots", 2, None),
+                              ("0m", 1, None)):
+        got = ar.container_memory(asked, jobs)
+        check(f"cap {asked} for {jobs} jobs", got == want, got)
+
+
 def test_contained_and_show_object() -> None:
     """The in-container entry with real workers (as inside the image), and ruling 2: a program that calls
     show_object, undefined in both engines' namespaces, now builds in both and agrees."""
@@ -792,7 +801,8 @@ def main() -> int:
               test_delivered, test_render_fixes, test_fresh_workers, test_undeleted_folder_reported,
               test_capped_limits, test_blob_id, test_load_programs, test_stop_prefix, test_run_ordered,
               test_program_lines, test_list_render, test_run_ordered_window_and_interrupt,
-              test_list_precision, test_resume_rule, test_container_controller, test_contained_and_show_object,
+              test_list_precision, test_resume_rule, test_container_controller, test_container_memory,
+              test_contained_and_show_object,
               test_list_end_to_end):
         try:
             t()

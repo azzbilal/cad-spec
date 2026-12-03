@@ -75,9 +75,27 @@ def test_host_commands() -> None:
         check("run: no docker command on the host side", all(c[0] != "docker" for c in cmds), cmds)
         resumed = bd.commands("run", Path(d), Path(o), resume=True)
         check("resume: reuses the list, continues the rows", len(resumed) == 1 and "--resume" in resumed[0], resumed)
-        smoke = bd.commands("smoke", out=Path(o), programs=Path(o) / "dev10.jsonl")
+        (Path(o) / "programs.jsonl").write_text("{}\n", encoding="utf-8")
+        again = bd.commands("run", Path(d), Path(o))
+        check("a built list is reused by a fresh run (stopped before its first row)", len(again) == 1
+              and "--resume" not in again[0], again)
+        dev = Path(o) / "dev10.jsonl"
+        dev.write_text(json.dumps({"meta": {"population": "the 10 lowest-id ... (container smoke test; not a "
+                                            "measurement)", "credit": ""}}) + "\n", encoding="utf-8")
+        smoke = bd.commands("smoke", out=Path(o) / "out", programs=dev)
         check("smoke: host run, then container run", len(smoke) == 2 and "--container" not in smoke[0]
               and "--container" in smoke[1], smoke)
+        bench = Path(o) / "bench.jsonl"
+        bench.write_text(json.dumps({"meta": {"population": "BenchCAD code_gen reference programs",
+                                              "credit": "BenchCAD Authors; CC-BY-4.0"}}) + "\n", encoding="utf-8")
+        try:
+            bd.commands("smoke", out=Path(o) / "out", programs=bench)
+            check("smoke refuses a BenchCAD list (it would run on the host)", False, "accepted")
+        except ValueError:
+            pass
+    for jobs in (1, 2, 3, 4):
+        check(f"launcher and controller agree on the cap for {jobs} jobs",
+              bd.container_memory(jobs) == ar.container_memory(None, jobs), (jobs, bd.container_memory(jobs)))
     check("build: the BenchCAD Dockerfile", pair(bd.commands("build")[0], "-f", str(ROOT / "Dockerfile.benchcad")))
     with tempfile.TemporaryDirectory() as o:
         for name, kwargs in (("output inside the repo", {"data": Path(o), "out": ROOT / "tmp-out"}),
@@ -116,6 +134,11 @@ def test_smoke_summary() -> None:
                                                 {"pid": "b", "outcome": "refused"}, {"pid": "c", "outcome": "flag"}])
         text, ok = bd.smoke_summary(host, other)
         check("an outcome differs: FAIL naming the program", not ok and "FAIL" in text and "`a`" in text, text)
+        lines = (Path(t) / "s.jsonl").read_text(encoding="utf-8").splitlines()
+        (Path(t) / "x.jsonl").write_text("\n".join([json.dumps({"provenance": {"programs": "f00"}}), *lines[1:]])
+                                         + "\n", encoding="utf-8")
+        text, ok = bd.smoke_summary(host, Path(t) / "x.jsonl")
+        check("rows of another list: FAIL", not ok and "different program lists" in text, text)
 
 
 def test_print_only() -> None:
@@ -160,6 +183,17 @@ def test_dockerfile() -> None:
     for f in ar.CODE_FILES:
         check(f"decision file copied: {f}", f in sources or any(f.startswith(s.rstrip("/") + "/") for s in sources),
               sources)
+    # Every repository module a copied script imports at module level is copied too (Codex review, round 2:
+    # the shim's helpers were missing, so every shim run would have failed inside the image).
+    import ast
+
+    for s in [x for x in sources if x.startswith("scripts/") and x.endswith(".py")]:
+        tree = ast.parse((ROOT / s).read_text(encoding="utf-8"))
+        names = [a.name for n in tree.body if isinstance(n, ast.Import) for a in n.names]
+        names += [n.module for n in tree.body if isinstance(n, ast.ImportFrom) and n.module]
+        for m in names:
+            if (ROOT / "scripts" / f"{m}.py").is_file():
+                check(f"{s} imports {m}: copied", f"scripts/{m}.py" in sources, sources)
     for pkg in ("manifold3d", "numpy"):
         check(f"{pkg} pinned", re.search(rf"\b{pkg}==\d", text) is not None, pkg)
     check("constraints.txt pins CadQuery", "-c environments/cad_spec/constraints.txt" in text)
