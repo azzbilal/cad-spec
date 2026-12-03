@@ -38,6 +38,16 @@ Scores are only comparable within one scorer version
   its build if one is missing; each container's cap is 8192 MB / jobs
   (an explicit cap above that is refused); smoke takes only a dev export;
   the rows record the host CadQuery used for the static tiers.
+- Bilal's rulings on the two open Codex round 2 items (3 December 2026;
+  second part of the dated amendment, committed before the code): every
+  container of a run, the setup one included, carries the label
+  `cad-spec.run` with the run's id and a hard kill limit inside it
+  (`timeout`, checked at build time), and a start or a resume first
+  removes every container with that label and refuses to go on if one
+  stays. A new outcome, `version failure` (an AttributeError, ImportError
+  or TypeError raised inside the cadquery package while the program runs),
+  is not compared, is checked before any other failure and has its own
+  report line, which names the cases the rule cannot see.
 - `Dockerfile.benchcad` (with its own `.dockerignore`: only named files
   enter the build context, never `results/`) and `scripts/benchcad_docker.py`,
   which holds the lockdown flags (no network, data read-only, 8 GB memory

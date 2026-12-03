@@ -48,17 +48,19 @@ def pair(argv: list[str], flag: str, value: str) -> bool:
 
 
 def test_contained_command() -> None:
-    argv = bd.contained_command("sha256:abc", "cad-spec-replay-x", "4096m")
+    argv = bd.contained_command("sha256:abc", "cad-spec-replay-x", "4096m", "0123456789abcdef", 1830)
     image = argv.index("sha256:abc")
     flags = argv[:image]
     for flag, value in (("--network", "none"), ("--memory", "4096m"), ("--memory-swap", "4096m"),
                         ("--cap-drop", "ALL"), ("--security-opt", "no-new-privileges"),
-                        ("--name", "cad-spec-replay-x")):
+                        ("--name", "cad-spec-replay-x"), ("--label", "cad-spec.run=0123456789abcdef")):
         check(f"container: {flag} {value} before the image", pair(flags, flag, value), flags)
     check("container: read-only root, stdin open, removed", {"--read-only", "-i", "--rm"} <= set(flags), flags)
     check("container: no mount of any kind", not any(f in ("--mount", "-v", "--volume") for f in flags), flags)
-    check("container: runs the contained entry", argv[image + 1:] == ["python", "scripts/answer_replay.py",
-                                                                      "--contained"], argv)
+    check("container: the contained entry under a hard kill limit", argv[image + 1:] == [
+        "timeout", "--signal=KILL", "1830", "python", "scripts/answer_replay.py", "--contained"], argv)
+    check("hard limit inside the container at least the controller's own",
+          ar.CONTAINER_HARD_LIMIT_S >= ar.CONTAINER_TIMEOUT_S, ar.CONTAINER_HARD_LIMIT_S)
     check("4 GB each for 2 jobs (8 GB in all)", bd.container_memory(2) == "4096m", bd.container_memory(2))
 
 
@@ -198,6 +200,7 @@ def test_dockerfile() -> None:
         check(f"{pkg} pinned", re.search(rf"\b{pkg}==\d", text) is not None, pkg)
     check("constraints.txt pins CadQuery", "-c environments/cad_spec/constraints.txt" in text)
     check("not root at run time", re.search(r"^USER (?!root)\w+", text, re.M) is not None)
+    check("the build checks `timeout` (the hard limit inside each container)", "timeout --version" in text)
 
 
 def test_ci_job() -> None:

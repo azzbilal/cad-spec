@@ -53,10 +53,16 @@ def container_memory(jobs: int) -> str:
     return f"{TOTAL_MEMORY_MB // max(1, jobs)}m"
 
 
-def contained_command(image: str, name: str, memory: str) -> list[str]:
-    """The docker argv for one program: stdin open for its code, no mounts, removed when it exits."""
-    return ["docker", "run", "--rm", "-i", "--name", name, *lockdown(memory), image,
-            "python", "scripts/answer_replay.py", "--contained"]
+RUN_LABEL = "cad-spec.run"  # every container of a run carries its run id (record amendment, 3 Dec, 2nd part)
+
+
+def contained_command(image: str, name: str, memory: str, run_id: str, limit_s: int) -> list[str]:
+    """The docker argv for one program: stdin open for its code, no mounts, removed when it exits, labelled
+    with the run id, and killed from inside after `limit_s` seconds even if the controller died (Codex review
+    of PR #51, round 2, item 4). `timeout` is the container's first process, so when it ends the container
+    ends with every worker in it (the workers run in their own sessions)."""
+    return ["docker", "run", "--rm", "-i", "--name", name, "--label", f"{RUN_LABEL}={run_id}", *lockdown(memory),
+            image, "timeout", "--signal=KILL", str(limit_s), "python", "scripts/answer_replay.py", "--contained"]
 
 
 def _overlap(a: Path, b: Path) -> bool:

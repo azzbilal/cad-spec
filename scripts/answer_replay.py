@@ -60,7 +60,11 @@ without running a finished program again; each start is logged first, and a prog
 no row may run once more, never a third time (ruling 5 on PR #51). `--container IMAGE` runs every program
 in its own fresh container of that image (ruling 6 on PR #51: `--contained` inside it gets only the code
 on stdin and has no mounts) while this controller keeps the walk, the comparison, the rows and the report
-on the host. Both engines get a no-op `show_object` (ruling 2). `--export-programs` writes the lowest-id
+on the host. Every container of a run carries the run's label and a hard time limit inside it, and a start
+or a resume first removes any container left with that label. A CadQuery version failure (an
+AttributeError, ImportError or TypeError raised inside the cadquery package while the program runs) is its
+own outcome, not compared (record amendment, 3 December 2026, second part). Both engines get a no-op
+`show_object` (ruling 2). `--export-programs` writes the lowest-id
 programs of the dev ("eval") or train answers of the frozen held-out list in this format (the container's smoke test).
 
     python scripts/answer_replay.py --export-programs DEV10.jsonl --split eval --limit 10
@@ -101,6 +105,12 @@ CODE_FILES = ("scripts/answer_replay.py", "scripts/cq_shim.py", "scripts/dual_en
               "scripts/shim_coverage.py", "environments/cad_spec/cad_spec/measure.py")
 VERDICTS = ("false flag", "true flag", "unresolved")
 COMPARED = ("agree", "flag")
+# Every outcome, in report order; "version failure" is not compared (record amendment, 3 Dec, 2nd part).
+OUTCOMES = ("agree", "flag", "refused", "shim failed", "occt failed", "version failure", "harness")
+VERSION_NOTE = ("An AttributeError, ImportError or TypeError raised inside the cadquery package while the "
+                "program ran (CadQuery 2.8.0 kept, ruling 3). Not seen by this rule: a missing method "
+                "called from the program, or a wrong keyword to a plain method, raised in the program's "
+                "own frame; those stay OCCT failures.")
 LIST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
 
@@ -298,18 +308,42 @@ def _quiet_crash_dialogs() -> None:
         k.SetErrorMode(k.GetErrorMode() | 0x0001 | 0x0002)
 
 
+VERSION_ERRORS = (AttributeError, ImportError, TypeError)  # ModuleNotFoundError is an ImportError
+
+
+def version_failure(cause: BaseException | None, running: bool, package: Path) -> bool:
+    """A CadQuery version failure (record docs/experiments/benchcad-replay-sample.md, amendment of 3 December
+    2026, second part): `cause`, the exception the program raised, is an AttributeError, ImportError or
+    TypeError (subclasses included); the innermost frame of its traceback lies in a file under `package`, the
+    installed cadquery package's folder (OCP and multimethod frames do not count); and it was raised while
+    the program ran (`running`), before `result` was read. A missing method called from the program, or a
+    wrong keyword to a plain method, is raised in the program's own frame, so it is not one."""
+    if cause is None or not running or not isinstance(cause, VERSION_ERRORS):
+        return False
+    tb, last = cause.__traceback__, ""
+    while tb is not None:
+        last, tb = tb.tb_frame.f_code.co_filename, tb.tb_next
+    if not last or last.startswith("<"):
+        return False
+    try:
+        return Path(last).resolve().is_relative_to(package.resolve())
+    except (OSError, ValueError):
+        return False
+
+
 def occt_worker() -> None:
     _quiet_crash_dialogs()
     import io
 
     import cadquery as cq
-    from cad_spec.measure import _exec_result, _result_topods
+    from cad_spec.measure import BuildError, _exec_result, _result_topods
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
     from OCP.TopAbs import TopAbs_SHELL, TopAbs_SOLID
     from OCP.TopExp import TopExp_Explorer
 
     shapes = cq.occ_impl.shapes
+    package = Path(cq.__file__).parent
     log: list[dict[str, Any]] = []
 
     def volume(s: Any) -> float:
@@ -360,12 +394,17 @@ def occt_worker() -> None:
         t0 = time.perf_counter()
         rec: dict[str, Any] = {"id": job["id"]}
         sys.stdout = io.StringIO()
+        running = True
         try:
-            s = _result_topods(_exec_result(job["code"]))
+            obj = _exec_result(job["code"])
+            running = False
+            s = _result_topods(obj)
             rec.update({"ok": True, "volume": volume(s), "solids": count(s, TopAbs_SOLID),
                         "shells": count(s, TopAbs_SHELL)})
         except BaseException as exc:
             rec.update({"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300]})
+            if version_failure(exc.__cause__ if isinstance(exc, BuildError) else None, running, package):
+                rec["version"] = True  # its own outcome, not compared (record amendment, 3 Dec, second part)
         finally:
             sys.stdout = out
         rec["calls"] = list(log)  # dprism logs only its outer invocation (CadQuery re-dispatches inside)
@@ -607,6 +646,8 @@ def compare(occt: dict[str, Any], shim: dict[str, Any]) -> dict[str, Any]:
     delivered shape is compared (the probe has the construction and never meets this case)."""
     from dual_engine_probe import Quantity
 
+    if occt.get("version") and not occt.get("ok"):  # checked before any other failure (record amendment)
+        return {"outcome": "version failure", "why": occt.get("error")}
     if occt.get("harness") or shim.get("harness"):
         return {"outcome": "harness", "why": occt.get("harness") or shim.get("harness")}
     if not occt.get("ok"):
@@ -753,7 +794,42 @@ def contained(job: dict[str, Any]) -> dict[str, Any]:
 
 
 CONTAINER_TIMEOUT_S = TIMEOUT_S["occt"] + TIMEOUT_S["shim"] + 120.0  # both workers plus container start
+# The hard limit inside each container: never below the controller's own, so the controller still decides a
+# timeout ("container timeout"); the inner limit only ends a container whose controller died.
+CONTAINER_HARD_LIMIT_S = math.ceil(CONTAINER_TIMEOUT_S) + 30
 TOTAL_MEMORY_MB = 8192  # all containers together (ruling D14 as changed 2 December 2026; ruling 4 on PR #51)
+
+
+def run_id(rows: Path) -> str:
+    """The run's container label value (record amendment, 3 December 2026, second part): the first 16 hex
+    characters of the sha256 of the rows file's full path, case-folded where the file system ignores case,
+    so a start and its resume share it however the path was typed."""
+    return hashlib.sha256(os.path.normcase(str(rows.resolve())).encode("utf-8")).hexdigest()[:16]
+
+
+def remove_leftovers(rid: str, run: Any = subprocess.run, tries: int = 5, wait_s: float = 1.0) -> None:
+    """Before a start or a resume, remove every container labelled with this run's id (one that outlived a
+    killed controller would overlap the resumed run: Codex review of PR #51, round 2, item 4). Raises
+    RuntimeError if docker cannot list them or one is still there after `tries` listings."""
+    import benchcad_docker as bd
+
+    def listed() -> list[str]:
+        res = run(["docker", "ps", "-aq", "--filter", f"label={bd.RUN_LABEL}={rid}"], capture_output=True,
+                  text=True)
+        if res.returncode:
+            raise RuntimeError(f"docker cannot list the run's containers: {str(res.stderr).strip()}")
+        return str(res.stdout).split()
+
+    left = listed()
+    for k in range(tries):
+        if not left:
+            return
+        run(["docker", "rm", "-f", *left], capture_output=True, text=True)  # one removed by --rm meanwhile is fine
+        left = listed()
+        if left and k + 1 < tries:
+            time.sleep(wait_s)
+    if left:
+        raise RuntimeError(f"containers of run {rid} still there after removal: {' '.join(left)}")
 
 
 def container_memory(asked: str | None, jobs: int) -> str | None:
@@ -785,7 +861,7 @@ def ask_container(cmd: list[str], name: str, job: dict[str, Any], run: Any = sub
     return dict(json.loads(line)), ""
 
 
-def container_setup(image: str, memory: str, code_ids: dict[str, str], run: Any = subprocess.run,
+def container_setup(image: str, memory: str, code_ids: dict[str, str], rid: str, run: Any = subprocess.run,
                     ) -> tuple[str, dict[str, str]]:
     """The image's id (every program then runs that exact image, even if the tag moves) and its engine
     versions, from one container that runs no program. Refuses (RuntimeError) an unknown image or one whose
@@ -799,7 +875,8 @@ def container_setup(image: str, memory: str, code_ids: dict[str, str], run: Any 
     if res.returncode or not image_id:
         raise RuntimeError(f"image {image} not found (python scripts/benchcad_docker.py build)")
     name = f"cad-spec-replay-{uuid.uuid4().hex[:12]}"
-    rec, why = ask_container(bd.contained_command(image_id, name, memory), name, {"info": True}, run)
+    rec, why = ask_container(bd.contained_command(image_id, name, memory, rid, CONTAINER_HARD_LIMIT_S), name,
+                             {"info": True}, run)
     if rec is None:
         raise RuntimeError(f"the image does not answer: {why}")
     if rec.get("code") != code_ids:
@@ -807,7 +884,7 @@ def container_setup(image: str, memory: str, code_ids: dict[str, str], run: Any 
     return image_id, dict(rec["engines"])
 
 
-def replay_container(p: Program, image: str, memory: str, code_ids: dict[str, str],
+def replay_container(p: Program, image: str, memory: str, code_ids: dict[str, str], rid: str,
                      levels: tuple[int, ...] = LEVELS, run: Any = subprocess.run) -> dict[str, Any]:
     """One program in one fresh container (ruling 6 on PR #51): no mounts, the code on stdin, so no program
     can reach the rows file, the data or another program. The container must report the host's decision
@@ -818,7 +895,7 @@ def replay_container(p: Program, image: str, memory: str, code_ids: dict[str, st
 
     name = f"cad-spec-replay-{uuid.uuid4().hex[:12]}"
     t0 = time.perf_counter()
-    rec, why = ask_container(bd.contained_command(image, name, memory), name,
+    rec, why = ask_container(bd.contained_command(image, name, memory, rid, CONTAINER_HARD_LIMIT_S), name,
                              {"id": p.pid, "code": p.code, "levels": list(levels)}, run)
     wall = time.perf_counter() - t0
     if rec is None:
@@ -966,7 +1043,7 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
         "| Outcome | Programs | Answers |",
         "|---|---|---|",
     ]
-    for name in ("agree", "flag", "refused", "shim failed", "occt failed", "harness"):
+    for name in OUTCOMES:
         rs = [r for r in rows if r["outcome"] == name]
         lines.append(f"| {name} | {len(rs)} | {answers(rs)} |")
     unbuilt = skipped.get("did not build in the scorer", 0)
@@ -1010,7 +1087,7 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
         lines += [f"Independence: the {n_all} answers come from {len(rows)} distinct programs (the largest carries "
                   f"{biggest} answers). Answers that share a program are not independent; the interval treats each "
                   "saved answer as one unit, as ruling L3 asks.", ""]
-    for name in ("flag", "refused", "shim failed", "occt failed", "harness"):
+    for name in OUTCOMES[1:]:
         rs = [r for r in rows if r["outcome"] == name]
         if not rs:
             continue
@@ -1027,6 +1104,8 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
                 lines.append(f"| `{r['pid']}` | `{flag_id(r)}` | {r['answers']} | {where} | {r['why']} | {note} |")
         else:
             reasons = Counter(str(r["why"])[:120] for r in rs)
+            if name == "version failure":
+                lines += [VERSION_NOTE, ""]
             lines += ["| Reason | Programs |", "|---|---|"]
             lines += [f"| {why} | {c} |" for why, c in reasons.most_common(25)]
         lines.append("")
@@ -1125,31 +1204,33 @@ def main_list(args: argparse.Namespace) -> int:
     versions = classifier = engines()  # the static tiers above came from this host's CadQuery API
     one = None
     container: dict[str, str] = {}
+    out = _new_report_path(args.out, "program-replay", rows_beside=args.resume)
+    if out is None:
+        print("refused: --out must be a new .md file outside results/; its .jsonl must not exist (it must, "
+              "with --resume)")
+        return 1
     if args.container and not args.rows:
         memory = container_memory(args.container_memory, args.jobs)
         if memory is None:
             print(f"refused: --container-memory over {TOTAL_MEMORY_MB} MB / --jobs {args.jobs} (ruling 4)")
             return 1
+        rid = run_id(out.with_suffix(".jsonl"))
         try:
-            image_id, versions = container_setup(args.container, memory, code_ids)
+            remove_leftovers(rid)  # on a start and on a resume, before any container of this run starts
+            image_id, versions = container_setup(args.container, memory, code_ids, rid)
         except RuntimeError as exc:
             print(f"refused: {exc}")
             return 1
         container = {"image": image_id, "memory": memory}
 
         def one(p: Program) -> dict[str, Any]:
-            return replay_container(p, image_id, memory, code_ids)
+            return replay_container(p, image_id, memory, code_ids, rid)
     elif args.rows:
         versions = {}  # a re-render takes the engines from the rows' provenance (host or container)
     provenance = {"programs": hashlib.sha256(path.read_bytes()).hexdigest(), "meta": meta,
                   "code": code_ids, "levels": list(LEVELS), "engines": versions, "classifier": classifier,
                   "stop": stop, "jobs": args.jobs, **({"container": container} if container else {})}
     label = f"{path.name} sha256 {provenance['programs'][:16]}"
-    out = _new_report_path(args.out, "program-replay", rows_beside=args.resume)
-    if out is None:
-        print("refused: --out must be a new .md file outside results/; its .jsonl must not exist (it must, "
-              "with --resume)")
-        return 1
     adjudication = json.loads(args.adjudication.read_text(encoding="utf-8")) if args.adjudication else {}
     t0 = time.perf_counter()
     rows_file = args.rows or (out.with_suffix(".jsonl") if args.resume else None)

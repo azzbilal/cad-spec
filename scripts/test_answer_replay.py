@@ -40,10 +40,12 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -681,7 +683,9 @@ class FakeRun:
         self.calls.append(cmd)
         if cmd[:3] == ["docker", "image", "inspect"]:
             return subprocess.CompletedProcess(cmd, 0 if self.image else 1, stdout=self.image + "\n", stderr="")
-        if cmd[:2] == ["docker", "kill"]:
+        if cmd[:2] in (["docker", "kill"], ["docker", "rm"]):
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if cmd[:2] == ["docker", "ps"]:
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
         if self.timeout:
             raise subprocess.TimeoutExpired(cmd, 1)
@@ -699,7 +703,7 @@ def test_container_controller() -> None:
     rec = {"code": code_ids, "engines": {"cadquery": "x"}, "occt": occt(truth),
            "shim": shim(levels(truth, 0.01))}
     run = FakeRun(rec)
-    row = ar.replay_container(p, "sha256:feed", "4096m", code_ids, run=run)
+    row = ar.replay_container(p, "sha256:feed", "4096m", code_ids, "feedc0de", run=run)
     docker = run.calls[0]
     check("agreement decided on the host", row["outcome"] == "agree" and row["pid"] == "one", row)
     check("the container gets no mount and stdin", "-i" in docker and not any(f in ("--mount", "-v") for f in docker),
@@ -707,28 +711,195 @@ def test_container_controller() -> None:
     check("wall time recorded", isinstance(row.get("wall_seconds"), float), row)
     stale = FakeRun({**rec, "code": {**code_ids, "scripts/cq_shim.py": "0" * 40}})
     try:
-        ar.replay_container(p, "sha256:feed", "4096m", code_ids, run=stale)
+        ar.replay_container(p, "sha256:feed", "4096m", code_ids, "feedc0de", run=stale)
         check("stale image stops the run", False, "accepted")
     except RuntimeError:
         pass
     slow = FakeRun(rec, timeout=True)
-    row = ar.replay_container(p, "sha256:feed", "4096m", code_ids, run=slow)
+    row = ar.replay_container(p, "sha256:feed", "4096m", code_ids, "feedc0de", run=slow)
     name = docker[docker.index("--name") + 1]
     check("timeout: harness, container killed by name", row["outcome"] == "harness"
           and slow.calls[-1][:2] == ["docker", "kill"] and slow.calls[-1][2].startswith("cad-spec-replay-")
           and name.startswith("cad-spec-replay-"), (row, slow.calls))
-    row = ar.replay_container(p, "sha256:feed", "4096m", code_ids, run=FakeRun(None))
+    row = ar.replay_container(p, "sha256:feed", "4096m", code_ids, "feedc0de", run=FakeRun(None))
     check("no record: harness with the exit code", row["outcome"] == "harness" and "137" in row["why"], row)
-    image_id, versions = ar.container_setup("cad-spec-benchcad", "4096m", code_ids, run=FakeRun(rec))
+    setup = FakeRun(rec)
+    image_id, versions = ar.container_setup("cad-spec-benchcad", "4096m", code_ids, "feedc0de", run=setup)
+    for what, argv in (("program", docker), ("setup", setup.calls[-1])):
+        check(f"{what} container labelled with the run id", "cad-spec.run=feedc0de" in argv
+              and argv[argv.index("cad-spec.run=feedc0de") - 1] == "--label", argv)
     check("setup: image id and the image's engines", image_id == "sha256:feed" and versions == {"cadquery": "x"},
           (image_id, versions))
     for name, fake in (("unknown image", FakeRun(rec, image="")),
                        ("stale image", FakeRun({**rec, "code": {}}))):
         try:
-            ar.container_setup("cad-spec-benchcad", "4096m", code_ids, run=fake)
+            ar.container_setup("cad-spec-benchcad", "4096m", code_ids, "feedc0de", run=fake)
             check(f"setup refuses: {name}", False, "accepted")
         except RuntimeError:
             pass
+
+
+class DockerPs:
+    """Stands in for subprocess.run in remove_leftovers: `docker ps` lists `listings` in turn (the last one
+    repeats); `docker rm -f` is recorded; `fail` makes the listing itself fail."""
+
+    def __init__(self, listings: list[list[str]], fail: bool = False) -> None:
+        self.listings, self.fail, self.calls = listings, fail, []  # type: ignore[var-annotated]
+
+    def __call__(self, cmd: list[str], **kw: Any) -> Any:
+        self.calls.append(cmd)
+        if cmd[:2] == ["docker", "ps"]:
+            ids = self.listings.pop(0) if len(self.listings) > 1 else self.listings[0]
+            return subprocess.CompletedProcess(cmd, 1 if self.fail else 0, stdout="\n".join(ids) + "\n",
+                                               stderr="no daemon" if self.fail else "")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+
+def test_run_label() -> None:
+    """Record amendment, 3 December 2026, second part (Codex round 2 of PR #51, item 4): one run id for a
+    start and its resume, every container of the run removed by that label first, a refusal if one stays."""
+    with tempfile.TemporaryDirectory() as tmp:
+        rows = Path(tmp) / "Run" / "benchcad-replay.jsonl"
+        rid = ar.run_id(rows)
+        want = hashlib.sha256(os.path.normcase(str(rows.resolve())).encode("utf-8")).hexdigest()[:16]
+        check("run id: 16 hex of the sha256 of the case-folded full path", rid == want and len(rid) == 16, rid)
+        check("run id: the same through another spelling of the path",
+              ar.run_id(Path(tmp) / "Run" / "." / "benchcad-replay.jsonl") == rid, rid)
+        if sys.platform == "win32":
+            check("run id: case ignored where the file system ignores it",
+                  ar.run_id(Path(tmp) / "RUN" / "BENCHCAD-REPLAY.jsonl") == rid, rid)
+        check("run id: another rows file, another id", ar.run_id(Path(tmp) / "Run" / "other.jsonl") != rid)
+    clean = DockerPs([[]])
+    ar.remove_leftovers("abc", run=clean, wait_s=0)
+    check("nothing labelled: one listing, nothing removed", clean.calls == [
+        ["docker", "ps", "-aq", "--filter", "label=cad-spec.run=abc"]], clean.calls)
+    once = DockerPs([["c1", "c2"], []])
+    ar.remove_leftovers("abc", run=once, wait_s=0)
+    check("leftovers removed by id, then listed again", once.calls[1] == ["docker", "rm", "-f", "c1", "c2"]
+          and once.calls[2][:2] == ["docker", "ps"] and len(once.calls) == 3, once.calls)
+    for name, fake in (("a container that stays", DockerPs([["c1"]])), ("docker cannot list", DockerPs([[]], True))):
+        try:
+            ar.remove_leftovers("abc", run=fake, tries=2, wait_s=0)
+            check(f"refused: {name}", False, fake.calls)
+        except RuntimeError:
+            pass
+    # main_list: the leftovers go before the setup container, on a start and on a resume, under one id.
+    seen: list[tuple[str, str]] = []
+    saved = ar.remove_leftovers, ar.container_setup, ar.replay_container
+
+    def fake_setup(image: str, memory: str, ids: dict[str, str], rid: str, run: Any = None) -> Any:
+        seen.append(("setup", rid))
+        return "sha256:feed", ar.engines()
+
+    def fake_one(p: ar.Program, image: str, memory: str, ids: dict[str, str], rid: str, **kw: Any) -> Any:
+        seen.append(("program", rid))
+        return ar._row(p, occt(1000.0), shim(levels(1000.0, 0.01)), 0.0)
+
+    ar.remove_leftovers = lambda rid, **kw: seen.append(("leftovers", rid))  # type: ignore[assignment,misc]
+    ar.container_setup, ar.replay_container = fake_setup, fake_one  # type: ignore[assignment]
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            lst = write_list(t / "l.jsonl", [{"meta": {"population": "two", "credit": "synthetic"}},
+                                             {"id": "one", "code": PLATE}, {"id": "two", "code": PLATE}])
+            base = ["--programs", str(lst), "--jobs", "1", "--container", "img", "--out", str(t / "r.md")]
+            code = ar.main([*base, "--stop-compared", "1"])
+            start = list(seen)
+            seen.clear()
+            (t / "r.md").unlink()  # a crashed run leaves its rows and no report
+            code2 = ar.main([*base, "--stop-compared", "1", "--resume"])
+            rid = ar.run_id(t / "r.jsonl")
+            check("start: leftovers removed first, then setup, then the program, one id", code == 0 and start == [
+                ("leftovers", rid), ("setup", rid), ("program", rid)], (code, start))
+            check("resume: leftovers removed before the setup under the same id", code2 == 0
+                  and seen[:2] == [("leftovers", rid), ("setup", rid)], (code2, seen))
+    finally:
+        ar.remove_leftovers, ar.container_setup, ar.replay_container = saved
+
+
+FAKE_INNER = '''
+def attribute():
+    return object().no_such_name
+def missing_module():
+    import cad_spec_no_such_module_20261203  # noqa: F401
+def type_error():
+    return -"a"
+def value_error():
+    raise ValueError("not a version reason")
+def call_back(f):
+    return f()
+'''
+
+
+def caught(f: Any, *a: Any) -> BaseException:
+    try:
+        f(*a)
+    except BaseException as exc:  # the exception under test, with its traceback
+        return exc
+    raise AssertionError("no exception")
+
+
+def test_version_failure() -> None:
+    """Record amendment, 3 December 2026, second part: a version failure is an AttributeError, ImportError or
+    TypeError whose innermost frame lies in the cadquery package, raised while the program runs. Built from a
+    fake package folder and a sibling folder whose name only starts the same, one case either side of each
+    condition (type, location, stage)."""
+    import importlib.util
+
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg, near = Path(tmp) / "cadquery", Path(tmp) / "cadquery_extra"
+        mods = {}
+        for folder in (pkg, near):
+            folder.mkdir()
+            (folder / "inner.py").write_text(FAKE_INNER, encoding="utf-8", newline="\n")
+            spec = importlib.util.spec_from_file_location(f"fake_{folder.name}", folder / "inner.py")
+            assert spec is not None and spec.loader is not None
+            mods[folder.name] = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mods[folder.name])
+        inner, outer = mods["cadquery"], mods["cadquery_extra"]
+        for name, exc, running, want in (
+                ("AttributeError inside, while running", caught(inner.attribute), True, True),
+                ("ModuleNotFoundError (an ImportError) inside", caught(inner.missing_module), True, True),
+                ("TypeError inside", caught(inner.type_error), True, True),
+                ("ValueError inside: not a version type", caught(inner.value_error), True, False),
+                ("AttributeError in a sibling folder named cadquery_extra", caught(outer.attribute), True, False),
+                ("AttributeError inside, after the program ran", caught(inner.attribute), False, False),
+                ("TypeError raised in a callback outside, called from inside",
+                 caught(inner.call_back, lambda: -"a"), True, False)):  # type: ignore[operator]
+            check(f"version failure: {name}", ar.version_failure(exc, running, pkg) is want, exc)
+        check("version failure: no cause", ar.version_failure(None, True, pkg) is False)
+    err = "BuildError: execution failed [raised in cadquery: Workplane.box]: TypeError: x"
+    got = ar.compare({"ok": False, "error": err, "version": True}, {"ok": False, "harness": "timeout"})
+    check("compare: a version failure is its own outcome, before any other", got == {
+        "outcome": "version failure", "why": err}, got)
+    check("compare: the same error without the mark is an OCCT failure",
+          ar.compare({"ok": False, "error": err}, {})["outcome"] == "occt failed")
+    check("a version failure is not compared", "version failure" not in ar.COMPARED)
+    # The real CadQuery worker: box("a", ...) negates the string inside cadquery's own box (cq.py); a missing
+    # method is raised in the program's frame, so it stays an OCCT failure (the case the rule cannot see).
+    w = ar.Worker("occt")
+    try:
+        inside = w.run({"id": "v1", "code": 'import cadquery as cq\nresult = cq.Workplane().box("a", 1, 1)\n'})
+        caller = w.run({"id": "v2", "code": "import cadquery as cq\nresult = cq.Workplane().no_such_method()\n"})
+        late = w.run({"id": "v3", "code": "result = 5\n"})
+    finally:
+        w.close()
+    check("worker: TypeError inside cadquery while running is marked", inside.get("version") is True
+          and "TypeError" in str(inside.get("error")), inside)
+    check("worker: missing method from the program is not marked", not caller.get("version")
+          and "AttributeError" in str(caller.get("error")), caller)
+    check("worker: a result that is no shape is not marked", not late.get("ok") and not late.get("version"), late)
+    rows = [{"pid": f"p{i}", "tier": "t", "answers": 1, "outcome": o, "why": "w"}
+            for i, o in enumerate(["agree", "version failure", "occt failed"])]
+    progs = [ar.Program(PLATE, "t", ident=f"p{i}") for i in range(3)]
+    text = ar.render(rows, progs, "label", Counter(), {}, intro=["# t", ""])
+    names = ("agree", "flag", "refused", "shim failed", "occt failed", "version failure", "harness")
+    cells = [ln.split("|") for ln in text.splitlines() if ln.startswith("| ")]
+    counts = [int(c[2]) for c in cells if len(c) == 5 and c[1].strip() in names]
+    check("report: a version failure line, and the outcome lines add up to the rows",
+          "| version failure | 1 |" in text and "## version failure (1)" in text and ar.VERSION_NOTE in text
+          and len(counts) == len(names) and sum(counts) == len(rows),
+          (counts, text[:1500]))
 
 
 def test_container_memory() -> None:
@@ -802,6 +973,7 @@ def main() -> int:
               test_capped_limits, test_blob_id, test_load_programs, test_stop_prefix, test_run_ordered,
               test_program_lines, test_list_render, test_run_ordered_window_and_interrupt,
               test_list_precision, test_resume_rule, test_container_controller, test_container_memory,
+              test_run_label, test_version_failure,
               test_contained_and_show_object,
               test_list_end_to_end):
         try:
