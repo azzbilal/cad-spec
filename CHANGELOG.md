@@ -48,6 +48,10 @@ Scores are only comparable within one scorer version
   or TypeError raised inside the cadquery package while the program runs),
   is not compared, is checked before any other failure and has its own
   report line, which names the cases the rule cannot see.
+  Codex round 3: one controller per rows file (an OS lock on
+  `<rows>.lock`, taken before any cleanup), docker calls in the cleanup
+  time out into a refusal, a second sweep after the setup container, and
+  the version-failure note printed under the outcome table even at zero.
 - `Dockerfile.benchcad` (with its own `.dockerignore`: only named files
   enter the build context, never `results/`) and `scripts/benchcad_docker.py`,
   which holds the lockdown flags (no network, data read-only, 8 GB memory

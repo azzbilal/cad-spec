@@ -61,7 +61,8 @@ no row may run once more, never a third time (ruling 5 on PR #51). `--container 
 in its own fresh container of that image (ruling 6 on PR #51: `--contained` inside it gets only the code
 on stdin and has no mounts) while this controller keeps the walk, the comparison, the rows and the report
 on the host. Every container of a run carries the run's label and a hard time limit inside it, and a start
-or a resume first removes any container left with that label. A CadQuery version failure (an
+or a resume first takes a lock on the rows (one controller per run) and removes any container left with
+that label. A CadQuery version failure (an
 AttributeError, ImportError or TypeError raised inside the cadquery package while the program runs) is its
 own outcome, not compared (record amendment, 3 December 2026, second part). Both engines get a no-op
 `show_object` (ruling 2). `--export-programs` writes the lowest-id
@@ -807,6 +808,35 @@ def run_id(rows: Path) -> str:
     return hashlib.sha256(os.path.normcase(str(rows.resolve())).encode("utf-8")).hexdigest()[:16]
 
 
+DOCKER_CALL_S = 60.0  # one docker ps or rm during the leftover removal; a stall is a refusal, not a hang
+
+
+@contextlib.contextmanager
+def run_lock(rows: Path) -> Any:
+    """Hold `<rows>.lock` for one controller at a time (Codex review of PR #51, round 3: a second start or
+    resume on a live run would remove that run's containers). An OS lock on an open file, so the system
+    releases it when the controller dies; the empty file stays beside the rows. RuntimeError if held."""
+    path = rows.with_name(rows.name + ".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fh = path.open("a+b")
+    try:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise RuntimeError(f"another controller holds {path.name} (a run of these rows is live)") from exc
+        yield path
+    finally:
+        fh.close()  # closing the handle releases the lock
+
+
 def remove_leftovers(rid: str, run: Any = subprocess.run, tries: int = 5, wait_s: float = 1.0) -> None:
     """Before a start or a resume, remove every container labelled with this run's id (one that outlived a
     killed controller would overlap the resumed run: Codex review of PR #51, round 2, item 4). Raises
@@ -814,8 +844,11 @@ def remove_leftovers(rid: str, run: Any = subprocess.run, tries: int = 5, wait_s
     import benchcad_docker as bd
 
     def listed() -> list[str]:
-        res = run(["docker", "ps", "-aq", "--filter", f"label={bd.RUN_LABEL}={rid}"], capture_output=True,
-                  text=True)
+        try:
+            res = run(["docker", "ps", "-aq", "--filter", f"label={bd.RUN_LABEL}={rid}"], capture_output=True,
+                      text=True, timeout=DOCKER_CALL_S)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"docker did not list the run's containers within {DOCKER_CALL_S:.0f} s") from exc
         if res.returncode:
             raise RuntimeError(f"docker cannot list the run's containers: {str(res.stderr).strip()}")
         return str(res.stdout).split()
@@ -824,7 +857,8 @@ def remove_leftovers(rid: str, run: Any = subprocess.run, tries: int = 5, wait_s
     for k in range(tries):
         if not left:
             return
-        run(["docker", "rm", "-f", *left], capture_output=True, text=True)  # one removed by --rm meanwhile is fine
+        with contextlib.suppress(subprocess.TimeoutExpired):  # the next listing decides; one gone meanwhile is fine
+            run(["docker", "rm", "-f", *left], capture_output=True, text=True, timeout=DOCKER_CALL_S)
         left = listed()
         if left and k + 1 < tries:
             time.sleep(wait_s)
@@ -1046,6 +1080,7 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
     for name in OUTCOMES:
         rs = [r for r in rows if r["outcome"] == name]
         lines.append(f"| {name} | {len(rs)} | {answers(rs)} |")
+    lines += ["", f"Version failure: {VERSION_NOTE}"]  # even at zero, where the blind spots matter (Codex, r3)
     unbuilt = skipped.get("did not build in the scorer", 0)
     cov = f"{n_cmp / (n_all + unbuilt):.1%}" if n_all + unbuilt else "n/a"
     if listed:
@@ -1104,8 +1139,6 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
                 lines.append(f"| `{r['pid']}` | `{flag_id(r)}` | {r['answers']} | {where} | {r['why']} | {note} |")
         else:
             reasons = Counter(str(r["why"])[:120] for r in rs)
-            if name == "version failure":
-                lines += [VERSION_NOTE, ""]
             lines += ["| Reason | Programs |", "|---|---|"]
             lines += [f"| {why} | {c} |" for why, c in reasons.most_common(25)]
         lines.append("")
@@ -1190,6 +1223,11 @@ def list_intro(meta: dict[str, Any], label: str, stop: int | None, cut: int, pas
 
 def main_list(args: argparse.Namespace) -> int:
     """A program-list run, resume or re-render. Needs no git and no held-out list (container)."""
+    with contextlib.ExitStack() as held:  # the run lock, once taken, lasts until the rows and report are written
+        return _main_list(args, held)
+
+
+def _main_list(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
     path = args.programs.resolve()
     try:
         meta, progs = load_programs(path)
@@ -1209,6 +1247,12 @@ def main_list(args: argparse.Namespace) -> int:
         print("refused: --out must be a new .md file outside results/; its .jsonl must not exist (it must, "
               "with --resume)")
         return 1
+    if not args.rows:
+        try:
+            held.enter_context(run_lock(out.with_suffix(".jsonl")))
+        except RuntimeError as exc:
+            print(f"refused: {exc}")
+            return 1
     if args.container and not args.rows:
         memory = container_memory(args.container_memory, args.jobs)
         if memory is None:
@@ -1218,6 +1262,9 @@ def main_list(args: argparse.Namespace) -> int:
         try:
             remove_leftovers(rid)  # on a start and on a resume, before any container of this run starts
             image_id, versions = container_setup(args.container, memory, code_ids, rid)
+            # Again after the setup container's seconds: a docker client orphaned by a killed controller may
+            # have finished creating its container since the first sweep (Codex review, round 3).
+            remove_leftovers(rid)
         except RuntimeError as exc:
             print(f"refused: {exc}")
             return 1

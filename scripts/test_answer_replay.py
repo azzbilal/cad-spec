@@ -743,11 +743,13 @@ class DockerPs:
     """Stands in for subprocess.run in remove_leftovers: `docker ps` lists `listings` in turn (the last one
     repeats); `docker rm -f` is recorded; `fail` makes the listing itself fail."""
 
-    def __init__(self, listings: list[list[str]], fail: bool = False) -> None:
-        self.listings, self.fail, self.calls = listings, fail, []  # type: ignore[var-annotated]
+    def __init__(self, listings: list[list[str]], fail: bool = False, stall: bool = False) -> None:
+        self.listings, self.fail, self.stall, self.calls = listings, fail, stall, []  # type: ignore[var-annotated]
 
     def __call__(self, cmd: list[str], **kw: Any) -> Any:
         self.calls.append(cmd)
+        if cmd[:2] == ["docker", "ps"] and self.stall:
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout", 0))
         if cmd[:2] == ["docker", "ps"]:
             ids = self.listings.pop(0) if len(self.listings) > 1 else self.listings[0]
             return subprocess.CompletedProcess(cmd, 1 if self.fail else 0, stdout="\n".join(ids) + "\n",
@@ -777,7 +779,8 @@ def test_run_label() -> None:
     ar.remove_leftovers("abc", run=once, wait_s=0)
     check("leftovers removed by id, then listed again", once.calls[1] == ["docker", "rm", "-f", "c1", "c2"]
           and once.calls[2][:2] == ["docker", "ps"] and len(once.calls) == 3, once.calls)
-    for name, fake in (("a container that stays", DockerPs([["c1"]])), ("docker cannot list", DockerPs([[]], True))):
+    for name, fake in (("a container that stays", DockerPs([["c1"]])), ("docker cannot list", DockerPs([[]], True)),
+                       ("docker stalls (Codex round 3)", DockerPs([[]], stall=True))):
         try:
             ar.remove_leftovers("abc", run=fake, tries=2, wait_s=0)
             check(f"refused: {name}", False, fake.calls)
@@ -809,10 +812,26 @@ def test_run_label() -> None:
             (t / "r.md").unlink()  # a crashed run leaves its rows and no report
             code2 = ar.main([*base, "--stop-compared", "1", "--resume"])
             rid = ar.run_id(t / "r.jsonl")
-            check("start: leftovers removed first, then setup, then the program, one id", code == 0 and start == [
-                ("leftovers", rid), ("setup", rid), ("program", rid)], (code, start))
+            check("start: leftovers removed first, then setup, again, then the program, one id", code == 0
+                  and start == [("leftovers", rid), ("setup", rid), ("leftovers", rid), ("program", rid)],
+                  (code, start))
             check("resume: leftovers removed before the setup under the same id", code2 == 0
                   and seen[:2] == [("leftovers", rid), ("setup", rid)], (code2, seen))
+            # Codex round 3: a live controller holds the run lock; a second one is refused before any cleanup.
+            seen.clear()
+            (t / "r.md").unlink()
+            with ar.run_lock(t / "r.jsonl"):
+                code3 = ar.main([*base, "--stop-compared", "1", "--resume"])
+            check("a second controller on live rows refused, nothing removed", code3 == 1 and seen == [],
+                  (code3, seen))
+            with ar.run_lock(t / "r.jsonl") as lock:
+                try:
+                    with ar.run_lock(t / "r.jsonl"):
+                        check("run lock: a second holder refused", False, lock)
+                except RuntimeError:
+                    pass
+            with ar.run_lock(t / "r.jsonl"):
+                pass  # released on exit, so it can be taken again
     finally:
         ar.remove_leftovers, ar.container_setup, ar.replay_container = saved
 
