@@ -432,8 +432,11 @@ def shim_delivered(res: Any) -> dict[str, Any]:
         raise cq_shim.NotSupported("delivered shape is not solids only")
     parts = [p for s in solids for p in s.parts]
     topo = [mtopo(p) for p in parts]
+    # A joined solid's mesh keeps its components as separate shells, so its Euler characteristic is not
+    # the one OCCT's joined solid has (Codex review of PR #53: 4 against 2): withheld, never a wrong number.
+    welded = any(len(g) > 1 for p in parts for g in cq_shim._weld_groups(p))
     return {"volume": float(sum(p.volume() for p in parts)), "solids": cq_shim._solid_count(parts),
-            "cavities": sum(t[1] for t in topo), "euler": sum(t[2] for t in topo)}
+            "cavities": sum(t[1] for t in topo), "euler": None if welded else sum(t[2] for t in topo)}
 
 
 def _capped(want: int, inherited: tuple[int, int], infinity: int) -> tuple[int, int]:

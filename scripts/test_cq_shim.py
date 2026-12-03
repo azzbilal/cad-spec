@@ -334,6 +334,34 @@ def test_face_contact_weld() -> None:
     check("round hole through a joined pair: one solid", [e["solids"] for e in log] == [1, 1], log)
     check("round hole through a joined pair: volume", close(volume(result), vol - area_n(1.5) * (5.765 + 3.21)),
           volume(result))
+    # Codex review of PR #53, three cases the weld got wrong.
+    # (1) OCCT fills a weld gap: two 0.25 x 0.5 x 10 boxes 6e-10 apart across their 0.5 x 10 faces gain
+    # 5 x g = 3e-9 mm3, above a tenth of 1e-9 x 2.5 mm3: refused. The 10.3 x 10.3 pair at 5e-10 above
+    # gains 106.09 x 5e-10 = 5.3e-8, below 1e-10 x 952 = 9.5e-8, and stays joined.
+    thin = ("c = (True, True, False)\na = cq.Workplane('YZ').box(0.5, 10, 0.25, centered=c)\n"
+            "b = cq.Workplane('YZ').workplane(offset=0.25 + {g!r}).box(0.5, 10, 0.25, centered=c)\n"
+            "result = a.union(b)\n")
+    g_thin = (0.25 + 6e-10) - 0.25
+    check("construction: thin pair fill above its share", 5 * g_thin > 1e-10 * 2.5, g_thin)
+    check("construction: 10.3 pair fill below its share", 10.3 * 10.3 * gap(5e-10) < 1e-10 * vol, gap(5e-10))
+    refused(thin.format(g=6e-10), "fill", "thin pair 6e-10 apart")
+    result, log = run(thin.format(g=0.0))
+    check("thin pair at exact contact: one solid", [e["solids"] for e in log] == [1], log)
+    # (2) A facet of a meshed cylinder (r = 0.001, turned by half a segment so a facet faces +X) 5e-10 from
+    # a box face: the mesh faces are parallel, the true cylinder is not a plane. Refused, not joined.
+    r_cyl = 0.001
+    x_facet = r_cyl * math.cos(math.pi / N)
+    curved = (f"cyl = cq.Workplane('XY').transformed(rotate=(0, 0, {-180.0 / N!r})).circle({r_cyl!r}).extrude(1)\n"
+              f"box = cq.Workplane('YZ').workplane(offset={x_facet + 5e-10!r})"
+              ".box(1, 1, 1, centered=(True, False, False))\n"
+              "result = cyl.union(box)\n")
+    refused(curved, "curved face", "cylinder facet 5e-10 from a box")
+    # (3) Strips at exact contact (g = 0): manifold3d merges the operands before the weld can look (blind
+    # check 2C). OCCT keeps two solids up to a 3e-7 strip: refused on the operands. 1e-5 wide: one solid.
+    for w in (3e-10, 1e-7):
+        refused(PAIR.format(g=0.0, dx=10.3 - w), "strip", f"strip {w} at exact contact")
+    result, log = run(PAIR.format(g=0.0, dx=10.3 - 1e-5))
+    check("strip 1e-5 at exact contact: one solid", [e["solids"] for e in log] == [1], log)
     # A face query on a welded shape would list the contact faces OCCT removed: refused.
     refused(PAIR.format(g=1e-15, dx=0.0) + "result = result.faces('>Z')", "joined by face contact", "faces")
     # A cut keeps the weld: a 2 x 2 hole through both boxes leaves one solid.

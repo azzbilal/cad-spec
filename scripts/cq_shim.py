@@ -40,6 +40,12 @@ SNAP_RADIUS = 2.0 ** -27  # mm: CrossSection moves a vertex at most 2^-28 mm per
 # 2e-7 mm apart and kept them apart at 5e-7 mm, so a gap up to REFUSE_GAP may or may not close: refused.
 WELD_GAP = 1e-9
 REFUSE_GAP = 1e-6
+# OCCT fills the gap of a weld (volume about g x contact area; Codex review of PR #53: 6e-10 mm between two
+# 0.5 x 10 mm faces adds 3e-9 mm3). The twin's meshes leave it out, a one-sided bias (P27): correct or refuse,
+# never fold it into a tolerance. A weld is refused when its fill could reach a tenth of the replay's smallest
+# volume tolerance, 1e-9 x the volume of the welded components.
+FILL_SHARE = 1e-10
+CONTACT_REFUSAL = "solids that touch on an edge or a point, a curved face, or a strip at most 1e-6 mm wide"
 LOG: list[dict[str, Any]] = []
 REFUSED: list[str] = []
 SELECTIONS: list[str] = []  # a signature of every selection, compared across levels by the caller
@@ -364,15 +370,32 @@ def _solid_count(parts: list[Any]) -> int:
 # Face contact (BenchCAD walk, 3 December 2026)
 # --------------------------------------------------------------------------
 
-def _triangles(m: Any) -> tuple[np.ndarray, np.ndarray]:
-    """Triangles (T, 3, 3) and unit normals of a manifold, degenerate triangles left out."""
+def _triangles(m: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Triangles (T, 3, 3), unit normals and a flag per triangle: True when its source face is a plane
+    (`_SURFACES`; a facet of a meshed circle, or a face of unknown source, is False). Degenerate triangles
+    are left out."""
     mesh = m.to_mesh64()
     vp = np.array(mesh.vert_properties, dtype=np.float64)[:, :3]
     tri = vp[np.array(mesh.tri_verts, dtype=np.int64)]
+    fid = np.array(mesh.face_id, dtype=np.int64)
+    planar = np.array([_SURFACES.get(int(f), ("",))[0] == "plane" for f in fid], dtype=bool)
+    if len(planar) != len(tri):
+        planar = np.zeros(len(tri), dtype=bool)
     nrm = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
     length = np.linalg.norm(nrm, axis=1)
     keep = length > 0
-    return tri[keep], nrm[keep] / length[keep][:, None]
+    return tri[keep], nrm[keep] / length[keep][:, None], planar[keep]
+
+
+def _bounds(m: Any) -> np.ndarray:
+    """Axis-aligned bounds of a manifold as (min xyz, max xyz)."""
+    b = np.array(m.bounding_box(), dtype=np.float64)
+    return b.reshape(2, 3)
+
+
+def _apart(a: np.ndarray, b: np.ndarray, d: float) -> bool:
+    """True when two bounds stand more than d apart along some axis (their solids then do too)."""
+    return bool(((a[0] - b[1]) > d).any() or ((b[0] - a[1]) > d).any())
 
 
 def _clip(subject: list[np.ndarray], clip: np.ndarray) -> list[np.ndarray]:
@@ -395,16 +418,20 @@ def _clip(subject: list[np.ndarray], clip: np.ndarray) -> list[np.ndarray]:
     return out
 
 
-def _face_contact(a: Any, b: Any) -> bool:
-    """True when two solids touch on a face: two triangles on opposite sides of one plane (normals opposed,
-    every vertex of each within WELD_GAP of the other's plane) whose overlap is wider than REFUSE_GAP (mean
-    width 2 x area / perimeter). OCCT 7.9 keeps two boxes that share a face strip up to 3e-7 mm wide as two
-    solids and joins them at 1e-6 mm (blind check of this branch), so a narrower strip, an edge or a point
-    is False (the caller refuses it). Coordinates are taken relative to one vertex of the first triangle, so
-    the area is not lost to cancellation far from the origin (blind check: at |x| = 5 the absolute shoelace
-    sum left 1.8e-15 mm2 of noise on an edge contact)."""
-    ta, na = _triangles(a)
-    tb, nb = _triangles(b)
+def _face_contact(a: Any, b: Any) -> tuple[bool, float]:
+    """(touch, fill). touch is True when two solids touch on a face: two triangles on opposite sides of one
+    plane (normals opposed, every vertex of each within WELD_GAP of the other's plane) whose overlap is wider
+    than REFUSE_GAP (mean width 2 x area / perimeter). OCCT 7.9 keeps two boxes that share a face strip up to
+    3e-7 mm wide as two solids and joins them at 1e-6 mm (blind check of this branch), so a narrower strip,
+    an edge or a point is False (the caller refuses it). Both triangles must come from plane faces: a facet
+    of a meshed circle can face a plane across a weld gap while the true cylinder does not touch it (Codex
+    review of PR #53), so any such overlap is False. fill bounds the volume OCCT adds when it closes the gap:
+    the sum of overlap area x the larger vertex distance. Coordinates are taken relative to one vertex of the
+    first triangle, so the area is not lost to cancellation far from the origin (blind check: at |x| = 5 the
+    absolute shoelace sum left 1.8e-15 mm2 of noise on an edge contact)."""
+    ta, na, fa = _triangles(a)
+    tb, nb, fb = _triangles(b)
+    wide, fill = False, 0.0
     lo = np.maximum(ta.min(axis=(0, 1)), tb.min(axis=(0, 1))) - WELD_GAP
     hi = np.minimum(ta.max(axis=(0, 1)), tb.max(axis=(0, 1))) + WELD_GAP
     ia = np.where(((ta.max(axis=1) >= lo) & (ta.min(axis=1) <= hi)).all(axis=1))[0]
@@ -417,7 +444,7 @@ def _face_contact(a: Any, b: Any) -> bool:
         da = np.abs(np.einsum("pk,pvk->pv", na[i], tb[j] - ta[i][:, None, 0])).max(axis=1)
         db = np.abs(np.einsum("pk,pvk->pv", nb[j], ta[i] - tb[j][:, None, 0])).max(axis=1)
         close = (da <= WELD_GAP) & (db <= WELD_GAP)
-        for p, q in zip(i[close], j[close], strict=True):
+        for p, q, dp, dq in zip(i[close], j[close], da[close], db[close], strict=True):
             n = na[p]
             u = _unit(np.cross(n, np.eye(3)[int(np.argmin(np.abs(n)))]))
             frame = np.column_stack([u, np.cross(n, u)])
@@ -429,12 +456,14 @@ def _face_contact(a: Any, b: Any) -> bool:
             poly = _clip(list(pa), pb)
             if len(poly) < 3:
                 continue
+            if not (fa[p] and fb[q]):
+                return False, 0.0  # a facet of a curved face: the true surfaces need not touch (FP07)
             xy = np.array(poly) - poly[0]
             area = 0.5 * abs(float((xy[:, 0] * np.roll(xy[:, 1], -1) - np.roll(xy[:, 0], -1) * xy[:, 1]).sum()))
             perimeter = float(np.linalg.norm(xy - np.roll(xy, -1, axis=0), axis=1).sum())
-            if 2.0 * area > REFUSE_GAP * perimeter:
-                return True
-    return False
+            wide = wide or 2.0 * area > REFUSE_GAP * perimeter
+            fill += area * max(float(dp), float(dq))
+    return wide, fill
 
 
 _GROUPS: dict[int, tuple[Any, list[list[Any]]]] = {}  # id of a manifold -> (the manifold, its weld groups)
@@ -456,6 +485,7 @@ def _weld_groups(m: Any) -> list[list[Any]]:
     if hit is not None and hit[0] is m:
         return hit[1]
     comps = [c for c in m.decompose() if c.volume() > 0]
+    bounds = [_bounds(c) for c in comps]
     parent = list(range(len(comps)))
 
     def find(x: int) -> int:
@@ -464,16 +494,23 @@ def _weld_groups(m: Any) -> list[list[Any]]:
             x = parent[x]
         return x
 
+    fill = 0.0
     for i, ci in enumerate(comps):
         for j in range(i + 1, len(comps)):
+            if _apart(bounds[i], bounds[j], 2 * REFUSE_GAP):  # Codex review of PR #53: skip far pairs cheaply
+                continue
             gap = ci.min_gap(comps[j], 2 * REFUSE_GAP)
             if gap > REFUSE_GAP:
                 continue
             if gap > WELD_GAP:
                 raise NotSupported("solids that stand within OCCT's tolerance of each other (OCCT may join them)")
-            if not _face_contact(ci, comps[j]):
-                raise NotSupported("solids that touch on an edge or a point, or on a strip at most 1e-6 mm wide")
+            touch, pair_fill = _face_contact(ci, comps[j])
+            if not touch:
+                raise NotSupported(CONTACT_REFUSAL)
+            fill += pair_fill
             parent[find(i)] = find(j)
+    if fill > FILL_SHARE * sum(c.volume() for c in comps):
+        raise NotSupported("solids joined across a gap whose fill (OCCT adds it) could reach the volume tolerance")
     groups: dict[int, list[Any]] = {}
     for i, c in enumerate(comps):
         groups.setdefault(find(i), []).append(c)
@@ -482,6 +519,27 @@ def _weld_groups(m: Any) -> list[list[Any]]:
     while len(_GROUPS) > 16:  # the cache keeps its manifolds alive: hold only the latest few
         del _GROUPS[next(iter(_GROUPS))]
     return out
+
+
+def _refuse_merged_contact(parts: list[Any]) -> None:
+    """Before a fuse. manifold3d merges two operands that touch exactly on a strip at most 1e-6 mm wide (or
+    on a curved facet) into one component, where OCCT keeps two solids up to a 3e-7 mm strip (blind check
+    item 2C; Codex review of PR #53), so `_weld_groups` never sees the pair. Every two components of
+    different operands within WELD_GAP are checked on the operands: a real overlap (the intersection's mean
+    thickness 2 V / A above REFUSE_GAP) merges in both engines; otherwise the two must share a plane face
+    strip wider than REFUSE_GAP, or the fuse is refused. Pairs from WELD_GAP to REFUSE_GAP apart stay apart
+    in manifold3d and are refused by `_weld_groups` after the fuse."""
+    comps = [(k, c, _bounds(c)) for k, p in enumerate(parts) for c in p.decompose() if c.volume() > 0]
+    for i, (ki, ci, bi) in enumerate(comps):
+        for kj, cj, bj in comps[i + 1:]:
+            if ki == kj or _apart(bi, bj, 2 * WELD_GAP) or ci.min_gap(cj, 2 * WELD_GAP) > WELD_GAP:
+                continue
+            inter = ci ^ cj
+            area = inter.surface_area()
+            if area > 0 and 2.0 * inter.volume() > REFUSE_GAP * area:
+                continue
+            if not _face_contact(ci, cj)[0]:
+                raise NotSupported(CONTACT_REFUSAL)
 
 
 def _facet_depth() -> float:
@@ -603,6 +661,7 @@ class Solid(Shape):
         if kind == "cut":
             a = _separate_union(a_parts, "cut")
         else:  # a fuse merges its arguments as OCCT does
+            _refuse_merged_contact([*a_parts, *(p for t in tools for p in t.parts)])
             a = a_parts[0] if len(a_parts) == 1 else m3.Manifold.batch_boolean(a_parts, m3.OpType.Add)
         tool_parts = [p for t in tools for p in t.parts]
         if kind == "fuse":
