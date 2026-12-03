@@ -124,3 +124,24 @@ keep their original text.
    compared and gets its own line in the report.
 
 The sections above keep their original text.
+
+## Amendment, 3 December 2026, second part (Bilal, rulings on Codex round 2 of PR #51, before any run and before any program's code was read)
+
+1. Version failure (completes item 4 above). A program is a version failure when, on the CadQuery engine,
+   all three hold: (a) the exception is an AttributeError, an ImportError (ModuleNotFoundError included) or
+   a TypeError, subclasses included; (b) the innermost frame of its traceback lies in a file of the
+   installed cadquery package (its folder, `cadquery.__file__`'s parent; OCP and multimethod frames do not
+   count); (c) it is raised while the program runs, before `result` is read, so no shape is delivered. The
+   error is kept in the row. A version failure is not compared, gets its own outcome (`version failure`)
+   and its own report line, and is checked before any other failure of the program. Anything else is a
+   normal failure. What this cannot see: a missing method called from the program itself, or a wrong
+   keyword to a plain method, is raised in the program's own frame, so it stays a normal failure (`occt
+   failed`). Neither outcome is compared, so the stopping rule does not change.
+2. Containers (Codex round 2, item 4). Every container of a run, the setup container included, carries the
+   label `cad-spec.run` with the run's id (the first 16 hex characters of the sha256 of the rows file's
+   full path, case-folded where the file system ignores case, so a start and a resume share it) and a hard
+   time limit inside it, at least the controller's own limit, that kills it even if the controller died.
+   On a start and on a resume the controller first removes every container with that label and refuses
+   to go on if one remains.
+
+The sections above keep their original text.
