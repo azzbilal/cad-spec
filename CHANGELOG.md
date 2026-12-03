@@ -13,6 +13,14 @@ Scores are only comparable within one scorer version
   flags of the walk). A known bias is corrected, not widened into the
   tolerance, which stays 3 E + 1e-9 x volume. A vertex that is no input
   point (crossing outlines) is refused.
+- Solids that touch on a face are one solid, as in OCCT (the 14 table,
+  chair and phone-stand flags: the twin's count followed the sign of a
+  1e-15 rounding of the contact plane). Within one boolean result,
+  components at most 1e-9 mm apart that touch on a patch of positive area
+  are joined in the call log, `Solids()`, the delivered count and the
+  facet-depth refusal. Pairs 1e-9 to 1e-6 mm apart (OCCT 7.9 joins up to
+  about 2e-7 mm and fills the gap), edge or point contacts, and face
+  queries on a joined solid are refused. Trust-check section 9.13.
 
 ### BenchCAD replay container (`scripts/`, new Docker file; no package or scorer change; nothing built or run)
 - `scripts/answer_replay.py --programs LIST.jsonl` replays a program list

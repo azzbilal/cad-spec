@@ -1479,6 +1479,31 @@ engine, so a run takes longer than run 1 (the self-test took about 2.5 times as 
 blind check, on this machine). A worker's timeout now includes its interpreter start and engine import. The next run needs its
 own frozen list (ruling D14: 5,000 seeded BenchCAD programs, committed before any is opened).
 
+### 9.13 Twin fixes after the BenchCAD walk (3 December 2026)
+
+Bilal, 3 December 2026: fix the twin causes of the walk's 17 false flags
+(`docs/experiments/benchcad-replay-2000/`), in order: solids that touch on a face, then the box
+tolerance. Branch `loop/twin-weld`. As in 9.12, every test is hand-built (no BenchCAD program ran on
+the host), its expected value comes from construction, and each new test failed on main (05f16bd)
+before its fix. Nothing was re-run on BenchCAD: the 17 flags are explained and their mechanisms
+reproduced on own parts, not re-measured. Domain: the twin is a mesh, OCCT an exact B-rep (P44).
+
+| Flags | Cause (measured) | Change | Hand-built test |
+|---|---|---|---|
+| 3 parallel keys (boxes) | manifold3d's CrossSection rounds every vertex to a grid at most 2^-28 mm (3.7e-9 mm) away, at every size from 0.1 to 10,000 mm (2,400 rectangles); a 39.56 x 3.96 x 3.96 box came out 9.9e-7 mm3 small, above its 6.2e-7 tolerance. A known bias (P27): corrected, not folded into a tolerance | `cq_shim._prism` moves every vertex back onto the input point it came from (within 2^-27 mm) and onto z0 and z1; a vertex with no input point (crossing outlines) is refused. The tolerance stays 3 E + 1e-9 x volume, so the "tolerance floor" asked for is not needed | boxes 39.56 x 3.96 x 3.96, 12.345 x 6.789 x 3.21, 100.1 x 0.3 x 0.7 and a 12.345 x 6.789 plate with an r = 1.234 hole: volume within 1e-13 relative of L x W x H (or L x W - A_n(r) times H), faces exactly on the input coordinates; crossing outlines refused |
+| 14 tables, chairs, phone stands | OCCT 7.9 makes one solid of two boxes stacked with a gap g for g <= 2e-7 mm (and fills the gap: the volume grows by g x area) and two from 5e-7 mm; edge contact stays two solids at any sign. manifold3d keeps a gap of any size apart, so the twin's count followed the sign of a 1e-15 rounding of the contact plane | `cq_shim._weld_groups`: within one boolean result (or one stack object in `shim_delivered`), components 1e-9 mm apart or less (WELD_GAP, the numerical slack) that touch on a patch of positive area (two opposed triangles, overlap wider than WELD_GAP) are one solid, in the call log, `Solids()`, the delivered count and the facet-depth refusal. A pair from 1e-9 to 1e-6 mm apart (REFUSE_GAP), or touching on an edge or a point, is refused: the twin does not model OCCT's tolerance (FP07). A face query on a joined solid is refused (OCCT removes the contact faces, the twin keeps them). An unfused stack whose solids touch is now always refused in a cut, as its rule says (before, only when the rounding overlapped) | two 10.3 x 10.3 boxes stacked at fl(5.765 + g): one solid and the boxes' volume for g = 0, +1e-15 (a gap of 8.9e-16), -1e-15, 5e-10; refused for 2e-9, 5e-8, 9e-7; two solids for 1.1e-6; edge contact refused; `faces('>Z')` on the pair refused; a 2 x 2 hole through the pair keeps one solid; a box on a plane tilted 21.3 degrees: one solid; a touching unfused stack cut: refused; delivered count of two boxes fused across a rounding gap: 1 solid, 800 mm3 |
+| 1 hollow tube 0867 | unresolved; its tolerance is 1e-9 x the largest volume the program met (the outer box before the bore, 32810 mm3), the probe's scale by design (`compare`), not a defect | none | none |
+
+Open, so the next measurement's claim does not overreach:
+- OCCT's join limit was measured on fresh boxes. After operations that raise OCCT's shape tolerances it
+  may join larger gaps; a gap above 1e-6 mm that OCCT still joins would flag again.
+- The weld is planar contact found on the meshes. Curved contact (a cylinder on a face, or coaxial
+  faceted surfaces that do not coincide) is still decided by the facet-depth refusal.
+- `faces()`, `workplane()` on a face and the selectors are refused on a joined solid, which costs coverage
+  for programs that union and then select faces.
+- The next measurement (the unread programs past position 2,000) needs its own dated amendment before it
+  runs; this section changes the twin, not any record.
+
 ## Appendix: raw probe output (copied before the probes were deleted)
 
 Boolean probes (`probe_case.py`, one process per case; `done` from

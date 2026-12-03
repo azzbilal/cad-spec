@@ -294,11 +294,61 @@ def test_exact_profile_coordinates() -> None:
         pass
 
 
+PAIR = """
+c = (True, True, False)
+a = cq.Workplane('XY').box(10.3, 10.3, 5.765, centered=c)
+b = cq.Workplane('XY').workplane(offset=5.765 + {g!r}).center({dx!r}, 0).box(10.3, 10.3, 3.21, centered=c)
+result = a.union(b)
+"""
+
+
+def test_face_contact_weld() -> None:
+    """Solids that touch on a face are one solid in OCCT (fuse); the twin's count followed the sign of a
+    1e-15 rounding gap (14 false flags of the BenchCAD walk). Measured on OCCT 7.9 for two boxes stacked
+    with gap g: one solid for g <= 2e-7, two from 5e-7; two solids for edge contact at any sign. Expected
+    counts read from the construction: the gap is fl(5.765 + g) - 5.765, computed here in double."""
+    def gap(g: float) -> float:
+        return (5.765 + g) - 5.765
+
+    vol = 10.3 * 10.3 * (5.765 + 3.21)
+    check("construction: +1e-15 leaves a positive gap", gap(1e-15) > 0, gap(1e-15))
+    for g, case in ((0.0, "exact contact"), (1e-15, "rounding gap"), (-1e-15, "rounding overlap"),
+                    (5e-10, "gap 5e-10, inside the weld gap")):
+        result, log = run(PAIR.format(g=g, dx=0.0))
+        check(f"{case}: fuse logs one solid", [e["solids"] for e in log] == [1], log)
+        check(f"{case}: Solids() is one", len(result.val().Solids()) == 1, len(result.val().Solids()))
+        check(f"{case}: volume is the two boxes", close(volume(result), vol), (volume(result), vol))
+    for g in (2e-9, 5e-8, 9e-7):  # OCCT joins up to about 2e-7 and fills the gap: the twin does not model it
+        refused(PAIR.format(g=g, dx=0.0), "OCCT's tolerance", f"gap {g}")
+    result, log = run(PAIR.format(g=1.1e-6, dx=0.0))
+    check("gap 1.1e-6: two solids", [e["solids"] for e in log] == [2], log)
+    refused(PAIR.format(g=0.0, dx=10.3), "edge or a point", "edge contact")
+    # A face query on a welded shape would list the contact faces OCCT removed: refused.
+    refused(PAIR.format(g=1e-15, dx=0.0) + "result = result.faces('>Z')", "joined by face contact", "faces")
+    # A cut keeps the weld: a 2 x 2 hole through both boxes leaves one solid.
+    result, log = run(PAIR.format(g=1e-15, dx=0.0)
+                      + "result = result.cut(cq.Workplane('XY').box(2, 2, 30, centered=(True, True, False)))")
+    check("cut of a welded pair: one solid", [e["solids"] for e in log] == [1, 1], log)
+    check("cut of a welded pair: volume", close(volume(result), vol - 4 * (5.765 + 3.21)), volume(result))
+    # A box on a tilted plane: the contact plane is not axis-aligned (OCCT 1 solid, the twin 2 before).
+    tilted = ("w = cq.Workplane('XY').transformed(rotate=(21.3, 0, 0))\n"
+              "result = w.box(30.1, 20.3, 4.42).union(w.workplane(offset=4.42 / 2 + 3.33 / 2).box(10.1, 8.7, 3.33))")
+    result, log = run(tilted)
+    check("tilted contact: one solid", [e["solids"] for e in log] == [1], log)
+    check("tilted contact: volume", close(volume(result), 30.1 * 20.3 * 4.42 + 10.1 * 8.7 * 3.33), volume(result))
+    # An unfused stack whose boxes touch cannot be cut (OCCT keeps two solids, the twin cannot split them).
+    stack = ("c = (True, True, False)\n"
+             "a = cq.Workplane('XY').box(10.3, 10.3, 5.765, centered=c)\n"
+             "b = cq.Workplane('XY').workplane(offset=5.765 + 1e-15).box(10.3, 10.3, 3.21, centered=c)\n"
+             "result = a.add(b).cut(cq.Workplane('XY').box(2, 2, 30))")
+    refused(stack, "overlap or touch", "touching unfused stack")
+
+
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
               test_unfused_stacks, test_overlap_hidden_by_facets, test_unordered_positional_picks,
-              test_vertices_far_from_origin, test_exact_profile_coordinates):
+              test_vertices_far_from_origin, test_exact_profile_coordinates, test_face_contact_weld):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run
