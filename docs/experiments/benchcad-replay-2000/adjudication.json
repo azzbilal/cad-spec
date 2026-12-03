@@ -1,0 +1,110 @@
+{
+ "parallel_key_001467_s20260505": {
+  "flag": "4b952d29ec544ac4",
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: box 39.56 x 3.96 x 3.96, exact volume 620.364096; OCCT prints it, the twin 620.364095",
+  "review": "blind checker 2026-12-03 (benchcad-walk-2000/blind-review.md), CONFIRMED: OCCT shape right, flag false; cause, comparison tolerance: E = 0 on a box, so the tolerance is 1e-9 x volume, below the twin's volume arithmetic (twin low by about 1.5e-9 mm times the surface area); both engines hold the exact box"
+ },
+ "table_004157_s20260505": {
+  "flag": "c2228de307a4975a",
+  "verdict": "false flag",
+  "truth": "third truth (hand, from the source; benchcad-walk-2000/third-truth-counts.md): 4 legs touch the top at face Y=5.765, flush in its corners, no overlap; 1 connected solid, exact volume 490544.768079 (sum of boxes); OCCT counts 1, its shape is right",
+  "review": "blind checker 2026-12-03 (benchcad-walk-2000/blind-review.md), CONFIRMED: OCCT shape right, flag false; twin cause, count convention: the twin's solid count follows the float64 rounding of offset +/- h/2 at faces that touch exactly; a 1e-15 gap keeps parts apart, a 1e-15 overlap merges them; OCCT fuses face contact into one solid"
+ },
+ "chair_019066_s20260505": {
+  "flag": "8bf3e02d6a91ed91",
+  "verdict": "false flag",
+  "truth": "third truth (hand, from the source; benchcad-walk-2000/third-truth-counts.md): legs touch the seat at Z=-5.54, back at Z=5.54, face contact only; 1 solid, exact volume 138131.824904; OCCT counts 1, its shape is right",
+  "review": "blind checker 2026-12-03 (benchcad-walk-2000/blind-review.md), CONFIRMED: OCCT shape right, flag false; twin cause, count convention: the twin's solid count follows the float64 rounding of offset +/- h/2 at faces that touch exactly; a 1e-15 gap keeps parts apart, a 1e-15 overlap merges them; OCCT fuses face contact into one solid"
+ },
+ "chair_017076_s20260505": {
+  "flag": "05ea8501ea60ce36",
+  "verdict": "false flag",
+  "truth": "third truth (hand, from the source; benchcad-walk-2000/third-truth-counts.md): legs touch at X=-4.235, back at X=4.235, face contact only; 1 solid, exact volume 236265.347008; OCCT counts 1, its shape is right",
+  "review": "blind checker 2026-12-03 (benchcad-walk-2000/blind-review.md), CONFIRMED: OCCT shape right, flag false; twin cause, count convention: the twin's solid count follows the float64 rounding of offset +/- h/2 at faces that touch exactly; a 1e-15 gap keeps parts apart, a 1e-15 overlap merges them; OCCT fuses face contact into one solid"
+ },
+ "table_005949_s20260505": {
+  "flag": "220b85a78dd2ac44",
+  "verdict": "false flag",
+  "truth": "third truth (hand, from the source; benchcad-walk-2000/third-truth-counts.md): legs touch the top at Y=11.795, face contact only; 1 solid, exact volume 785700.588118; OCCT counts 1, its shape is right",
+  "review": "blind checker 2026-12-03 (benchcad-walk-2000/blind-review.md), CONFIRMED: OCCT shape right, flag false; twin cause, count convention: the twin's solid count follows the float64 rounding of offset +/- h/2 at faces that touch exactly; a 1e-15 gap keeps parts apart, a 1e-15 overlap merges them; OCCT fuses face contact into one solid"
+ },
+ "table_014062_s20260505": {
+  "flag": "1aeccc12777c34e6",
+  "verdict": "false flag",
+  "truth": "third truth (hand, from the source; benchcad-walk-2000/third-truth-counts.md): legs touch the top at X=-8.04, face contact only; 1 solid, exact volume 243192.560352; OCCT counts 1, its shape is right",
+  "review": "blind checker 2026-12-03 (benchcad-walk-2000/blind-review.md), CONFIRMED: OCCT shape right, flag false; twin cause, count convention: the twin's solid count follows the float64 rounding of offset +/- h/2 at faces that touch exactly; a 1e-15 gap keeps parts apart, a 1e-15 overlap merges them; OCCT fuses face contact into one solid"
+ },
+ "table_006038_s20260505": {
+  "flag": "45fb7157595732d4",
+  "verdict": "false flag",
+  "truth": "third truth (hand, from the source; benchcad-walk-2000/third-truth-counts.md): legs touch the top at X=-10.38, face contact only; 1 solid, exact volume 512273.5528; OCCT counts 1, its shape is right",
+  "review": "blind checker 2026-12-03 (benchcad-walk-2000/blind-review.md), CONFIRMED: OCCT shape right, flag false; twin cause, count convention: the twin's solid count follows the float64 rounding of offset +/- h/2 at faces that touch exactly; a 1e-15 gap keeps parts apart, a 1e-15 overlap merges them; OCCT fuses face contact into one solid"
+ },
+ "parallel_key_006678_s20260505": {
+  "flag": "77add76203b0a0dd",
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: box 22.06 x 2.21 x 2.21, exact volume 107.743246; both engines print it, d 3.1e-7 above tol 1.08e-7",
+  "review": "blind checker 2026-12-03 (benchcad-walk-2000/blind-review.md), CONFIRMED: OCCT shape right, flag false; cause, comparison tolerance: E = 0 on a box, so the tolerance is 1e-9 x volume, below the twin's volume arithmetic (twin low by about 1.5e-9 mm times the surface area); both engines hold the exact box"
+ },
+ "chair_012249_s20260505": {
+  "flag": "4b37e3414ca8d00e",
+  "verdict": "false flag",
+  "truth": "third truth (hand, from the source; benchcad-walk-2000/third-truth-counts.md): legs at Z=-6.56, back at Z=6.56, face contact only; 1 solid, exact volume 186775.169424; OCCT counts 1, its shape is right",
+  "review": "blind checker 2026-12-03 (benchcad-walk-2000/blind-review.md), CONFIRMED: OCCT shape right, flag false; twin cause, count convention: the twin's solid count follows the float64 rounding of offset +/- h/2 at faces that touch exactly; a 1e-15 gap keeps parts apart, a 1e-15 overlap merges them; OCCT fuses face contact into one solid"
+ },
+ "hollow_tube_015500_s20260505": {
+  "flag": "2924cf222da37e66",
+  "verdict": "unresolved",
+  "truth": "exact volume by hand from the source: box 51.38 x 25.27 x 25.27 less a 21.05 square through-cut along Y, (25.27^2 - 21.05^2) x 51.38 = 10043.269152; the twin matches it to 6 decimals, OCCT is 5.9e-5 low (5.9e-9 relative); no feature in the source explains the deficit",
+  "review": "blind checker 2026-12-03 (benchcad-walk-2000/blind-review.md): OCCT shape right only by inference, since only OCCT's volume was observed; settling it needs OCCT re-measured (a tighter GProp eps or a mesh of the OCCT solid). Also seen: tol 3.28e-5 equals 1e-9 x the bounding-box volume 32810, not the delivered volume. Counted neither way (ruling L2)"
+ },
+ "parallel_key_018661_s20260505": {
+  "flag": "2d1695b76eb76fa6",
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source: box 37.07 x 4.63 x 4.63, exact volume 794.665883; OCCT prints it, the twin 794.665882",
+  "review": "blind checker 2026-12-03 (benchcad-walk-2000/blind-review.md), CONFIRMED: OCCT shape right, flag false; cause, comparison tolerance: E = 0 on a box, so the tolerance is 1e-9 x volume, below the twin's volume arithmetic (twin low by about 1.5e-9 mm times the surface area); both engines hold the exact box"
+ },
+ "chair_009109_s20260505": {
+  "flag": "ef7b2325008b8836",
+  "verdict": "false flag",
+  "truth": "third truth (hand, from the source; benchcad-walk-2000/third-truth-counts.md): legs at Y=3.205, back at Y=-3.205, face contact only; 1 solid, exact volume 204934.46718; OCCT counts 1, its shape is right",
+  "review": "blind checker 2026-12-03 (benchcad-walk-2000/blind-review.md), CONFIRMED: OCCT shape right, flag false; twin cause, count convention: the twin's solid count follows the float64 rounding of offset +/- h/2 at faces that touch exactly; a 1e-15 gap keeps parts apart, a 1e-15 overlap merges them; OCCT fuses face contact into one solid"
+ },
+ "table_003895_s20260505": {
+  "flag": "a9005ac641195bf5",
+  "verdict": "false flag",
+  "truth": "third truth (hand, from the source; benchcad-walk-2000/third-truth-counts.md): legs touch the top at Z=-8.025, face contact only; 1 solid, exact volume 212314.496736; OCCT counts 1, its shape is right",
+  "review": "blind checker 2026-12-03 (benchcad-walk-2000/blind-review.md), CONFIRMED: OCCT shape right, flag false; twin cause, count convention: the twin's solid count follows the float64 rounding of offset +/- h/2 at faces that touch exactly; a 1e-15 gap keeps parts apart, a 1e-15 overlap merges them; OCCT fuses face contact into one solid"
+ },
+ "phone_stand_008758_s20260505": {
+  "flag": "cdf29ea3851a5d09",
+  "verdict": "false flag",
+  "truth": "third truth (hand, from the source; benchcad-walk-2000/third-truth-counts.md): back overlaps the base in volume at the hinge (4.366 mm2 in section), lip sits on the base at z=4.42 (face contact); 1 solid; OCCT counts 1, its shape is right",
+  "review": "blind checker 2026-12-03 (benchcad-walk-2000/blind-review.md), CONFIRMED: OCCT shape right, flag false; twin cause, count convention: the twin's solid count follows the float64 rounding of offset +/- h/2 at faces that touch exactly; a 1e-15 gap keeps parts apart, a 1e-15 overlap merges them; OCCT fuses face contact into one solid"
+ },
+ "phone_stand_009177_s20260505": {
+  "flag": "c26a37492d67171b",
+  "verdict": "false flag",
+  "truth": "third truth (hand, from the source; benchcad-walk-2000/third-truth-counts.md): back overlaps the base (15.731 mm2 in section), lip on the base at z=7.35 (face contact); 1 solid; OCCT counts 1, its shape is right",
+  "review": "blind checker 2026-12-03 (benchcad-walk-2000/blind-review.md), CONFIRMED: OCCT shape right, flag false; twin cause, count convention: the twin's solid count follows the float64 rounding of offset +/- h/2 at faces that touch exactly; a 1e-15 gap keeps parts apart, a 1e-15 overlap merges them; OCCT fuses face contact into one solid"
+ },
+ "phone_stand_011479_s20260505": {
+  "flag": "e0f67f6c1dd55039",
+  "verdict": "false flag",
+  "truth": "third truth (hand, from the source; benchcad-walk-2000/third-truth-counts.md): back overlaps the base (16.656 mm2 in section), lip on the base at z=7.54 (face contact); 1 solid; OCCT counts 1, its shape is right",
+  "review": "blind checker 2026-12-03 (benchcad-walk-2000/blind-review.md), CONFIRMED: OCCT shape right, flag false; twin cause, count convention: the twin's solid count follows the float64 rounding of offset +/- h/2 at faces that touch exactly; a 1e-15 gap keeps parts apart, a 1e-15 overlap merges them; OCCT fuses face contact into one solid"
+ },
+ "phone_stand_014848_s20260505": {
+  "flag": "838ccd788880935a",
+  "verdict": "false flag",
+  "truth": "third truth (hand, from the source; benchcad-walk-2000/third-truth-counts.md): back overlaps the base (13.067 mm2 in section), lip on the base at z=6.25 (face contact); 1 solid; OCCT counts 1, its shape is right",
+  "review": "blind checker 2026-12-03 (benchcad-walk-2000/blind-review.md), CONFIRMED: OCCT shape right, flag false; twin cause, count convention: the twin's solid count follows the float64 rounding of offset +/- h/2 at faces that touch exactly; a 1e-15 gap keeps parts apart, a 1e-15 overlap merges them; OCCT fuses face contact into one solid"
+ },
+ "table_000215_s20260505": {
+  "flag": "232099afdcf12fc1",
+  "verdict": "false flag",
+  "truth": "third truth (hand, from the source; benchcad-walk-2000/third-truth-counts.md): legs touch the top at X=-13.545, face contact only; 1 solid, exact volume 392823.901374; OCCT counts 1, its shape is right",
+  "review": "blind checker 2026-12-03 (benchcad-walk-2000/blind-review.md), CONFIRMED: OCCT shape right, flag false; twin cause, count convention: the twin's solid count follows the float64 rounding of offset +/- h/2 at faces that touch exactly; a 1e-15 gap keeps parts apart, a 1e-15 overlap merges them; OCCT fuses face contact into one solid"
+ }
+}

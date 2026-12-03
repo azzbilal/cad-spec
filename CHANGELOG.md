@@ -5,6 +5,19 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### BenchCAD walk cut to the first 2,000 programs (record amendment, fourth part; no code change)
+- `docs/experiments/benchcad-replay-sample.md`: Bilal's dated amendment of
+  3 December 2026, committed while the walk ran and before it was stopped.
+  About 10% of BenchCAD programs are compared, so 3,688 compared cannot be
+  reached; the sample is now positions 1 to 2,000 of the frozen order,
+  rows in flight past 2,000 are excluded unread, and the programs past
+  2,000 are reserved as the held-out set for the next measurement.
+- `docs/experiments/benchcad-replay-2000/`: the result. 211 of 2,000
+  compared (10.5%), 18 flags adjudicated under L2 (0 true, 17 false, 1
+  unresolved); false-flag rate 17 in 210, 95% 0.04786 to 0.1264. Causes:
+  face contact counted apart by the twin (14), the box tolerance floor (3).
+  Positions 2,001 to 3,987 also ran before the hand stop and are excluded.
+
 ### BenchCAD replay container (`scripts/`, new Docker file; no package or scorer change; nothing built or run)
 - `scripts/answer_replay.py --programs LIST.jsonl` replays a program list
   ({"id", "code"} per line, optional meta line with population and credit)
