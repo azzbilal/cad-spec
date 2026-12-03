@@ -5,6 +5,86 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### BenchCAD replay container (`scripts/`, new Docker file; no package or scorer change; nothing built or run)
+- `scripts/answer_replay.py --programs LIST.jsonl` replays a program list
+  ({"id", "code"} per line, optional meta line with population and credit)
+  instead of the saved answers: each program one unit under its own id, in
+  list order, no git and no held-out list needed. `--stop-compared N` is
+  the BenchCAD record's stopping rule (the shortest prefix holding N
+  compared programs, the same for any `--jobs`); rows are appended as
+  programs finish and `--resume` continues them without re-running a
+  finished program; a program starts only within `--jobs` places of the
+  first unfinished one, and an interrupt records the running programs
+  first. The report has its own header (population, credit, stopping
+  rule, the bound the interval quotes) and prints the interval to four
+  significant digits (0 in 3,688 compared: 0 to 0.0009997). `--export-programs`
+  writes the lowest-id dev or train programs of the frozen held-out list
+  in that format, for the container's smoke test. The comparison rule and
+  the workers are unchanged.
+- `scripts/benchcad_sample.py --download DIR` fetches the pinned shards
+  (host, network; each kept only at its pinned sha256); `--programs LIST
+  --data DIR` builds the program list offline, after checking every shard
+  and rebuilding the frozen order byte for byte.
+- Bilal's rulings on PR #51 (3 December 2026; dated amendment to the
+  sample record): `--container IMAGE` keeps the controller on the host and
+  runs every program in its own fresh container with no mounts, the code
+  on stdin (`--contained`), the image pinned by id and its decision code
+  checked against the checkout; each start is logged and a program with no
+  saved row runs at most once more after a crash; both engines get a no-op
+  `show_object`; CI builds the image (never runs it). The launcher's
+  `smoke` runs the dev list on the host and in containers, and
+  `smoke-summary` checks equal outcomes and the extra time per program.
+  Codex round 2: the image carries the shim's helper modules and fails
+  its build if one is missing; each container's cap is 8192 MB / jobs
+  (an explicit cap above that is refused); smoke takes only a dev export;
+  the rows record the host CadQuery used for the static tiers.
+- Bilal's rulings on the two open Codex round 2 items (3 December 2026;
+  second part of the dated amendment, committed before the code): every
+  container of a run, the setup one included, carries the label
+  `cad-spec.run` with the run's id and a hard kill limit inside it
+  (`timeout`, checked at build time), and a start or a resume first
+  removes every container with that label and refuses to go on if one
+  stays. A new outcome, `version failure` (an AttributeError, ImportError
+  or TypeError raised inside the cadquery package while the program runs),
+  is not compared, is checked before any other failure and has its own
+  report line, which names the cases the rule cannot see.
+  Codex round 3: one controller per rows file (an OS lock on
+  `<rows>.lock`, taken before any cleanup), docker calls in the cleanup
+  time out into a refusal, a second sweep after the setup container, and
+  the version-failure note printed under the outcome table even at zero.
+  Codex round 4: the outputs are checked again under the lock, and the
+  lock and the label come from the same resolved rows path.
+  Bilal's ruling on the version rule (third part of the amendment, before
+  the walk) replaces `version failure`: `api error (version or program)`
+  (an AttributeError, TypeError, ImportError, or NameError for a cadquery
+  name, raised while the program runs, wherever raised), `occt failed`
+  (only an exception whose class comes from OCP) and `program failed`
+  (anything else, a syntax error included). None is compared.
+  Codex round 5: in a list run, code that does not parse is `program
+  failed` (it was reported `refused`); `occt failed` checks the raised
+  class's own module, so a program's subclass of an OCP exception is not
+  one; the cadquery names include `__version__` and the other underscored
+  top-level names. Codex round 6: a container run refuses an image whose
+  Python minor version differs from the controller's (the static parse
+  would use another grammar). `--min-free-mb N` (the walk passes 3072,
+  Bilal's rule of 3 December): no new program starts, not even its start
+  line, while the machine's free memory is under N MB or cannot be read;
+  running programs go on and are recorded. It changes when a program
+  starts, never an outcome or the cut. Codex round 7: one reading admits
+  one program, and the next is asked at the earliest 5 s later, once the
+  first has taken its memory; a failed reading at the start holds the gate
+  like one later (only a platform with no probe is refused). Codex round 8:
+  the 5 s holds even when a row finishes inside it (the row is recorded at
+  once but starts nothing earlier), and an error while inspecting
+  `/proc/meminfo` holds the gate instead of refusing the run.
+- `Dockerfile.benchcad` (with its own `.dockerignore`: only named files
+  enter the build context, never `results/`) and `scripts/benchcad_docker.py`,
+  which holds the lockdown flags (no network, data read-only, 8 GB memory
+  and swap cap, read-only root, capabilities dropped; on POSIX the
+  caller's uid), refuses an output folder that overlaps the repository or
+  the data, and prints the command unless `--execute` is given. Self-tests
+  `scripts/test_benchcad_docker.py` and new cases in
+  `scripts/test_answer_replay.py` and `scripts/test_benchcad_sample.py`.
 
 ### BenchCAD sample rule (record and `scripts/`; no package or scorer change)
 - `docs/experiments/benchcad-replay-sample.md` registers the BenchCAD

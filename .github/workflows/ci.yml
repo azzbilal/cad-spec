@@ -143,9 +143,14 @@ jobs:
       - name: Saved-answer replay self-test (comparison rule, interval, split filter, two engines end to end)
         working-directory: .
         run: python scripts/test_answer_replay.py
-      - name: BenchCAD sample order self-test (exclusion rule, seeded key order, pinned source; synthetic rows)
+      - name: BenchCAD sample self-test (exclusion rule, seeded key order, pinned source, program list; synthetic shards)
         working-directory: .
-        run: python scripts/test_benchcad_sample.py
+        run: |
+          python -c "import pyarrow" || pip install "pyarrow==26.0.1"
+          python scripts/test_benchcad_sample.py
+      - name: BenchCAD container self-test (lockdown flags, mounts, image contents; builds and runs nothing)
+        working-directory: .
+        run: python scripts/test_benchcad_docker.py
       # Blocking since 1 December 2026: the condition was one recorded Linux run, and every main run
       # since the step was added passed every case (53a559c 15 of 15, 9284575 and 892009e 34 of 34,
       # 12 to 33 s). OCCT is pinned at 7.9.3 here, so a failure most likely comes from this repository.
@@ -285,3 +290,14 @@ jobs:
           docker run --rm --network none --read-only --tmpfs /tmp:size=64m \
             --memory 2g --pids-limit 128 --cap-drop ALL --security-opt no-new-privileges \
             -v "$PWD/answer.py:/in/answer.py:ro" cad-spec score plate-01 /in/answer.py
+
+  # Ruling 7 on PR #51 (Bilal, 3 December 2026): build the BenchCAD replay image on every push; never run it
+  # here (third-party programs run only on Bilal's go, one container per program from the host).
+  docker-benchcad:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the BenchCAD replay image (BuildKit, so its own dockerignore applies; no run)
+        env:
+          DOCKER_BUILDKIT: "1"
+        run: docker build -f Dockerfile.benchcad -t cad-spec-benchcad .

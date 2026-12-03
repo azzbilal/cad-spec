@@ -104,3 +104,65 @@ The walk extends until 3,688 programs are compared, so that 0 flags can bring th
 Clopper-Pearson upper end, the interval the report prints, under 0.1% (1 - 0.025^(1/3,688) = 0.09998%).
 In step 3 of the stopping rule, 3,000 is replaced by 3,688; everything else stands. The sections above
 keep their original text.
+
+## Amendment, 3 December 2026 (Bilal, rulings on PR #51, before any run and before any program's code was read)
+
+1. Resume after a crash (ruling 5). Step 4 of the stopping rule ("No program is re-run or replaced") now
+   reads: a program with a saved row is never run again. A program that started and left no saved row (the
+   run crashed while it ran) may run once more, and the report names it. A program that started twice
+   without a saved row is not run a third time; it is a harness outcome. Every start is logged in the rows
+   file before the program starts, so these cases can be told apart.
+2. Where programs run (ruling 6). The controller (the walk, the comparison, the rows file, the report)
+   runs on the host. Every program runs in its own fresh container that receives only that program's code
+   on its standard input, with no network and no mounted folder, so no program can reach the rows file,
+   the shards or another program. This replaces "data mounted read-only" in the changes of 2 December
+   2026: the shards are read on the host only. The memory cap of 8 GB holds for all containers together:
+   with 2 programs at a time (ruling 4) each container is capped at 4 GB.
+3. `show_object` (ruling 2). Both engines get a `show_object` that does nothing, as BenchCAD's own harness
+   defines one, so a program that calls it is not lost to a missing name.
+4. CadQuery version (ruling 3). CadQuery 2.8.0 is kept. A program that fails for version reasons is not
+   compared and gets its own line in the report.
+
+The sections above keep their original text.
+
+## Amendment, 3 December 2026, second part (Bilal, rulings on Codex round 2 of PR #51, before any run and before any program's code was read)
+
+1. Version failure (completes item 4 above). A program is a version failure when, on the CadQuery engine,
+   all three hold: (a) the exception is an AttributeError, an ImportError (ModuleNotFoundError included) or
+   a TypeError, subclasses included; (b) the innermost frame of its traceback lies in a file of the
+   installed cadquery package (its folder, `cadquery.__file__`'s parent; OCP and multimethod frames do not
+   count); (c) it is raised while the program runs, before `result` is read, so no shape is delivered. The
+   error is kept in the row. A version failure is not compared, gets its own outcome (`version failure`)
+   and its own report line, and is checked before any other failure of the program. Anything else is a
+   normal failure. What this cannot see: a missing method called from the program itself, or a wrong
+   keyword to a plain method, is raised in the program's own frame, so it stays a normal failure (`occt
+   failed`). Neither outcome is compared, so the stopping rule does not change.
+2. Containers (Codex round 2, item 4). Every container of a run, the setup container included, carries the
+   label `cad-spec.run` with the run's id (the first 16 hex characters of the sha256 of the rows file's
+   full path, case-folded where the file system ignores case, so a start and a resume share it) and a hard
+   time limit inside it, at least the controller's own limit, that kills it even if the controller died.
+   On a start and on a resume the controller first removes every container with that label and refuses
+   to go on if one remains.
+
+The sections above keep their original text.
+
+## Amendment, 3 December 2026, third part (Bilal, ruling on the version rule, before any run and before any program's code was read)
+
+Item 1 of the second part is replaced; its text above stays as written.
+
+1. Stage, kept: an exception counts here only when raised while the program runs, before `result` is read.
+2. API error. On the CadQuery engine, raised at that stage, wherever its innermost frame lies: an
+   AttributeError (a missing method on a cadquery object included), a TypeError (wrong keywords and
+   multimethod's DispatchError included), an ImportError (ModuleNotFoundError included), or a NameError for
+   a cadquery name (the missing name is one the installed cadquery package defines at its top level). Its
+   outcome is `api error (version or program)`: not compared, its own report line, checked before any
+   other failure of the program. The label says it: such an error may come from the CadQuery version or
+   from the program itself, and this rule does not tell them apart.
+3. OCCT failure. Only an exception raised by OCCT itself counts as `occt failed`: an exception whose class
+   comes from the OCP bindings (Standard_Failure, StdFail_NotDone and every other OCP exception; their
+   classes live in `OCP.*` modules), at any stage.
+4. Every other failure on the CadQuery engine (any other exception while the program runs, a syntax error,
+   no `result`, a `result` that holds no shape) is `program failed`: not compared, its own report line.
+   None of the three outcomes is compared, so the stopping rule does not change.
+
+The sections above keep their original text.

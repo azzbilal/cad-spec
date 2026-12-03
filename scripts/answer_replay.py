@@ -46,6 +46,31 @@ discrepancy never settles another. Until every flag has one, the headline says i
     python scripts/answer_replay.py --freeze                 # once, before the first run; never rewritten
     python scripts/answer_replay.py --out FILE.md --jobs 4   # the run (report, plus FILE.jsonl rows)
     python scripts/answer_replay.py --rows FILE.jsonl --adjudication ADJ.json --out FILE2.md   # re-render
+
+Program lists (ruling D14; the BenchCAD record, docs/experiments/benchcad-replay-sample.md): `--programs
+LIST.jsonl` replays a list of programs instead of the saved answers. The list is one JSON object per line,
+{"id": ..., "code": ...}, after an optional first line {"meta": {...}} whose `population` and `credit`
+fields go into the report. Each program is one unit under its own id, in list order; no git and no
+held-out list are needed, so it runs in a container. `--stop-compared N` is the record's stopping rule:
+the report covers the shortest prefix of the list that holds N compared programs (agree or flag), or the
+whole list if it holds fewer; programs that finished past that prefix are counted and left out. The cut
+depends only on outcomes in list order, so it is the same for any --jobs. Rows are appended to the
+.jsonl beside the report as they finish, so a crash loses nothing; `--resume` continues such a file
+without running a finished program again; each start is logged first, and a program that started but left
+no row may run once more, never a third time (ruling 5 on PR #51). `--container IMAGE` runs every program
+in its own fresh container of that image (ruling 6 on PR #51: `--contained` inside it gets only the code
+on stdin and has no mounts) while this controller keeps the walk, the comparison, the rows and the report
+on the host. Every container of a run carries the run's label and a hard time limit inside it, and a start
+or a resume first takes a lock on the rows (one controller per run) and removes any container left with
+that label. A CadQuery failure is an `api error (version or program)` (an AttributeError, TypeError,
+ImportError, or NameError for a cadquery name, raised while the program runs), `occt failed` (an exception
+from OCCT itself) or `program failed` (anything else); none is compared (record amendment, 3 December
+2026, third part). Both engines get a no-op
+`show_object` (ruling 2). `--export-programs` writes the lowest-id
+programs of the dev ("eval") or train answers of the frozen held-out list in this format (the container's smoke test).
+
+    python scripts/answer_replay.py --export-programs DEV10.jsonl --split eval --limit 10
+    python scripts/answer_replay.py --programs LIST.jsonl --stop-compared 3688 --jobs 2 --out FILE.md
 """
 
 from __future__ import annotations
@@ -57,6 +82,7 @@ import json
 import math
 import os
 import queue
+import re
 import shutil
 import stat
 import subprocess
@@ -80,6 +106,17 @@ HELDOUT = ROOT / "docs" / "experiments" / "answer-replay-heldout.json"
 CODE_FILES = ("scripts/answer_replay.py", "scripts/cq_shim.py", "scripts/dual_engine_probe.py",
               "scripts/shim_coverage.py", "environments/cad_spec/cad_spec/measure.py")
 VERDICTS = ("false flag", "true flag", "unresolved")
+COMPARED = ("agree", "flag")
+API_ERROR = "api error (version or program)"
+# Every outcome, in report order; only agree and flag are compared (record amendment, 3 Dec, third part).
+OUTCOMES = ("agree", "flag", "refused", "shim failed", "occt failed", API_ERROR, "program failed", "harness")
+FAILURE_NOTE = ("api error (version or program): an AttributeError, TypeError (DispatchError included), "
+                "ImportError, or NameError for a cadquery name, raised while the program ran; it may come "
+                "from the CadQuery version (2.8.0 kept, ruling 3) or from the program, and this does not tell "
+                "them apart. occt failed: an exception from OCCT itself (its own class from OCP). program "
+                "failed: any other failure of the program on the CadQuery engine, code that does not parse "
+                "included.")
+LIST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
 
 # --------------------------------------------------------------------------
@@ -92,10 +129,56 @@ class Program:
     tier: str
     why: str = ""
     answers: list[dict[str, Any]] = field(default_factory=list)
+    ident: str = ""  # a program list's own id: each listed program is its own unit, even if code repeats
 
     @property
     def pid(self) -> str:
-        return hashlib.sha256(self.code.encode("utf-8")).hexdigest()[:16]
+        return self.ident or hashlib.sha256(self.code.encode("utf-8")).hexdigest()[:16]
+
+
+def blob_id(path: Path) -> str:
+    """Git's blob id of a text file as git stores it (CRLF read as LF), computed without git, so a container
+    with no git and no .git records the same id as `git_blobs` on a checkout."""
+    data = path.read_bytes().replace(b"\r\n", b"\n")
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def load_programs(path: Path) -> tuple[dict[str, Any], list[Program]]:
+    """The meta record and the programs of a program list, in list order. Refuses (ValueError) a malformed
+    line, an id outside LIST_ID, a repeated id or empty code."""
+    import shim_coverage as sc
+
+    api = sc.cadquery_names()
+    meta: dict[str, Any] = {}
+    progs: list[Program] = []
+    seen: set[str] = set()
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        if n == 1 and isinstance(rec, dict) and set(rec) == {"meta"} and isinstance(rec["meta"], dict):
+            meta = rec["meta"]
+            continue
+        ident = rec.get("id") if isinstance(rec, dict) else None
+        code = rec.get("code") if isinstance(rec, dict) else None
+        if not isinstance(ident, str) or not LIST_ID.fullmatch(ident):
+            raise ValueError(f"{path.name} line {n}: id {ident!r} is not {LIST_ID.pattern}")
+        if ident in seen:
+            raise ValueError(f"{path.name} line {n}: id {ident} occurs twice")
+        if not isinstance(code, str) or not code.strip():
+            raise ValueError(f"{path.name} line {n}: no code")
+        seen.add(ident)
+        tier, reasons = sc.classify(code, api)
+        prog = Program(code, tier, "; ".join(reasons), ident=ident)
+        prog.answers.append({"where": f"{path.name} {ident}"})
+        progs.append(prog)
+    return meta, progs
+
+
+def program_lines(progs: list[Program], limit: int, meta: dict[str, Any]) -> str:
+    """A program list of the `limit` programs with the lowest ids (a fixed rule, never an outcome)."""
+    pick = sorted(progs, key=lambda p: p.pid)[:limit]
+    return "".join(json.dumps(r) + "\n" for r in [{"meta": meta}, *({"id": p.pid, "code": p.code} for p in pick)])
 
 
 def git_blobs(paths: list[str], root: Path = ROOT) -> dict[str, str]:
@@ -214,6 +297,14 @@ def programs(root: Path = ROOT, files: list[tuple[Path, dict[str, Any]]] | None 
 # Workers (one process per engine; one JSON line in, one tagged JSON line out)
 # --------------------------------------------------------------------------
 
+def _stub_show_object() -> None:
+    """A no-op `show_object` for both engines, as BenchCAD's own harness defines one (ruling 2 on PR #51,
+    3 December 2026). Put in builtins, so the scorer's namespace in measure.py stays as it is."""
+    import builtins
+
+    builtins.show_object = lambda *a, **k: None  # type: ignore[attr-defined]
+
+
 def _quiet_crash_dialogs() -> None:
     if os.name == "nt":
         import ctypes
@@ -222,18 +313,41 @@ def _quiet_crash_dialogs() -> None:
         k.SetErrorMode(k.GetErrorMode() | 0x0001 | 0x0002)
 
 
+API_ERRORS = (AttributeError, TypeError, ImportError)  # subclasses: DispatchError, ModuleNotFoundError
+
+
+def failure_kind(exc: BaseException, running: bool, cq_names: set[str] | frozenset[str]) -> str:
+    """How a failure on the CadQuery engine is reported (record docs/experiments/benchcad-replay-sample.md,
+    amendment of 3 December 2026, third part). `exc` is what was raised (for a failure while the program ran,
+    the exception measure.BuildError wraps), `running` that it was raised while the program ran, before
+    `result` was read, and `cq_names` the cadquery package's top-level names.
+    "occt": the raised exception's own class comes from the OCP bindings (an `OCP.*` module), at any stage;
+    a program's own subclass of an OCP exception does not count (Codex review, round 5).
+    "api": while running, an AttributeError, TypeError or ImportError wherever raised, or a NameError for a
+    cadquery name; the outcome `api error (version or program)`, since this cannot tell the two apart.
+    "program": anything else (another exception, a syntax error, no `result`, a `result` with no shape)."""
+    module = type(exc).__module__
+    if module == "OCP" or module.startswith("OCP."):
+        return "occt"
+    if running and (isinstance(exc, API_ERRORS)
+                    or (isinstance(exc, NameError) and getattr(exc, "name", None) in cq_names)):
+        return "api"
+    return "program"
+
+
 def occt_worker() -> None:
     _quiet_crash_dialogs()
     import io
 
     import cadquery as cq
-    from cad_spec.measure import _exec_result, _result_topods
+    from cad_spec.measure import BuildError, _exec_result, _result_topods
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
     from OCP.TopAbs import TopAbs_SHELL, TopAbs_SOLID
     from OCP.TopExp import TopExp_Explorer
 
     shapes = cq.occ_impl.shapes
+    cq_names = frozenset(dir(cq))  # every top-level name, `__version__` included (Codex review, round 5)
     log: list[dict[str, Any]] = []
 
     def volume(s: Any) -> float:
@@ -275,6 +389,7 @@ def occt_worker() -> None:
             depth[0] -= 1
 
     shapes.Mixin3D.dprism = dprism
+    _stub_show_object()
     _limit_self("occt")
     out = sys.stdout
     for line in sys.stdin:
@@ -283,12 +398,17 @@ def occt_worker() -> None:
         t0 = time.perf_counter()
         rec: dict[str, Any] = {"id": job["id"]}
         sys.stdout = io.StringIO()
+        running = True
         try:
-            s = _result_topods(_exec_result(job["code"]))
+            obj = _exec_result(job["code"])
+            running = False
+            s = _result_topods(obj)
             rec.update({"ok": True, "volume": volume(s), "solids": count(s, TopAbs_SOLID),
                         "shells": count(s, TopAbs_SHELL)})
         except BaseException as exc:
             rec.update({"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300]})
+            raised = exc.__cause__ if isinstance(exc, BuildError) and exc.__cause__ is not None else exc
+            rec["kind"] = failure_kind(raised, running, cq_names)  # record amendment, 3 Dec, third part
         finally:
             sys.stdout = out
         rec["calls"] = list(log)  # dprism logs only its outer invocation (CadQuery re-dispatches inside)
@@ -358,6 +478,7 @@ def shim_worker() -> None:
 
     blocked.__getattr__ = no_ocp  # type: ignore[method-assign]
     sys.modules["OCP"] = blocked
+    _stub_show_object()
     _limit_self("shim")
     out = sys.stdout
     for line in sys.stdin:
@@ -529,10 +650,13 @@ def compare(occt: dict[str, Any], shim: dict[str, Any]) -> dict[str, Any]:
     delivered shape is compared (the probe has the construction and never meets this case)."""
     from dual_engine_probe import Quantity
 
+    if occt.get("kind") == "api" and not occt.get("ok"):  # checked before any other failure (record amendment)
+        return {"outcome": API_ERROR, "why": occt.get("error")}
     if occt.get("harness") or shim.get("harness"):
         return {"outcome": "harness", "why": occt.get("harness") or shim.get("harness")}
-    if not occt.get("ok"):
-        return {"outcome": "occt failed", "why": occt.get("error")}
+    if not occt.get("ok"):  # a record without a kind (older rows) stays an OCCT failure
+        return {"outcome": "program failed" if occt.get("kind") == "program" else "occt failed",
+                "why": occt.get("error")}
     levels = shim.get("levels", [])
     bad = next((lv for lv in levels if not lv.get("ok")), None)
     if bad is not None:
@@ -634,23 +758,378 @@ def clopper_pearson(k: int, n: int, conf: float = 0.95) -> tuple[float, float]:
 # Run and report
 # --------------------------------------------------------------------------
 
+def engine_records(pid: str, code: str, levels: tuple[int, ...] = LEVELS) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The OCCT and shim records of one program, each from a fresh worker process."""
+    wo, ws = Worker("occt"), Worker("shim")  # fresh processes: no state survives into the next program
+    try:
+        occt = wo.run({"id": pid, "code": code})
+        shim = ws.run({"id": pid, "code": code, "levels": list(levels)}) if occt.get("ok") else {}
+    finally:
+        wo.close()
+        ws.close()
+    return occt, shim
+
+
+def _row(p: Program, occt: dict[str, Any], shim: dict[str, Any], wall: float) -> dict[str, Any]:
+    return {"pid": p.pid, "tier": p.tier, "answers": len(p.answers), **compare(occt, shim),
+            "occt_seconds": occt.get("seconds"), "shim_seconds": shim.get("seconds"), "wall_seconds": wall}
+
+
+def replay_one(p: Program, levels: tuple[int, ...] = LEVELS) -> dict[str, Any]:
+    t0 = time.perf_counter()
+    occt, shim = engine_records(p.pid, p.code, levels)
+    return _row(p, occt, shim, time.perf_counter() - t0)
+
+
+def python_grammar() -> str:
+    """This interpreter's major.minor: the grammar `ast` parses with, so the static classification of a list
+    (code that does not parse is `program failed`) matches the workers only on the same minor version."""
+    return f"{sys.version_info.major}.{sys.version_info.minor}"
+
+
+def engines() -> dict[str, str]:
+    from importlib.metadata import version
+
+    return {m: version(m) for m in ("cadquery", "cadquery-ocp", "manifold3d")}
+
+
+def contained(job: dict[str, Any]) -> dict[str, Any]:
+    """Inside a per-program container (ruling 6 on PR #51): the decision code's blob ids and the engine
+    versions, and, unless the job only asks for that ({"info": true}), the two engine records of the one
+    program on stdin. The comparison and the rows stay with the controller on the host."""
+    out: dict[str, Any] = {"code": {f: blob_id(ROOT / f) for f in CODE_FILES}, "engines": engines(),
+                           "python": python_grammar()}
+    if not job.get("info"):
+        out["occt"], out["shim"] = engine_records(str(job["id"]), str(job["code"]),
+                                                  tuple(job.get("levels", LEVELS)))
+    return out
+
+
+CONTAINER_TIMEOUT_S = TIMEOUT_S["occt"] + TIMEOUT_S["shim"] + 120.0  # both workers plus container start
+# The hard limit inside each container: never below the controller's own, so the controller still decides a
+# timeout ("container timeout"); the inner limit only ends a container whose controller died.
+CONTAINER_HARD_LIMIT_S = math.ceil(CONTAINER_TIMEOUT_S) + 30
+TOTAL_MEMORY_MB = 8192  # all containers together (ruling D14 as changed 2 December 2026; ruling 4 on PR #51)
+
+
+def run_id(rows: Path) -> str:
+    """The run's container label value (record amendment, 3 December 2026, second part): the first 16 hex
+    characters of the sha256 of the rows file's full path, case-folded where the file system ignores case,
+    so a start and its resume share it however the path was typed."""
+    return hashlib.sha256(os.path.normcase(str(rows.resolve())).encode("utf-8")).hexdigest()[:16]
+
+
+DOCKER_CALL_S = 60.0  # one docker ps or rm during the leftover removal; a stall is a refusal, not a hang
+
+
+@contextlib.contextmanager
+def run_lock(rows: Path) -> Any:
+    """Hold `<rows>.lock` for one controller at a time (Codex review of PR #51, round 3: a second start or
+    resume on a live run would remove that run's containers). An OS lock on an open file, so the system
+    releases it when the controller dies; the empty file stays beside the rows. RuntimeError if held."""
+    rows = rows.resolve()  # the same resolved path as run_id, so a symlinked rows file cannot split them
+    path = rows.with_name(rows.name + ".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fh = path.open("a+b")
+    try:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise RuntimeError(f"another controller holds {path.name} (a run of these rows is live)") from exc
+        yield path
+    finally:
+        fh.close()  # closing the handle releases the lock
+
+
+def remove_leftovers(rid: str, run: Any = subprocess.run, tries: int = 5, wait_s: float = 1.0) -> None:
+    """Before a start or a resume, remove every container labelled with this run's id (one that outlived a
+    killed controller would overlap the resumed run: Codex review of PR #51, round 2, item 4). Raises
+    RuntimeError if docker cannot list them or one is still there after `tries` listings."""
+    import benchcad_docker as bd
+
+    def listed() -> list[str]:
+        try:
+            res = run(["docker", "ps", "-aq", "--filter", f"label={bd.RUN_LABEL}={rid}"], capture_output=True,
+                      text=True, timeout=DOCKER_CALL_S)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"docker did not list the run's containers within {DOCKER_CALL_S:.0f} s") from exc
+        if res.returncode:
+            raise RuntimeError(f"docker cannot list the run's containers: {str(res.stderr).strip()}")
+        return str(res.stdout).split()
+
+    left = listed()
+    for k in range(tries):
+        if not left:
+            return
+        with contextlib.suppress(subprocess.TimeoutExpired):  # the next listing decides; one gone meanwhile is fine
+            run(["docker", "rm", "-f", *left], capture_output=True, text=True, timeout=DOCKER_CALL_S)
+        left = listed()
+        if left and k + 1 < tries:
+            time.sleep(wait_s)
+    if left:
+        raise RuntimeError(f"containers of run {rid} still there after removal: {' '.join(left)}")
+
+
+def container_memory(asked: str | None, jobs: int) -> str | None:
+    """Each container's memory cap: TOTAL_MEMORY_MB / jobs by default; an explicit cap (`4096m`, `4g`) is
+    kept only if `jobs` containers at that cap stay within the total (Codex review of PR #51, round 2)."""
+    share = TOTAL_MEMORY_MB // max(1, jobs)
+    if asked is None:
+        return f"{share}m"
+    m = re.fullmatch(r"(\d+)([mg])", asked.strip().lower())
+    if m is None:
+        return None
+    mb = int(m.group(1)) * (1024 if m.group(2) == "g" else 1)
+    return f"{mb}m" if 0 < mb <= share else None
+
+
+def ask_container(cmd: list[str], name: str, job: dict[str, Any], run: Any = subprocess.run,
+                  ) -> tuple[dict[str, Any] | None, str]:
+    """Run one container (`cmd`, named `name`) with `job` on stdin; its tagged record, or None and why.
+    On a timeout the container is killed by name (killing the docker client alone leaves it running)."""
+    try:
+        res = run(cmd, input=json.dumps(job) + "\n", capture_output=True, text=True, encoding="utf-8",
+                  timeout=CONTAINER_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        run(["docker", "kill", name], capture_output=True, text=True)
+        return None, "container timeout"
+    line = next((ln[len(TAG):] for ln in str(res.stdout).splitlines() if ln.startswith(TAG)), None)
+    if line is None:
+        return None, f"container exit {res.returncode}"
+    return dict(json.loads(line)), ""
+
+
+def container_setup(image: str, memory: str, code_ids: dict[str, str], rid: str, run: Any = subprocess.run,
+                    ) -> tuple[str, dict[str, str]]:
+    """The image's id (every program then runs that exact image, even if the tag moves) and its engine
+    versions, from one container that runs no program. Refuses (RuntimeError) an unknown image, one whose
+    decision code differs from this checkout, or one whose Python minor version differs from the
+    controller's (Codex review, round 6)."""
+    import uuid
+
+    import benchcad_docker as bd
+
+    res = run(["docker", "image", "inspect", "--format", "{{.Id}}", image], capture_output=True, text=True)
+    image_id = str(res.stdout).strip()
+    if res.returncode or not image_id:
+        raise RuntimeError(f"image {image} not found (python scripts/benchcad_docker.py build)")
+    name = f"cad-spec-replay-{uuid.uuid4().hex[:12]}"
+    rec, why = ask_container(bd.contained_command(image_id, name, memory, rid, CONTAINER_HARD_LIMIT_S), name,
+                             {"info": True}, run)
+    if rec is None:
+        raise RuntimeError(f"the image does not answer: {why}")
+    if rec.get("code") != code_ids:
+        raise RuntimeError("the image's decision code differs from this checkout: rebuild the image")
+    if rec.get("python") != python_grammar():  # Codex review, round 6
+        raise RuntimeError(f"the image's Python {rec.get('python')} is not this controller's {python_grammar()}: "
+                           "the static parse of the list would use another grammar than the workers")
+    return image_id, dict(rec["engines"])
+
+
+def replay_container(p: Program, image: str, memory: str, code_ids: dict[str, str], rid: str,
+                     levels: tuple[int, ...] = LEVELS, run: Any = subprocess.run) -> dict[str, Any]:
+    """One program in one fresh container (ruling 6 on PR #51): no mounts, the code on stdin, so no program
+    can reach the rows file, the data or another program. The container must report the host's decision
+    code (`code_ids`), or the run stops: a stale image would decide with other code."""
+    import uuid
+
+    import benchcad_docker as bd
+
+    name = f"cad-spec-replay-{uuid.uuid4().hex[:12]}"
+    t0 = time.perf_counter()
+    rec, why = ask_container(bd.contained_command(image, name, memory, rid, CONTAINER_HARD_LIMIT_S), name,
+                             {"id": p.pid, "code": p.code, "levels": list(levels)}, run)
+    wall = time.perf_counter() - t0
+    if rec is None:
+        return _row(p, {"id": p.pid, "ok": False, "harness": why}, {}, wall)
+    if rec.get("code") != code_ids:
+        raise RuntimeError("the image's decision code differs from this checkout: rebuild the image")
+    return _row(p, dict(rec.get("occt", {})), dict(rec.get("shim", {})), wall)
+
+
+PARSE_FAILURE = "does not parse"  # shim_coverage.classify's only reason for code `ast` cannot parse
+
+
+def static_row(p: Program) -> dict[str, Any]:
+    """The row of a statically refused list program, which never starts a worker. Code that does not parse
+    is `program failed` (record amendment, 3 December 2026, third part: a syntax error; Codex review, round
+    5); any other static refusal stays `refused`."""
+    outcome = "program failed" if p.why == PARSE_FAILURE else "refused"
+    return {"pid": p.pid, "tier": p.tier, "answers": len(p.answers), "outcome": outcome, "why": f"static: {p.why}"}
+
+
 def run(progs: list[Program], jobs: int, levels: tuple[int, ...] = LEVELS) -> list[dict[str, Any]]:
     from concurrent.futures import ThreadPoolExecutor
 
-    def one(p: Program) -> dict[str, Any]:
-        wo, ws = Worker("occt"), Worker("shim")  # fresh processes: no state survives into the next program
-        try:
-            occt = wo.run({"id": p.pid, "code": p.code})
-            shim = ws.run({"id": p.pid, "code": p.code, "levels": list(levels)}) if occt.get("ok") else {}
-        finally:
-            wo.close()
-            ws.close()
-        res = compare(occt, shim)
-        return {"pid": p.pid, "tier": p.tier, "answers": len(p.answers), **res,
-                "occt_seconds": occt.get("seconds"), "shim_seconds": shim.get("seconds")}
-
     with ThreadPoolExecutor(jobs) as ex:
-        return list(ex.map(one, progs))
+        return list(ex.map(lambda p: replay_one(p, levels), progs))
+
+
+def memory_probe_supported() -> bool:
+    """Whether free_memory_mb has a way to read this platform's memory (a failed reading is another
+    matter: the gate holds until a reading succeeds). Only a platform without the file is unsupported: an
+    error while inspecting /proc/meminfo is a failed reading, left to the gate (Codex review, round 8)."""
+    if sys.platform == "win32":
+        return True
+    try:
+        return Path("/proc/meminfo").is_file()
+    except OSError:
+        return True
+
+
+def free_memory_mb() -> int | None:
+    """Free physical memory of this machine in MB (Windows: GlobalMemoryStatusEx's available physical
+    memory; Linux: MemAvailable), or None when it cannot be read."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            class Status(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong),
+                            *((f, ctypes.c_ulonglong) for f in ("total", "avail", "page_total", "page_avail",
+                                                                "virt_total", "virt_avail", "ext_avail"))]
+
+            st = Status()
+            st.length = ctypes.sizeof(Status)
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):  # type: ignore[attr-defined]
+                return None
+            return int(st.avail // (1024 * 1024))
+        for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) // 1024
+    except (OSError, ValueError, AttributeError):
+        return None
+    return None
+
+
+def memory_gate(min_mb: int, probe: Any = free_memory_mb, say: Any = print) -> Any:
+    """A `room()` for run_ordered: yes while free memory is at least `min_mb` MB. A probe that cannot read
+    the memory counts as no room (fail closed). `say` gets one line when the gate starts holding and one
+    when it lets programs start again."""
+    state = {"held": False}
+
+    def room() -> bool:
+        free = probe()
+        ok = free is not None and free >= min_mb
+        if ok == state["held"]:
+            state["held"] = not ok
+            say(f"memory gate: {'holding' if not ok else 'released'}, free {free} MB, floor {min_mb} MB")
+        return ok
+
+    return room
+
+
+def stop_prefix(outcomes: list[str], stop: int | None) -> int:
+    """Length of the shortest prefix holding `stop` compared outcomes; the whole list if it holds fewer."""
+    if stop is None:
+        return len(outcomes)
+    k = 0
+    for i, o in enumerate(outcomes):
+        k += o in COMPARED
+        if k >= stop:
+            return i + 1
+    return len(outcomes)
+
+
+def run_ordered(progs: list[Program], jobs: int, stop: int | None = None, levels: tuple[int, ...] = LEVELS,
+                done: dict[int, dict[str, Any]] | None = None, one: Any = None, sink: Any = None,
+                on_start: Any = None, room: Any = None, poll: float = 10.0, settle: float = 5.0,
+                ) -> tuple[list[dict[str, Any]], int]:
+    """Replay `progs` in list order, at most `jobs` at a time, and stop starting new ones once the finished
+    head of the list holds `stop` compared programs. Returns the rows of the shortest such prefix (the whole
+    list if it holds fewer) and the number of programs that finished past it. `done` holds rows of an
+    earlier, interrupted run by list index (they are not run again); `sink(index, row)` gets each new row as
+    it finishes and `on_start(index)` each program before it starts (ruling 5 on PR #51: a resume can then
+    tell a program that started but left no row); `one(program)` replaces the real replay (a per-program
+    container, or a stand-in in self-tests). A statically refused program never
+    starts a worker. `room()`, when given, is asked before each start; while it says no, nothing new starts
+    (not even its start line), the running programs go on and are recorded, and it is asked again every
+    `poll` seconds (Bilal, 3 December 2026: no new program while free memory is under 3 GB). With `room`,
+    one reading admits one program: the next is asked at the earliest `settle` seconds later, once the
+    program just started has taken its memory (Codex review, round 7). That deadline holds across rows
+    finishing in between: a finished row is recorded at once, but starts nothing before it (round 8). It
+    changes when a program starts, never an outcome or the cut."""
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+
+    rows = dict(done or {})
+    replay = one or (lambda p: replay_one(p, levels))
+
+    def task(p: Program) -> dict[str, Any]:
+        return static_row(p) if p.tier == "refused" else dict(replay(p))
+
+    def head() -> int:
+        n = 0
+        while n in rows:
+            n += 1
+        return n
+
+    def enough() -> bool:  # the finished head of the list already holds `stop` compared programs
+        return stop is not None and sum(rows[i]["outcome"] in COMPARED for i in range(head())) >= stop
+
+    pending: dict[Any, int] = {}
+    width = max(1, jobs)
+
+    def keep(f: Any) -> None:
+        i = pending.pop(f)
+        rows[i] = f.result()
+        if sink is not None:
+            sink(i, rows[i])
+
+    nxt = 0
+    earliest = 0.0  # time.monotonic() before which the gate is not asked: the settle after a start
+    with ThreadPoolExecutor(width) as ex:
+        try:
+            while True:
+                held = settling = False
+                # Start a program only within `width` places of the first unfinished one, so a slow head
+                # cannot let the walk run far past the stop (Codex review of this PR).
+                while not enough() and len(pending) < width:
+                    while nxt in rows:
+                        nxt += 1
+                    if nxt >= len(progs) or nxt >= head() + width:
+                        break
+                    if room is not None:
+                        if time.monotonic() < earliest:  # still settling (Codex review, round 8)
+                            settling = True
+                            break
+                        if not room():
+                            held = True
+                            break
+                    if on_start is not None:
+                        on_start(nxt)
+                    pending[ex.submit(task, progs[nxt])] = nxt
+                    nxt += 1
+                    if room is not None:  # one start per reading (Codex review, round 7)
+                        earliest = time.monotonic() + settle
+                        settling = True
+                        break
+                if not pending and not held and not settling:
+                    break
+                timeout = poll if held else max(0.0, earliest - time.monotonic()) if settling else None
+                if not pending:
+                    time.sleep(timeout or 0.0)
+                    continue
+                finished, _ = wait(pending, timeout=timeout, return_when=FIRST_COMPLETED)
+                for f in finished:
+                    keep(f)
+        except BaseException:
+            # Interrupted (Ctrl-C, a failing sink): start nothing more, let the running programs finish
+            # and record them, so a resume never runs a finished program again (Codex review).
+            for f in list(pending):
+                with contextlib.suppress(BaseException):
+                    keep(f)
+            raise
+    h = head()
+    cut = stop_prefix([rows[i]["outcome"] for i in range(h)], stop)
+    return [rows[i] for i in range(cut)], len(rows) - cut
 
 
 def flag_id(row: dict[str, Any]) -> str:
@@ -660,9 +1139,11 @@ def flag_id(row: dict[str, Any]) -> str:
 
 
 def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped: Counter[str],
-           adjudication: dict[str, dict[str, str]] | None = None) -> str:
+           adjudication: dict[str, dict[str, str]] | None = None, intro: list[str] | None = None) -> str:
     """The report. Rulings L2 (a false flag needs a third truth and a blind review; unresolved is counted
-    neither way) and L3 (Clopper-Pearson per saved answer; per-operation counts secondary)."""
+    neither way) and L3 (Clopper-Pearson per saved answer; per-operation counts secondary). `intro` replaces
+    the saved-answer header for a program list, whose unit is the listed program."""
+    listed = intro is not None
     adj = adjudication or {}
     by_pid = {p.pid: p for p in progs}
 
@@ -684,29 +1165,38 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
     pending = [r for r in flags if verdict[r["pid"]] not in VERDICTS]
     n_all, n_cmp = answers(rows), answers(compared)
     biggest = max((r["answers"] for r in rows), default=0)
-    lines = [
+    lines = (list(intro) if intro is not None else [
         "# Dual-engine replay of saved answers",
         "",
         "Generated by `scripts/answer_replay.py` (design note `docs/design/trust-check.md`, sections 9 and 9.10;",
         "ruling D9: log only). Held-out set (rulings L1, L4): every saved answer of the dev and train splits,",
         f"frozen by blob id ({label}). Each distinct program run once by OCCT and by the manifold3d shim at",
         f"{LEVELS} segments; tolerance 3 E + 1e-9 x volume, refusal below convergence ratio 2.",
+    ]) + [
         "",
         "| Outcome | Programs | Answers |",
         "|---|---|---|",
     ]
-    for name in ("agree", "flag", "refused", "shim failed", "occt failed", "harness"):
+    for name in OUTCOMES:
         rs = [r for r in rows if r["outcome"] == name]
         lines.append(f"| {name} | {len(rs)} | {answers(rs)} |")
+    lines += ["", f"Failures: {FAILURE_NOTE}"]  # even at zero (Codex review, round 3)
     unbuilt = skipped.get("did not build in the scorer", 0)
     cov = f"{n_cmp / (n_all + unbuilt):.1%}" if n_all + unbuilt else "n/a"
-    lines += ["", f"Coverage: {n_cmp} of {n_all + unbuilt} held-out answers compared ({cov}); {unbuilt} did not "
-              "build in the scorer and the rest were refused or failed; none of those says anything about "
-              "false flags.", ""]
+    if listed:
+        lines += ["", f"Coverage: {n_cmp} of the {n_all} programs in this report compared ({cov}); the rest were "
+                  "refused or failed, and none of those says anything about false flags.", ""]
+    else:
+        lines += ["", f"Coverage: {n_cmp} of {n_all + unbuilt} held-out answers compared ({cov}); {unbuilt} did "
+                  "not build in the scorer and the rest were refused or failed; none of those says anything about "
+                  "false flags.", ""]
     k = answers(group["false flag"]) + answers(pending)
     n = n_cmp - answers(group["unresolved"])
     lo, hi = clopper_pearson(k, n)
     rate = f"{k / n:.4f}" if n else "n/a"
+    # A program list prints four significant digits: 0 in 3,688 gives an upper end of 0.0009997, which four
+    # decimals would round to 0.0010, hiding that it is under 0.1% (the record's amendment; Codex review).
+    span = f"{lo:.4g} to {hi:.4g}" if listed else f"{lo:.4f} to {hi:.4f}"
     if pending:
         lines.append(f"NOT FINAL: {len(pending)} flagged programs ({answers(pending)} answers) await adjudication "
                      "(ruling L2). They are counted as false flags below, so the rate is an upper bound.")
@@ -714,7 +1204,7 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
         lines.append("Every flag is adjudicated (ruling L2).")
     lines += ["", "| Unit | False flags | Compared, less unresolved | Rate | 95% exact interval |",
               "|---|---|---|---|---|",
-              f"| saved answer | {k} | {n} | {rate} | {lo:.4f} to {hi:.4f} |", "",
+              f"| {'program' if listed else 'saved answer'} | {k} | {n} | {rate} | {span} |", "",
               f"Flags: {len(group['true flag'])} true (the third truth says OCCT's shape is wrong), "
               f"{len(group['false flag'])} false, {len(group['unresolved'])} unresolved "
               f"({answers(group['unresolved'])} answers, counted neither way), {len(pending)} pending.", ""]
@@ -727,11 +1217,12 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
     per_op += " (flagged calls of any verdict)"
     lines += [f"Per operation (secondary, ruling L3; decided boolean calls in every program, refused ones "
               f"included): {per_op}.",
-              f"Programs with calls paired: {sum(1 for r in compared if r.get('paired'))} of {len(compared)}.", "",
-              f"Independence: the {n_all} answers come from {len(rows)} distinct programs (the largest carries "
-              f"{biggest} answers). Answers that share a program are not independent; the interval treats each "
-              "saved answer as one unit, as ruling L3 asks.", ""]
-    for name in ("flag", "refused", "shim failed", "occt failed", "harness"):
+              f"Programs with calls paired: {sum(1 for r in compared if r.get('paired'))} of {len(compared)}.", ""]
+    if not listed:
+        lines += [f"Independence: the {n_all} answers come from {len(rows)} distinct programs (the largest carries "
+                  f"{biggest} answers). Answers that share a program are not independent; the interval treats each "
+                  "saved answer as one unit, as ruling L3 asks.", ""]
+    for name in OUTCOMES[1:]:
         rs = [r for r in rows if r["outcome"] == name]
         if not rs:
             continue
@@ -744,18 +1235,254 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
                 d = adj.get(r["pid"], {})
                 v = verdict[r["pid"]]
                 note = f"{v}: {d.get('truth', '')} {d.get('review', '')}".strip() if v else "pending"
-                lines.append(f"| `{r['pid']}` | `{flag_id(r)}` | {r['answers']} | {a['file']} {a['spec_id']} "
-                             f"r{a['key'][3]} | {r['why']} | {note} |")
+                where = a.get("where") or f"{a['file']} {a['spec_id']} r{a['key'][3]}"
+                lines.append(f"| `{r['pid']}` | `{flag_id(r)}` | {r['answers']} | {where} | {r['why']} | {note} |")
         else:
             reasons = Counter(str(r["why"])[:120] for r in rs)
             lines += ["| Reason | Programs |", "|---|---|"]
             lines += [f"| {why} | {c} |" for why, c in reasons.most_common(25)]
         lines.append("")
-    lines += [f"Answers not replayed: {dict(skipped)}.", ""]
+    if not listed:
+        lines += [f"Answers not replayed: {dict(skipped)}.", ""]
     if LEFT_BEHIND:
         lines += [f"Worker folders not deleted ({len(LEFT_BEHIND)}; delete them by hand): "
                   + ", ".join(f"`{d}`" for d in LEFT_BEHIND) + ".", ""]
     return "\n".join(lines)
+
+
+def _new_report_path(out: Path | None, prefix: str, rows_beside: bool) -> Path | None:
+    """--out, or a new temporary file; None (refused) unless it is a new .md file outside results/ whose
+    .jsonl sidecar does not exist yet (or must exist, when `rows_beside`)."""
+    out = out or Path(tempfile.mkdtemp(prefix=f"{prefix}-")) / f"{prefix}.md"
+    sidecar = out.with_suffix(".jsonl")
+    if out.suffix != ".md" or out.exists() or sidecar.exists() != rows_beside or (
+            out.resolve().is_relative_to(ROOT / "results")):
+        return None
+    return out
+
+
+def read_rows(path: Path) -> tuple[dict[str, Any], dict[int, dict[str, Any]], Counter[int], str]:
+    """Provenance, rows by list index, starts per list index ({"i", "start"} lines) and sha256 of a
+    program-list rows file. Refuses (ValueError) a repeated row or an incomplete last line (a crash during
+    a write: remove that line by hand, then resume)."""
+    raw = path.read_bytes()
+    if raw and not raw.endswith(b"\n"):
+        raise ValueError(f"{path.name}: the last line is incomplete")
+    lines = [json.loads(ln) for ln in raw.decode("utf-8").splitlines() if ln.strip()]
+    head = lines.pop(0) if lines and "provenance" in lines[0] else {}
+    done: dict[int, dict[str, Any]] = {}
+    starts: Counter[int] = Counter()
+    for r in lines:
+        i = r.pop("i")
+        if "start" in r:
+            starts[i] += 1
+            continue
+        if i in done:
+            raise ValueError(f"{path.name}: list index {i} occurs twice")
+        done[i] = r
+    return dict(head.get("provenance", {})), done, starts, hashlib.sha256(raw).hexdigest()
+
+
+def resume_plan(progs: list[Program], done: dict[int, dict[str, Any]], starts: Counter[int],
+                ) -> dict[int, dict[str, Any]]:
+    """Ruling 5 on PR #51 (3 December 2026; the record's amendment): a program with a saved row is never
+    run again; one that started and left no row (a crash) may run once more. One that has already started
+    twice without a row is not run a third time: it gets a harness row here."""
+    return {i: {"pid": progs[i].pid, "tier": progs[i].tier, "answers": len(progs[i].answers),
+                "outcome": "harness", "why": "no row after two starts (ruling 5: run at most once more)"}
+            for i, n in starts.items() if i not in done and n >= 2 and i < len(progs)}
+
+
+def list_intro(meta: dict[str, Any], label: str, stop: int | None, cut: int, past: int, total: int,
+               jobs: int, reached: bool, restarted: list[str] | None = None) -> list[str]:
+    """The header of a program-list report: population, credit, list provenance, the stopping rule and the
+    bound the interval quotes (the BenchCAD record asks the report to say which)."""
+    lines = ["# Dual-engine replay of a program list", "",
+             "Generated by `scripts/answer_replay.py --programs` (design note `docs/design/trust-check.md`, section 9;",
+             "ruling D9: log only). Each listed program is one unit, run once by OCCT and by the manifold3d shim at",
+             f"{LEVELS} segments; tolerance 3 E + 1e-9 x volume, refusal below convergence ratio 2.", "",
+             f"Population: {meta.get('population') or 'not stated in the list'}."]
+    if meta.get("credit"):
+        lines.append(f"Credit: {meta['credit']}.")
+    lines.append(f"List and engines: {label}; {jobs} programs at a time.")
+    if stop is None:
+        lines.append(f"No stopping rule: all {total} listed programs.")
+    elif reached:
+        lines.append(f"Stopping rule: the shortest prefix of the list holding {stop} compared programs, here the "
+                     f"first {cut} of {total}; {past} more finished past it and are left out of this report.")
+    else:
+        lines.append(f"Stopping rule: the shortest prefix holding {stop} compared programs; the list holds fewer, "
+                     f"so this report covers all {total}.")
+    if restarted:
+        lines.append(f"Started more than once after a crash (ruling 5: a program with no saved row may run once "
+                     f"more): {len(restarted)}: " + ", ".join(f"`{x}`" for x in restarted) + ".")
+    lines.append("The interval is the two-sided 95% Clopper-Pearson interval (ruling L3); with 0 false flags in n "
+                 "compared its upper end is 1 - 0.025^(1/n).")
+    return lines
+
+
+def main_list(args: argparse.Namespace) -> int:
+    """A program-list run, resume or re-render. Needs no git and no held-out list (container)."""
+    with contextlib.ExitStack() as held:  # the run lock, once taken, lasts until the rows and report are written
+        return _main_list(args, held)
+
+
+def _main_list(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
+    path = args.programs.resolve()
+    try:
+        meta, progs = load_programs(path)
+    except (ValueError, json.JSONDecodeError) as exc:
+        print(f"refused: {exc}")
+        return 1
+    stop = args.stop_compared
+    if stop is not None and stop < 1:
+        print("refused: --stop-compared must be at least 1")
+        return 1
+    # Only a platform with no memory probe is refused here; a reading that fails now or later holds the
+    # gate until one succeeds (Codex review, round 7).
+    if args.min_free_mb < 0 or (args.min_free_mb and not args.rows and not memory_probe_supported()):
+        print("refused: --min-free-mb must be at least 0, and needs Windows or Linux (/proc/meminfo)")
+        return 1
+    code_ids = {f: blob_id(ROOT / f) for f in CODE_FILES}
+    versions = classifier = engines()  # the static tiers above came from this host's CadQuery API
+    one = None
+    container: dict[str, str] = {}
+    out = _new_report_path(args.out, "program-replay", rows_beside=args.resume)
+    if out is None:
+        print("refused: --out must be a new .md file outside results/; its .jsonl must not exist (it must, "
+              "with --resume)")
+        return 1
+    if not args.rows:
+        try:
+            held.enter_context(run_lock(out.with_suffix(".jsonl")))
+        except RuntimeError as exc:
+            print(f"refused: {exc}")
+            return 1
+        # Checked again under the lock: another controller may have written them since (Codex review, r4).
+        if out.exists() or out.with_suffix(".jsonl").exists() != bool(args.resume):
+            print("refused: the report or its rows changed before the run lock was taken")
+            return 1
+    if args.container and not args.rows:
+        memory = container_memory(args.container_memory, args.jobs)
+        if memory is None:
+            print(f"refused: --container-memory over {TOTAL_MEMORY_MB} MB / --jobs {args.jobs} (ruling 4)")
+            return 1
+        rid = run_id(out.with_suffix(".jsonl"))
+        try:
+            remove_leftovers(rid)  # on a start and on a resume, before any container of this run starts
+            image_id, versions = container_setup(args.container, memory, code_ids, rid)
+            # Again after the setup container's seconds: a docker client orphaned by a killed controller may
+            # have finished creating its container since the first sweep (Codex review, round 3).
+            remove_leftovers(rid)
+        except RuntimeError as exc:
+            print(f"refused: {exc}")
+            return 1
+        container = {"image": image_id, "memory": memory}
+
+        def one(p: Program) -> dict[str, Any]:
+            return replay_container(p, image_id, memory, code_ids, rid)
+    elif args.rows:
+        versions = {}  # a re-render takes the engines from the rows' provenance (host or container)
+    provenance = {"programs": hashlib.sha256(path.read_bytes()).hexdigest(), "meta": meta,
+                  "code": code_ids, "levels": list(LEVELS), "engines": versions, "classifier": classifier,
+                  "stop": stop, "jobs": args.jobs, **({"container": container} if container else {})}
+    label = f"{path.name} sha256 {provenance['programs'][:16]}"
+    adjudication = json.loads(args.adjudication.read_text(encoding="utf-8")) if args.adjudication else {}
+    t0 = time.perf_counter()
+    rows_file = args.rows or (out.with_suffix(".jsonl") if args.resume else None)
+    done: dict[int, dict[str, Any]] = {}
+    starts: Counter[int] = Counter()
+    jobs = args.jobs
+    if rows_file is not None:
+        try:
+            prov, done, starts, digest = read_rows(rows_file)
+        except (ValueError, KeyError, json.JSONDecodeError) as exc:
+            print(f"refused: {exc}")
+            return 1
+        free = ("jobs", "engines", "container")  # a re-render runs nothing: these come from the rows
+        same = prov == provenance if args.resume else (
+            {k: v for k, v in prov.items() if k not in free} == {k: v for k, v in provenance.items() if k not in free})
+        if args.rows:
+            provenance = prov
+        if not same:
+            print("refused: the rows come from another list, decision code, levels, engines, stop"
+                  + (" or jobs" if args.resume else ""))
+            return 1
+        if any(i >= len(progs) or r.get("pid") != progs[i].pid for i, r in done.items()):
+            print("refused: the rows do not match the list (program ids by position)")
+            return 1
+        jobs = int(prov.get("jobs", jobs))
+    if args.rows:
+        h = 0
+        while h in done:
+            h += 1
+        cut = stop_prefix([done[i]["outcome"] for i in range(h)], stop)
+        reached = stop is not None and sum(done[i]["outcome"] in COMPARED for i in range(cut)) >= stop
+        if not reached and h < len(progs):
+            print(f"refused: the rows stop at list index {h} before the stopping rule is met (resume the run)")
+            return 1
+        rows, past = [done[i] for i in range(cut)], len(done) - cut
+        label += f"; rows {args.rows.name} sha256 {digest[:16]}"
+    else:
+        sidecar = out.with_suffix(".jsonl")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with sidecar.open("a", encoding="utf-8", newline="\n") as fh:
+            if not args.resume:
+                fh.write(json.dumps({"provenance": provenance}) + "\n")
+
+            def sink(i: int, row: dict[str, Any]) -> None:  # one line per finished program, as it finishes
+                fh.write(json.dumps({"i": i, **row}) + "\n")
+                fh.flush()
+
+            def started(i: int) -> None:  # logged before the program starts (ruling 5)
+                starts[i] += 1
+                fh.write(json.dumps({"i": i, "start": progs[i].pid}) + "\n")
+                fh.flush()
+
+            for i, row in resume_plan(progs, done, starts).items():
+                done[i] = row
+                sink(i, row)
+            room = memory_gate(args.min_free_mb, say=lambda m: print(m, flush=True)) if args.min_free_mb else None
+            rows, past = run_ordered(progs, jobs, stop, done=done, sink=sink, on_start=started, one=one,
+                                     room=room)
+        label += f"; rows {sidecar.name} sha256 {hashlib.sha256(sidecar.read_bytes()).hexdigest()[:16]}"
+    label += "; " + ", ".join(f"{m} {v}" for m, v in provenance.get("engines", {}).items())
+    if provenance.get("container"):
+        label += f"; one container per program, image {provenance['container']['image'][:19]}"
+    reached = stop is not None and sum(r["outcome"] in COMPARED for r in rows) >= stop
+    restarted = [progs[i].pid for i, n in sorted(starts.items()) if n >= 2 and i < len(progs)]
+    intro = list_intro(meta, label, stop, len(rows), past, len(progs), jobs, reached, restarted)
+    with out.open("w", encoding="utf-8", newline="\n") as f:
+        f.write(render(rows, progs, label, Counter(), adjudication, intro=intro))
+    print(" ".join(f"{k}: {v}" for k, v in Counter(r["outcome"] for r in rows).items()),
+          f"({len(rows)} programs in the report, {past} past the stop, {time.perf_counter() - t0:.0f} s)")
+    print(f"report: {out}")
+    return 0
+
+
+def main_export(args: argparse.Namespace, heldout: Path) -> int:
+    """Write the lowest-id programs of one split of the frozen held-out list as a program list. Checks the
+    answer files' blob ids (not the decision code's: exporting decides nothing)."""
+    out = args.export_programs.resolve()
+    if out.exists() or out.is_relative_to(ROOT / "results") or args.limit < 1:
+        print("refused: --export-programs must be a new file outside results/, --limit at least 1")
+        return 1
+    record = json.loads(heldout.read_text(encoding="utf-8"))
+    rel = heldout.relative_to(ROOT).as_posix() if heldout.is_relative_to(ROOT) else str(heldout)
+    problems = check_manifest(record, rel) or check_frozen({**record, "code": {}})
+    if problems:
+        print("refused: the frozen held-out list or its answer files changed")
+        for p in problems:
+            print(" -", p)
+        return 1
+    files = [f for f in frozen_files(record) if f[1]["split"] == args.split]
+    progs, _ = programs(ROOT, files)
+    meta = {"population": f"the {args.limit} lowest-id distinct programs of the {args.split} saved answers in "
+                          f"{rel} (container smoke test; not a measurement)", "credit": ""}
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(program_lines(progs, args.limit, meta), encoding="utf-8", newline="\n")
+    print(f"wrote {min(args.limit, len(progs))} of {len(progs)} {args.split} programs: {out}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -768,6 +1495,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rows", type=Path, help="re-render saved rows (.jsonl) instead of running")
     ap.add_argument("--adjudication", type=Path,
                     help="JSON: program id -> {flag, verdict, truth, review} (ruling L2; flag = the flag id)")
+    ap.add_argument("--programs", type=Path, help="replay a program list (.jsonl) instead of the saved answers")
+    ap.add_argument("--stop-compared", type=int, help="program list: stop at the shortest prefix with N compared")
+    ap.add_argument("--resume", action="store_true", help="program list: continue the rows beside --out")
+    ap.add_argument("--min-free-mb", type=int, default=0,
+                    help="program list: start no new program while free memory is under N MB (0: no gate)")
+    ap.add_argument("--export-programs", type=Path, help="write a program list of held-out programs (smoke test)")
+    ap.add_argument("--split", choices=("eval", "train"), default="eval", help="--export-programs: which split")
+    ap.add_argument("--limit", type=int, default=10, help="--export-programs: how many (lowest ids)")
+    ap.add_argument("--container", help="program list: run each program in a fresh container of this image")
+    ap.add_argument("--container-memory", help="--container: each container's cap (default 8192 MB / --jobs)")
+    ap.add_argument("--contained", action="store_true", help=argparse.SUPPRESS)  # inside a per-program container
     args = ap.parse_args(argv)
     if args.worker == "occt":
         occt_worker()
@@ -775,7 +1513,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.worker == "shim":
         shim_worker()
         return 0
+    if args.contained:
+        sys.stdout.write(TAG + json.dumps(contained(json.loads(sys.stdin.readline()))) + "\n")
+        sys.stdout.flush()
+        return 0
+    if args.programs:
+        return main_list(args)
     heldout = args.heldout.resolve()
+    if args.export_programs:
+        return main_export(args, heldout)
     if args.freeze:
         if heldout.exists():
             print(f"refused: {heldout} exists; a frozen list is never rewritten")
