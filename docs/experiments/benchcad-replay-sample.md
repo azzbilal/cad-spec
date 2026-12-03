@@ -166,3 +166,34 @@ Item 1 of the second part is replaced; its text above stays as written.
    None of the three outcomes is compared, so the stopping rule does not change.
 
 The sections above keep their original text.
+
+## Amendment, 3 December 2026, fourth part (Bilal, the sample cut to the first 2,000 programs, written while the walk runs and committed before it is stopped)
+
+What was known when this was decided. The walk started at 15:22 on 3 December 2026 (main 05f16bd, image
+sha256:4383825bd668). At 17:20, 1,408 of the 17,900 programs in the order had rows: 147 compared
+(133 agree, 14 flag) and 1,261 refused, read as outcome counts only; no program's code was read by a
+person. At that rate (about 10% compared) the whole order would give about 1,870 compared, so 3,688 cannot
+be reached, and the remaining 16,500 programs would take about 23 more hours.
+
+Decision (Bilal):
+1. The sample is the first 2,000 programs of the frozen order (positions 1 to 2,000), whatever number of
+   them is compared. This replaces step 3 of the stopping rule as amended on 2 December 2026 (3,688
+   compared). The cut is a fixed position, chosen before the rows of positions 1,409 to 2,000 existed, so
+   it does not depend on their outcomes. Reason: about 10% of programs are compared, so 3,688 cannot be
+   reached, and 14 flags in 147 compared need adjudication (ruling L2) before 23 more hours are spent.
+2. When every one of positions 1 to 2,000 has a row, the walk is stopped by hand (Ctrl+C in the
+   controller's terminal); no container may be left running. Rows of programs past position 2,000 that
+   were already in flight are excluded from the report and are not read; the report lists their positions
+   only.
+3. Programs past position 2,000 stay unread and are reserved as the held-out set for the next measurement,
+   after the twin is fixed. The walk's program list (`programs.jsonl`, written by the run's own
+   preparation step with all 17,900 programs) is not opened past position 2,000 by a person or by any
+   analysis. The positions that ran in flight are named in the report so the next measurement can decide
+   whether to keep them.
+4. Interval and adjudication are unchanged: every flag in the first 2,000 is adjudicated under ruling L2
+   (a real OCCT failure, a false flag with its twin cause, or unsettled), and the report prints the
+   two-sided 95% Clopper-Pearson interval (ruling L3) for the number of compared programs it holds. That
+   number is below 3,688, so the interval is wider than the record's "What 3,000 compared can support"
+   section planned for; the report says so.
+
+The sections above keep their original text.
