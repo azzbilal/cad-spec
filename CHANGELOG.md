@@ -5,6 +5,15 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### Twin fixes after the BenchCAD walk (`scripts/`; no package or scorer change; nothing re-run on BenchCAD)
+- `cq_shim._prism` puts every vertex back on the profile's double
+  coordinates. manifold3d's CrossSection rounds each vertex to a grid at
+  most 2^-28 mm (3.7e-9 mm) away, at every size; a 39.56 x 3.96 x 3.96 box
+  came out 9.9e-7 mm3 small, above the 6.2e-7 tolerance (the three key
+  flags of the walk). A known bias is corrected, not widened into the
+  tolerance, which stays 3 E + 1e-9 x volume. A vertex that is no input
+  point (crossing outlines) is refused.
+
 ### BenchCAD replay container (`scripts/`, new Docker file; no package or scorer change; nothing built or run)
 - `scripts/answer_replay.py --programs LIST.jsonl` replays a program list
   ({"id", "code"} per line, optional meta line with population and credit)

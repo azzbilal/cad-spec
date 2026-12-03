@@ -268,11 +268,37 @@ def test_vertices_far_from_origin() -> None:
         check("four corners at 1e6", result.size() == 4, result.size())
 
 
+def test_exact_profile_coordinates() -> None:
+    """A prism keeps the profile's double coordinates (BenchCAD walk, 3 December 2026). manifold3d's
+    CrossSection snaps every vertex to a grid (at most 2^-28 mm = 3.7e-9 mm off, at every magnitude), which
+    made a 39.56 x 3.96 x 3.96 key 9.9e-7 mm3 small, above the 6.2e-7 tolerance (three false flags).
+    Expected values by hand: L x W x H, and L x W - A_n(r) for a holed profile; the bound 1e-13 relative is
+    far below that bias (1.6e-9 relative) and far above double rounding."""
+    for dims in ((39.56, 3.96, 3.96), (12.345, 6.789, 3.21), (100.1, 0.3, 0.7)):
+        length, width, height = dims
+        result, _ = run(f"result = cq.Workplane('XY').box({length}, {width}, {height})")
+        want = length * width * height
+        check(f"box {dims}: volume exact", abs(volume(result) - want) <= 1e-13 * want, (volume(result), want))
+        box = result.val().parts[0].bounding_box()
+        corner = (-length / 2, -width / 2, -height / 2, length / 2, width / 2, height / 2)
+        check(f"box {dims}: faces on the input coordinates", tuple(box) == corner, (tuple(box), corner))
+    result, _ = run("result = cq.Workplane('XY').rect(12.345, 6.789).circle(1.234).extrude(3.21)")
+    want = (12.345 * 6.789 - area_n(1.234)) * 3.21
+    check("holed profile: volume exact", abs(volume(result) - want) <= 1e-13 * want, (volume(result), want))
+    # Crossing outlines make vertices that are no input point: refused, never a mixed mesh.
+    try:
+        cq._prism([cq.Loop("poly", [(0, 0), (4, 0), (4, 4), (0, 4)]),
+                   cq.Loop("poly", [(2, 2), (6, 2), (6, 6), (2, 6)])], 0.0, 1.0, N)
+        check("crossing outlines refused", False, "no refusal")
+    except cq.NotSupported:
+        pass
+
+
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
               test_unfused_stacks, test_overlap_hidden_by_facets, test_unordered_positional_picks,
-              test_vertices_far_from_origin):
+              test_vertices_far_from_origin, test_exact_profile_coordinates):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run

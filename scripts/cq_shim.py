@@ -34,6 +34,7 @@ SEGMENTS = 256          # segments per full circle; set by set_level
 CTX_TOL = 1e-4          # CadQuery's CQContext tolerance and selector tolerance
 SELECT_GUARD = 1e-6     # a selector key this close to a cluster boundary is refused (meshing could flip it)
 PLANE_TOL = 1e-7        # same-surface tolerance, as OCCT's Precision::Confusion in UnifySameDomain
+SNAP_RADIUS = 2.0 ** -27  # mm: CrossSection moves a vertex at most 2^-28 mm per axis (5.3e-9 mm in all)
 LOG: list[dict[str, Any]] = []
 REFUSED: list[str] = []
 SELECTIONS: list[str] = []  # a signature of every selection, compared across levels by the caller
@@ -257,8 +258,26 @@ class Loop:
                              for i in range(len(p))))
 
 
+def _exact_points(xy: np.ndarray, exact: np.ndarray) -> np.ndarray:
+    """Each mesh vertex moved back onto the input point it was snapped from. CrossSection rounds every
+    vertex to a grid at most 2^-28 mm from it, at every magnitude (measured on 2,400 rectangles from 0.1 to
+    10,000 mm), so a 39.56 x 3.96 x 3.96 box came out 9.9e-7 mm3 small: a known bias of the twin, corrected
+    here rather than folded into a tolerance (P27; BenchCAD walk, 3 December 2026). A vertex farther than
+    SNAP_RADIUS from every input point was made by Clipper (crossing outlines) and is refused."""
+    out = np.empty_like(xy)
+    step = max(1, 4_000_000 // max(1, len(exact)))
+    for k in range(0, len(xy), step):
+        d = np.linalg.norm(xy[k:k + step, None, :] - exact[None], axis=-1)
+        near = d.argmin(axis=1)
+        if (d[np.arange(len(near)), near] > SNAP_RADIUS).any():
+            raise NotSupported("a profile whose outlines cross (a vertex that is no input point)")
+        out[k:k + step] = exact[near]
+    return out
+
+
 def _prism(loops: list[Loop], z0: float, z1: float, n: int) -> Any:
-    """Even-odd region of the loops, extruded from local z0 to z1, every triangle tagged with its surface."""
+    """Even-odd region of the loops, extruded from local z0 to z1, every triangle tagged with its surface.
+    Vertices sit exactly on the input coordinates (`_exact_points`) and on z0 and z1."""
     m3 = _mf()
     polys = [lp.points(n) for lp in loops]
     cs = m3.CrossSection([[(float(x), float(y)) for x, y in p] for p in polys], m3.FillRule.EvenOdd)
@@ -268,6 +287,8 @@ def _prism(loops: list[Loop], z0: float, z1: float, n: int) -> Any:
     man = cs.extrude(hi - lo).translate((0.0, 0.0, lo))
     mesh = man.to_mesh64()
     vp = np.array(mesh.vert_properties, dtype=np.float64)
+    vp[:, :2] = _exact_points(vp[:, :2], np.array([pt for p in polys for pt in p], dtype=np.float64))
+    vp[:, 2] = np.where(np.abs(vp[:, 2] - lo) <= np.abs(vp[:, 2] - hi), lo, hi)  # extrude makes two levels
     tv = np.array(mesh.tri_verts, dtype=np.uint64)
     tri = vp[tv.astype(np.int64)][:, :, :3]
     normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
