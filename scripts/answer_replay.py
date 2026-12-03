@@ -62,9 +62,10 @@ in its own fresh container of that image (ruling 6 on PR #51: `--contained` insi
 on stdin and has no mounts) while this controller keeps the walk, the comparison, the rows and the report
 on the host. Every container of a run carries the run's label and a hard time limit inside it, and a start
 or a resume first takes a lock on the rows (one controller per run) and removes any container left with
-that label. A CadQuery version failure (an
-AttributeError, ImportError or TypeError raised inside the cadquery package while the program runs) is its
-own outcome, not compared (record amendment, 3 December 2026, second part). Both engines get a no-op
+that label. A CadQuery failure is an `api error (version or program)` (an AttributeError, TypeError,
+ImportError, or NameError for a cadquery name, raised while the program runs), `occt failed` (an exception
+from OCCT itself) or `program failed` (anything else); none is compared (record amendment, 3 December
+2026, third part). Both engines get a no-op
 `show_object` (ruling 2). `--export-programs` writes the lowest-id
 programs of the dev ("eval") or train answers of the frozen held-out list in this format (the container's smoke test).
 
@@ -106,12 +107,14 @@ CODE_FILES = ("scripts/answer_replay.py", "scripts/cq_shim.py", "scripts/dual_en
               "scripts/shim_coverage.py", "environments/cad_spec/cad_spec/measure.py")
 VERDICTS = ("false flag", "true flag", "unresolved")
 COMPARED = ("agree", "flag")
-# Every outcome, in report order; "version failure" is not compared (record amendment, 3 Dec, 2nd part).
-OUTCOMES = ("agree", "flag", "refused", "shim failed", "occt failed", "version failure", "harness")
-VERSION_NOTE = ("An AttributeError, ImportError or TypeError raised inside the cadquery package while the "
-                "program ran (CadQuery 2.8.0 kept, ruling 3). Not seen by this rule: a missing method "
-                "called from the program, or a wrong keyword to a plain method, raised in the program's "
-                "own frame; those stay OCCT failures.")
+API_ERROR = "api error (version or program)"
+# Every outcome, in report order; only agree and flag are compared (record amendment, 3 Dec, third part).
+OUTCOMES = ("agree", "flag", "refused", "shim failed", "occt failed", API_ERROR, "program failed", "harness")
+FAILURE_NOTE = ("api error (version or program): an AttributeError, TypeError (DispatchError included), "
+                "ImportError, or NameError for a cadquery name, raised while the program ran; it may come "
+                "from the CadQuery version (2.8.0 kept, ruling 3) or from the program, and this does not tell "
+                "them apart. occt failed: an exception from OCCT itself (an OCP class). program failed: any "
+                "other failure of the program on the CadQuery engine.")
 LIST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
 
@@ -309,27 +312,24 @@ def _quiet_crash_dialogs() -> None:
         k.SetErrorMode(k.GetErrorMode() | 0x0001 | 0x0002)
 
 
-VERSION_ERRORS = (AttributeError, ImportError, TypeError)  # ModuleNotFoundError is an ImportError
+API_ERRORS = (AttributeError, TypeError, ImportError)  # subclasses: DispatchError, ModuleNotFoundError
 
 
-def version_failure(cause: BaseException | None, running: bool, package: Path) -> bool:
-    """A CadQuery version failure (record docs/experiments/benchcad-replay-sample.md, amendment of 3 December
-    2026, second part): `cause`, the exception the program raised, is an AttributeError, ImportError or
-    TypeError (subclasses included); the innermost frame of its traceback lies in a file under `package`, the
-    installed cadquery package's folder (OCP and multimethod frames do not count); and it was raised while
-    the program ran (`running`), before `result` was read. A missing method called from the program, or a
-    wrong keyword to a plain method, is raised in the program's own frame, so it is not one."""
-    if cause is None or not running or not isinstance(cause, VERSION_ERRORS):
-        return False
-    tb, last = cause.__traceback__, ""
-    while tb is not None:
-        last, tb = tb.tb_frame.f_code.co_filename, tb.tb_next
-    if not last or last.startswith("<"):
-        return False
-    try:
-        return Path(last).resolve().is_relative_to(package.resolve())
-    except (OSError, ValueError):
-        return False
+def failure_kind(exc: BaseException, running: bool, cq_names: set[str] | frozenset[str]) -> str:
+    """How a failure on the CadQuery engine is reported (record docs/experiments/benchcad-replay-sample.md,
+    amendment of 3 December 2026, third part). `exc` is what was raised (for a failure while the program ran,
+    the exception measure.BuildError wraps), `running` that it was raised while the program ran, before
+    `result` was read, and `cq_names` the cadquery package's top-level names.
+    "occt": the exception's class comes from the OCP bindings (an `OCP.*` module), at any stage.
+    "api": while running, an AttributeError, TypeError or ImportError wherever raised, or a NameError for a
+    cadquery name; the outcome `api error (version or program)`, since this cannot tell the two apart.
+    "program": anything else (another exception, a syntax error, no `result`, a `result` with no shape)."""
+    if any(c.__module__ == "OCP" or c.__module__.startswith("OCP.") for c in type(exc).__mro__):
+        return "occt"
+    if running and (isinstance(exc, API_ERRORS)
+                    or (isinstance(exc, NameError) and getattr(exc, "name", None) in cq_names)):
+        return "api"
+    return "program"
 
 
 def occt_worker() -> None:
@@ -344,7 +344,7 @@ def occt_worker() -> None:
     from OCP.TopExp import TopExp_Explorer
 
     shapes = cq.occ_impl.shapes
-    package = Path(cq.__file__).parent
+    cq_names = frozenset(n for n in dir(cq) if not n.startswith("_"))
     log: list[dict[str, Any]] = []
 
     def volume(s: Any) -> float:
@@ -404,8 +404,8 @@ def occt_worker() -> None:
                         "shells": count(s, TopAbs_SHELL)})
         except BaseException as exc:
             rec.update({"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300]})
-            if version_failure(exc.__cause__ if isinstance(exc, BuildError) else None, running, package):
-                rec["version"] = True  # its own outcome, not compared (record amendment, 3 Dec, second part)
+            raised = exc.__cause__ if isinstance(exc, BuildError) and exc.__cause__ is not None else exc
+            rec["kind"] = failure_kind(raised, running, cq_names)  # record amendment, 3 Dec, third part
         finally:
             sys.stdout = out
         rec["calls"] = list(log)  # dprism logs only its outer invocation (CadQuery re-dispatches inside)
@@ -647,12 +647,13 @@ def compare(occt: dict[str, Any], shim: dict[str, Any]) -> dict[str, Any]:
     delivered shape is compared (the probe has the construction and never meets this case)."""
     from dual_engine_probe import Quantity
 
-    if occt.get("version") and not occt.get("ok"):  # checked before any other failure (record amendment)
-        return {"outcome": "version failure", "why": occt.get("error")}
+    if occt.get("kind") == "api" and not occt.get("ok"):  # checked before any other failure (record amendment)
+        return {"outcome": API_ERROR, "why": occt.get("error")}
     if occt.get("harness") or shim.get("harness"):
         return {"outcome": "harness", "why": occt.get("harness") or shim.get("harness")}
-    if not occt.get("ok"):
-        return {"outcome": "occt failed", "why": occt.get("error")}
+    if not occt.get("ok"):  # a record without a kind (older rows) stays an OCCT failure
+        return {"outcome": "program failed" if occt.get("kind") == "program" else "occt failed",
+                "why": occt.get("error")}
     levels = shim.get("levels", [])
     bad = next((lv for lv in levels if not lv.get("ok")), None)
     if bad is not None:
@@ -1081,7 +1082,7 @@ def render(rows: list[dict[str, Any]], progs: list[Program], label: str, skipped
     for name in OUTCOMES:
         rs = [r for r in rows if r["outcome"] == name]
         lines.append(f"| {name} | {len(rs)} | {answers(rs)} |")
-    lines += ["", f"Version failure: {VERSION_NOTE}"]  # even at zero, where the blind spots matter (Codex, r3)
+    lines += ["", f"Failures: {FAILURE_NOTE}"]  # even at zero (Codex review, round 3)
     unbuilt = skipped.get("did not build in the scorer", 0)
     cov = f"{n_cmp / (n_all + unbuilt):.1%}" if n_all + unbuilt else "n/a"
     if listed:

@@ -54,6 +54,12 @@ Scores are only comparable within one scorer version
   the version-failure note printed under the outcome table even at zero.
   Codex round 4: the outputs are checked again under the lock, and the
   lock and the label come from the same resolved rows path.
+  Bilal's ruling on the version rule (third part of the amendment, before
+  the walk) replaces `version failure`: `api error (version or program)`
+  (an AttributeError, TypeError, ImportError, or NameError for a cadquery
+  name, raised while the program runs, wherever raised), `occt failed`
+  (only an exception whose class comes from OCP) and `program failed`
+  (anything else, a syntax error included). None is compared.
 - `Dockerfile.benchcad` (with its own `.dockerignore`: only named files
   enter the build context, never `results/`) and `scripts/benchcad_docker.py`,
   which holds the lockdown flags (no network, data read-only, 8 GB memory

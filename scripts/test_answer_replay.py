@@ -325,7 +325,8 @@ def test_end_to_end() -> None:
     got = [r["outcome"] for r in rows]
     check("plate agrees", got[0] == "agree", rows[0])
     check("plate paired one cut", rows[0].get("calls") == 1, rows[0])
-    check("syntax error is an OCCT failure", got[1] == "occt failed", rows[1])
+    check("syntax error is a program failure (amendment, 3 Dec, third part)", got[1] == "program failed",
+          rows[1])
     check("fillet is refused by the shim", got[2] == "refused" and "edges" in rows[2]["why"], rows[2])
     text = ar.render(rows, progs, "test", ar.Counter())
     check("report LF only", "\r" not in text)
@@ -858,88 +859,73 @@ def test_run_label() -> None:
         ar.remove_leftovers, ar.container_setup, ar.replay_container = saved
 
 
-FAKE_INNER = '''
-def attribute():
-    return object().no_such_name
-def missing_module():
-    import cad_spec_no_such_module_20261203  # noqa: F401
-def type_error():
-    return -"a"
-def value_error():
-    raise ValueError("not a version reason")
-def call_back(f):
-    return f()
-'''
-
-
-def caught(f: Any, *a: Any) -> BaseException:
+def raised(f: Any) -> BaseException:
     try:
-        f(*a)
-    except BaseException as exc:  # the exception under test, with its traceback
+        f()
+    except BaseException as exc:  # the exception under test
         return exc
     raise AssertionError("no exception")
 
 
-def test_version_failure() -> None:
-    """Record amendment, 3 December 2026, second part: a version failure is an AttributeError, ImportError or
-    TypeError whose innermost frame lies in the cadquery package, raised while the program runs. Built from a
-    fake package folder and a sibling folder whose name only starts the same, one case either side of each
-    condition (type, location, stage)."""
-    import importlib.util
+def test_failure_kind() -> None:
+    """Record amendment, 3 December 2026, third part. The truth of each case is its construction: the
+    exception type chosen, the stage given, and for OCCT a class placed in an `OCP.*` module (and one just
+    outside, in `OCPX`); then the real CadQuery worker on programs whose failure is read from their text."""
+    from multimethod import DispatchError
 
-    with tempfile.TemporaryDirectory() as tmp:
-        pkg, near = Path(tmp) / "cadquery", Path(tmp) / "cadquery_extra"
-        mods = {}
-        for folder in (pkg, near):
-            folder.mkdir()
-            (folder / "inner.py").write_text(FAKE_INNER, encoding="utf-8", newline="\n")
-            spec = importlib.util.spec_from_file_location(f"fake_{folder.name}", folder / "inner.py")
-            assert spec is not None and spec.loader is not None
-            mods[folder.name] = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mods[folder.name])
-        inner, outer = mods["cadquery"], mods["cadquery_extra"]
-        for name, exc, running, want in (
-                ("AttributeError inside, while running", caught(inner.attribute), True, True),
-                ("ModuleNotFoundError (an ImportError) inside", caught(inner.missing_module), True, True),
-                ("TypeError inside", caught(inner.type_error), True, True),
-                ("ValueError inside: not a version type", caught(inner.value_error), True, False),
-                ("AttributeError in a sibling folder named cadquery_extra", caught(outer.attribute), True, False),
-                ("AttributeError inside, after the program ran", caught(inner.attribute), False, False),
-                ("TypeError raised in a callback outside, called from inside",
-                 caught(inner.call_back, lambda: -"a"), True, False)):  # type: ignore[operator]
-            check(f"version failure: {name}", ar.version_failure(exc, running, pkg) is want, exc)
-        check("version failure: no cause", ar.version_failure(None, True, pkg) is False)
-    err = "BuildError: execution failed [raised in cadquery: Workplane.box]: TypeError: x"
-    got = ar.compare({"ok": False, "error": err, "version": True}, {"ok": False, "harness": "timeout"})
-    check("compare: a version failure is its own outcome, before any other", got == {
-        "outcome": "version failure", "why": err}, got)
-    check("compare: the same error without the mark is an OCCT failure",
-          ar.compare({"ok": False, "error": err}, {})["outcome"] == "occt failed")
-    check("a version failure is not compared", "version failure" not in ar.COMPARED)
-    # The real CadQuery worker: box("a", ...) negates the string inside cadquery's own box (cq.py); a missing
-    # method is raised in the program's frame, so it stays an OCCT failure (the case the rule cannot see).
+    names = frozenset({"Workplane", "Sketch"})
+    occ = type("StdFail_NotDone", (Exception,), {"__module__": "OCP.OCP.StdFail"})
+    near = type("StdFail_NotDone", (Exception,), {"__module__": "OCPX.StdFail"})
+    top = type("Standard_Failure", (Exception,), {"__module__": "OCP"})
+    for name, exc, running, want in (
+            ("AttributeError while running", AttributeError("x"), True, "api"),
+            ("AttributeError after the program ran", AttributeError("x"), False, "program"),
+            ("TypeError", TypeError("x"), True, "api"),
+            ("multimethod DispatchError", DispatchError("x"), True, "api"),
+            ("ModuleNotFoundError", ModuleNotFoundError("x"), True, "api"),
+            ("NameError for a cadquery name", NameError("x", name="Workplane"), True, "api"),
+            ("NameError for another name", NameError("x", name="Wrkplane"), True, "program"),
+            ("ValueError", ValueError("x"), True, "program"),
+            ("an OCP class (OCP.OCP.StdFail)", occ("x"), True, "occt"),
+            ("an OCP class after the program ran", occ("x"), False, "occt"),
+            ("a class in module OCP", top("x"), True, "occt"),
+            ("a class in module OCPX (just outside)", near("x"), True, "program")):
+        got = ar.failure_kind(exc, running, names)
+        check(f"failure kind: {name}", got == want, got)
+    err = "BuildError: execution failed [raised in model code]: AttributeError: x"
+    got = ar.compare({"ok": False, "error": err, "kind": "api"}, {"ok": False, "harness": "timeout"})
+    check("compare: an api error is its own outcome, before any other", got == {"outcome": ar.API_ERROR,
+                                                                               "why": err}, got)
+    for kind, want in (("occt", "occt failed"), ("program", "program failed"), (None, "occt failed")):
+        rec = {"ok": False, "error": "e", **({"kind": kind} if kind else {})}
+        check(f"compare: kind {kind} gives {want}", ar.compare(rec, {})["outcome"] == want)
+    check("none of the three is compared", not {ar.API_ERROR, "occt failed", "program failed"} & set(ar.COMPARED))
+    programs = {
+        "TypeError inside cadquery's box (negates a string)": ('result = cq.Workplane().box("a", 1, 1)', "api"),
+        "missing method on a cadquery object": ("result = cq.Workplane().no_such_method()", "api"),
+        "wrong keyword": ("result = cq.Workplane().box(1, 1, 1, no_such_keyword=2)", "api"),
+        "NameError for a cadquery name": ("result = Workplane().box(1, 1, 1)", "api"),
+        "fillet larger than the box (StdFail_NotDone from OCCT)": (
+            "result = cq.Workplane().box(1, 1, 1).edges().fillet(5)", "occt"),
+        "division by zero": ("result = 1 / 0", "program"),
+        "a result that is no shape": ("result = 5", "program"),
+        "syntax error": ("result = (", "program"),
+    }
     w = ar.Worker("occt")
     try:
-        inside = w.run({"id": "v1", "code": 'import cadquery as cq\nresult = cq.Workplane().box("a", 1, 1)\n'})
-        caller = w.run({"id": "v2", "code": "import cadquery as cq\nresult = cq.Workplane().no_such_method()\n"})
-        late = w.run({"id": "v3", "code": "result = 5\n"})
+        for i, (name, (body, want)) in enumerate(programs.items()):
+            rec = w.run({"id": f"k{i}", "code": "import cadquery as cq\n" + body + "\n"})
+            check(f"worker: {name} is {want}", not rec.get("ok") and rec.get("kind") == want, rec)
     finally:
         w.close()
-    check("worker: TypeError inside cadquery while running is marked", inside.get("version") is True
-          and "TypeError" in str(inside.get("error")), inside)
-    check("worker: missing method from the program is not marked", not caller.get("version")
-          and "AttributeError" in str(caller.get("error")), caller)
-    check("worker: a result that is no shape is not marked", not late.get("ok") and not late.get("version"), late)
     rows = [{"pid": f"p{i}", "tier": "t", "answers": 1, "outcome": o, "why": "w"}
-            for i, o in enumerate(["agree", "version failure", "occt failed"])]
-    progs = [ar.Program(PLATE, "t", ident=f"p{i}") for i in range(3)]
+            for i, o in enumerate(["agree", ar.API_ERROR, "occt failed", "program failed"])]
+    progs = [ar.Program(PLATE, "t", ident=f"p{i}") for i in range(4)]
     text = ar.render(rows, progs, "label", Counter(), {}, intro=["# t", ""])
-    names = ("agree", "flag", "refused", "shim failed", "occt failed", "version failure", "harness")
     cells = [ln.split("|") for ln in text.splitlines() if ln.startswith("| ")]
-    counts = [int(c[2]) for c in cells if len(c) == 5 and c[1].strip() in names]
-    check("report: a version failure line, and the outcome lines add up to the rows",
-          "| version failure | 1 |" in text and "## version failure (1)" in text and ar.VERSION_NOTE in text
-          and len(counts) == len(names) and sum(counts) == len(rows),
+    counts = [int(c[2]) for c in cells if len(c) == 5 and c[1].strip() in ar.OUTCOMES]
+    check("report: one line per outcome, adding up to the rows, and the note", len(counts) == len(ar.OUTCOMES)
+          and sum(counts) == len(rows) and f"| {ar.API_ERROR} | 1 |" in text and ar.FAILURE_NOTE in text,
           (counts, text[:1500]))
 
 
@@ -1014,7 +1000,7 @@ def main() -> int:
               test_capped_limits, test_blob_id, test_load_programs, test_stop_prefix, test_run_ordered,
               test_program_lines, test_list_render, test_run_ordered_window_and_interrupt,
               test_list_precision, test_resume_rule, test_container_controller, test_container_memory,
-              test_run_label, test_version_failure,
+              test_run_label, test_failure_kind,
               test_contained_and_show_object,
               test_list_end_to_end):
         try:
