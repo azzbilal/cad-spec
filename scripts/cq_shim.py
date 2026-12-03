@@ -396,9 +396,13 @@ def _clip(subject: list[np.ndarray], clip: np.ndarray) -> list[np.ndarray]:
 
 
 def _face_contact(a: Any, b: Any) -> bool:
-    """True when two solids touch on a patch of positive area: two triangles on opposite sides of one plane
-    (normals opposed, every vertex of each within WELD_GAP of the other's plane) whose overlap is wider than
-    WELD_GAP (area > WELD_GAP x perimeter). An edge or point contact leaves only slivers and is False."""
+    """True when two solids touch on a face: two triangles on opposite sides of one plane (normals opposed,
+    every vertex of each within WELD_GAP of the other's plane) whose overlap is wider than REFUSE_GAP (mean
+    width 2 x area / perimeter). OCCT 7.9 keeps two boxes that share a face strip up to 3e-7 mm wide as two
+    solids and joins them at 1e-6 mm (blind check of this branch), so a narrower strip, an edge or a point
+    is False (the caller refuses it). Coordinates are taken relative to one vertex of the first triangle, so
+    the area is not lost to cancellation far from the origin (blind check: at |x| = 5 the absolute shoelace
+    sum left 1.8e-15 mm2 of noise on an edge contact)."""
     ta, na = _triangles(a)
     tb, nb = _triangles(b)
     lo = np.maximum(ta.min(axis=(0, 1)), tb.min(axis=(0, 1))) - WELD_GAP
@@ -417,17 +421,18 @@ def _face_contact(a: Any, b: Any) -> bool:
             n = na[p]
             u = _unit(np.cross(n, np.eye(3)[int(np.argmin(np.abs(n)))]))
             frame = np.column_stack([u, np.cross(n, u)])
-            pa, pb = ta[p] @ frame, tb[q] @ frame
+            o = ta[p][0]
+            pa, pb = (ta[p] - o) @ frame, (tb[q] - o) @ frame
             e1, e2 = pb[1] - pb[0], pb[2] - pb[0]
             if e1[0] * e2[1] - e1[1] * e2[0] < 0:
                 pb = pb[::-1]
             poly = _clip(list(pa), pb)
             if len(poly) < 3:
                 continue
-            xy = np.array(poly)
+            xy = np.array(poly) - poly[0]
             area = 0.5 * abs(float((xy[:, 0] * np.roll(xy[:, 1], -1) - np.roll(xy[:, 0], -1) * xy[:, 1]).sum()))
             perimeter = float(np.linalg.norm(xy - np.roll(xy, -1, axis=0), axis=1).sum())
-            if area > WELD_GAP * perimeter:
+            if 2.0 * area > REFUSE_GAP * perimeter:
                 return True
     return False
 
@@ -467,7 +472,7 @@ def _weld_groups(m: Any) -> list[list[Any]]:
             if gap > WELD_GAP:
                 raise NotSupported("solids that stand within OCCT's tolerance of each other (OCCT may join them)")
             if not _face_contact(ci, comps[j]):
-                raise NotSupported("solids that touch on an edge or a point")
+                raise NotSupported("solids that touch on an edge or a point, or on a strip at most 1e-6 mm wide")
             parent[find(i)] = find(j)
     groups: dict[int, list[Any]] = {}
     for i, c in enumerate(comps):

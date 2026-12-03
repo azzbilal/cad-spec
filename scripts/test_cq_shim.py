@@ -323,6 +323,17 @@ def test_face_contact_weld() -> None:
     result, log = run(PAIR.format(g=1.1e-6, dx=0.0))
     check("gap 1.1e-6: two solids", [e["solids"] for e in log] == [2], log)
     refused(PAIR.format(g=0.0, dx=10.3), "edge or a point", "edge contact")
+    # Blind check of this branch: b shifted so the shared face is a strip w wide. OCCT 7.9 gives two
+    # solids up to w = 3e-7 and one at 1e-6; a rounding-size strip was joined by a noisy area before.
+    for w in (1e-14, 1e-10, 1e-7):
+        refused(PAIR.format(g=1e-15, dx=10.3 - w), "edge or a point", f"strip {w}")
+    result, log = run(PAIR.format(g=1e-15, dx=10.3 - 1e-5))
+    check("strip 1e-5 wide: one solid", [e["solids"] for e in log] == [1], log)
+    # A round hole through a joined pair: the facet depth is above 0, the pair stays one solid.
+    result, log = run(PAIR.format(g=1e-15, dx=0.0) + "result = result.cut(cq.Workplane('XY').circle(1.5).extrude(30))")
+    check("round hole through a joined pair: one solid", [e["solids"] for e in log] == [1, 1], log)
+    check("round hole through a joined pair: volume", close(volume(result), vol - area_n(1.5) * (5.765 + 3.21)),
+          volume(result))
     # A face query on a welded shape would list the contact faces OCCT removed: refused.
     refused(PAIR.format(g=1e-15, dx=0.0) + "result = result.faces('>Z')", "joined by face contact", "faces")
     # A cut keeps the weld: a 2 x 2 hole through both boxes leaves one solid.
