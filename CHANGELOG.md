@@ -52,6 +52,8 @@ Scores are only comparable within one scorer version
   `<rows>.lock`, taken before any cleanup), docker calls in the cleanup
   time out into a refusal, a second sweep after the setup container, and
   the version-failure note printed under the outcome table even at zero.
+  Codex round 4: the outputs are checked again under the lock, and the
+  lock and the label come from the same resolved rows path.
 - `Dockerfile.benchcad` (with its own `.dockerignore`: only named files
   enter the build context, never `results/`) and `scripts/benchcad_docker.py`,
   which holds the lockdown flags (no network, data read-only, 8 GB memory

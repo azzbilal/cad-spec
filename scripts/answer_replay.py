@@ -816,6 +816,7 @@ def run_lock(rows: Path) -> Any:
     """Hold `<rows>.lock` for one controller at a time (Codex review of PR #51, round 3: a second start or
     resume on a live run would remove that run's containers). An OS lock on an open file, so the system
     releases it when the controller dies; the empty file stays beside the rows. RuntimeError if held."""
+    rows = rows.resolve()  # the same resolved path as run_id, so a symlinked rows file cannot split them
     path = rows.with_name(rows.name + ".lock")
     path.parent.mkdir(parents=True, exist_ok=True)
     fh = path.open("a+b")
@@ -1252,6 +1253,10 @@ def _main_list(args: argparse.Namespace, held: contextlib.ExitStack) -> int:
             held.enter_context(run_lock(out.with_suffix(".jsonl")))
         except RuntimeError as exc:
             print(f"refused: {exc}")
+            return 1
+        # Checked again under the lock: another controller may have written them since (Codex review, r4).
+        if out.exists() or out.with_suffix(".jsonl").exists() != bool(args.resume):
+            print("refused: the report or its rows changed before the run lock was taken")
             return 1
     if args.container and not args.rows:
         memory = container_memory(args.container_memory, args.jobs)

@@ -832,6 +832,28 @@ def test_run_label() -> None:
                     pass
             with ar.run_lock(t / "r.jsonl"):
                 pass  # released on exit, so it can be taken again
+            with ar.run_lock(t / "." / "r.jsonl"):
+                try:
+                    with ar.run_lock(t / "r.jsonl"):
+                        check("run lock: one lock for two spellings of the rows path", False)
+                except RuntimeError:
+                    pass
+            # Codex round 4: a start whose rows appear while it waits for the lock is refused under the lock.
+            real_lock = ar.run_lock
+            seen.clear()
+
+            def late(rows: Path) -> Any:
+                (t / "late.jsonl").write_text("{}\n", encoding="utf-8")  # another run wrote them meanwhile
+                return real_lock(rows)
+
+            ar.run_lock = late  # type: ignore[assignment]
+            try:
+                code4 = ar.main(["--programs", str(lst), "--jobs", "1", "--container", "img",
+                                 "--out", str(t / "late.md"), "--stop-compared", "1"])
+            finally:
+                ar.run_lock = real_lock  # type: ignore[assignment]
+            check("rows written before the lock: refused, nothing removed, rows untouched", code4 == 1
+                  and seen == [] and (t / "late.jsonl").read_text(encoding="utf-8") == "{}\n", (code4, seen))
     finally:
         ar.remove_leftovers, ar.container_setup, ar.replay_container = saved
 
