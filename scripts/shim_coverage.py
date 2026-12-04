@@ -39,7 +39,7 @@ SKIP_DIRS = ("superseded",)     # results/superseded is untracked and not a reco
 
 CORE = frozenset({
     "Workplane", "workplane", "transformed", "box", "cylinder", "sphere", "rect", "circle", "polygon",
-    "polyline", "close", "lineTo", "line", "hLine", "vLine", "hLineTo", "vLineTo", "moveTo", "move", "center",
+    "polyline", "close", "wire", "lineTo", "line", "hLine", "vLine", "hLineTo", "vLineTo", "moveTo", "move", "center",
     "pushPoints", "rarray", "extrude", "revolve", "cut", "union", "intersect", "translate", "rotate",
     "mirror", "val", "vals", "Vector", "Location", "add", "combine", "copyWorkplane", "makeBox",
     "makeCylinder", "findSolid", "solids", "end", "first", "last", "item", "size",

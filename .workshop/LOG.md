@@ -183,3 +183,13 @@ State file of the integrator loop. Untracked; not part of any PR.
   timed, Euler withheld). Laptop froze, forced restart, push failed on DNS; 4 Dec: pushed, full check
   list green on 71ed29f (157 passed, 18 skipped; rubric 37/37), 14faf90 CHANGELOG + trust-check 9.13,
   PR body updated and read back.
+- 2026-12-04 #53 merged (3500ee7). Docker go: fix check of the 17 walk flags in containers (image aabebfd5c90a,
+  1 at a time, >= 6 GB free): 17/17 agree. 0867 OCCT re-measured in containers: bore walls overhang the -Y
+  cap by 2e-7 (wall area +21.05 x 2e-7), (r.n)/3 gives -5.91e-5 vs -5.92e-5 measured; first cause written
+  was wrong-signed (advisor caught it, L-011). Out: ../benchcad-fixcheck-17/SUMMARY.md. Verdict: Bilal's.
+- 2026-12-04 loop/twin-coverage: f59fc0b cylinder/polygon/polyline/lineTo (+close, wire, line, h/vLine,
+  h/vLineTo), ddc0c0a 9.14, c35d4a5 chamfer/fillet design note (waits for go). Blind check FIX (7 test gaps
+  by mutation) and Codex r1 (5: self-touch, thin-outline closure bias, wire not core, tiny cylinder, tiny
+  polygon sides): all fixed in e0b6f16, 8 mutations killed, full check list green.
+- 2026-12-04 Codex r2 on #54 (e0b6f16): 6 findings (2 P2, 4 P3: triangle contact, batching, internal joints,
+  near-plane 3D points, slack cap, polygon seam) fixed in 248d909; PR #54 opened, body read back.
