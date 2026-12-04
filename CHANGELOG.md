@@ -18,6 +18,9 @@ Scores are only comparable within one scorer version
   most 1e-6 mm, and a small closure gap on a thin outline (its bias could reach the volume tolerance) are
   refused, as are cylinders with a height or radius at most 1e-6 mm and polygons with sides that short
   (OCCT is wrong there). `shim_coverage` counts an explicit `wire()` as core. Trust-check section 9.14.
+- Codex review r3: the gap budget's outline area is taken relative to the first vertex, so it no longer
+  depends on where the outline is drawn (uncentred, a 0.0132 mm square 1e6 mm out came 3.5e-9
+  relative low); a test now tells a sum of gaps from the largest gap.
 
 ### BenchCAD walk cut to the first 2,000 programs (record amendment, fourth part; no code change)
 - `docs/experiments/benchcad-replay-sample.md`: Bilal's dated amendment of

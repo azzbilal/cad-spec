@@ -267,6 +267,15 @@ def _close_slack(*points: np.ndarray) -> float:
     return min(CLOSE_SLACK + 2.0 ** -50 * scale, WELD_GAP)
 
 
+def _outline_area(xy: np.ndarray) -> float:
+    """Shoelace area of a closed outline, on coordinates taken relative to its first vertex: uncentred, the sum
+    cancels about |x| x |y| x 2^-52 per term (a 0.0132 mm square 1e6 mm out came 3.5e-9 relative low, Codex
+    review r3 of loop/twin-coverage), which would make the gap budget depend on where the outline is drawn."""
+    c = xy - xy[0]
+    nxt = np.roll(c, -1, axis=0)
+    return 0.5 * abs(float((c[:, 0] * nxt[:, 1] - nxt[:, 0] * c[:, 1]).sum()))
+
+
 def _refuse_self_contact(xy: np.ndarray) -> None:
     """A line outline must be a simple polygon: two segments that are not neighbours may not cross, touch or
     come within REFUSE_GAP; for a triangle, no vertex within REFUSE_GAP of the opposite side (Codex review of
@@ -1457,10 +1466,8 @@ class Workplane:
             # OCCT closes the gap within its tolerance and its volume moves by about 0.04 to 0.06 x gap x
             # perimeter x height (two parts, 4 Dec 2026; Codex review of loop/twin-coverage): a known one-sided
             # bias (P27), refused when it could reach FILL_SHARE of the volume (the tolerance is 1e-9 x volume).
-            nxt = np.roll(xy, -1, axis=0)
-            perimeter = float(np.linalg.norm(nxt - xy, axis=1).sum())
-            area = 0.5 * abs(float((xy[:, 0] * nxt[:, 1] - nxt[:, 0] * xy[:, 1]).sum()))
-            if gap * perimeter > FILL_SHARE * area:
+            perimeter = float(np.linalg.norm(np.roll(xy, -1, axis=0) - xy, axis=1).sum())
+            if gap * perimeter > FILL_SHARE * _outline_area(xy):
                 raise NotSupported("gaps in an outline whose volume bias could reach the tolerance (a thin outline)")
         w = Wire(self.plane.copy(), Loop("poly", [(float(p[0]), float(p[1])) for p in xy]),
                  bool(forConstruction))
