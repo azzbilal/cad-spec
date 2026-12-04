@@ -705,11 +705,23 @@ def test_edges() -> None:
             (box + ".cut(cq.Workplane().transformed(rotate=(30, 0, 0)).cylinder(30, 2)).edges()", "full circle"),
             (box + ".cut(cq.Workplane().center(10, 0).cylinder(10, 3)).edges()", "full circle"),
             ("cq.Workplane().cylinder(4, 2, centered=(True, True, False)).union(cq.Workplane().cylinder(4, 2, "
-             "direct=(0, 0, -1), centered=(True, True, False))).edges()", "seam position"),
+             "direct=(0, 0, -1), centered=(True, True, False))).edges()", "coaxial cylinders"),
             (box + ".edges('+Z')", "edge selector"), (box + ".edges('Z')", "edge selector"),
             (box + ".edges('>Z and |X')", "edge selector"), (box + ".edges('>Z').val()", "positional pick"),
             (box + ".edges('>Z').vertices()", "vertices of"), (box + ".edges('>Z').workplane()", "selected edges"),
-            ("cq.Workplane().cylinder(8, 5).edges('>Z').lineTo(1, 1)", "selected edge")):
+            ("cq.Workplane().cylinder(8, 5).edges('>Z').lineTo(1, 1)", "selected edge"),
+            # Blind check of loop/twin-edges: a bore cut again by a coaxial tool of one radius keeps the first
+            # seam in OCCT (or splits the face); a two-sided cut of a circle fuses two such halves.
+            (box + ".faces('>Z').workplane().circle(2).cutThruAll().faces('>Z').workplane().hole(4)"
+             ".edges('|Z')", "coaxial cylinders"),
+            (box + ".faces('>Z').workplane().hole(4).cut(cq.Workplane().cylinder(20, 2)).edges()",
+             "coaxial cylinders"),
+            (box + ".faces('>Z').workplane().hole(4, 4).faces('>Z').workplane().circle(2).cutThruAll()"
+             ".edges()", "coaxial cylinders"),
+            (box + ".faces('>Z').workplane(offset=-3).circle(2).cutBlind(4, both=True).edges()",
+             "coaxial cylinders"),
+            ("cq.Workplane().cylinder(4, 2, centered=(True, True, False)).union(cq.Workplane()"
+             ".workplane(offset=4).cylinder(4, 2, centered=(True, True, False))).edges()", "coaxial cylinders")):
         refused("result = " + code, what)
 
     # The selection signature is the same at every level (analytic centres, sorted).

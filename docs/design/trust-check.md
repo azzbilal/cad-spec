@@ -1588,16 +1588,23 @@ until steps B and C.
 - Selectors as CadQuery: `>A`, `<A` on centres (`_cluster_pick`, its guard included), `|A` and `#A` on LINE
   edges only (BaseDirSelector skips circles), no selector, and `"S1 or S2"` (union). `shim_coverage` accepts
   "or" for `edges` only. The result refuses positional picks (OCCT's edge order is not reproduced).
-- Refused: an edge between two curved faces, a plane-cylinder boundary that is not a full circle across the
-  axis (tilted bores, arcs, part cylinders), a cylinder face that is not a band, a seam whose position is not
-  known (two coaxial cylinders with different seams merged into one twin face), a chain through a vertex
-  where a third face meets, `+A`, `-A`, a bare axis and any other syntax, and `vertices()`, `workplane()` and
-  2D calls on selected edges.
+- Refused: an edge between two curved faces; a plane-cylinder boundary that is not a full circle across the
+  axis (tilted bores, arcs, part cylinders) or strays off the circle; a closed or branching boundary between
+  two faces; a cylinder face that is not a band; a seam whose position is not known (two coaxial cylinders
+  with different seams merged into one twin face); any cylinder face once a boolean of the program has met
+  two coaxial cylinders of one radius (a bore cut again, a stack, `cutBlind(both=True)` of a circle: blind
+  check of loop/twin-edges, OCCT keeps the first seam or splits the face, and the mesh keeps only the last
+  tool's tag); a chain through a vertex where a third face meets; a mesh that is not two-manifold; a face
+  without its solid; `+A`, `-A`, a bare axis and any other syntax (also in `shim_coverage`); and
+  `vertices()`, `workplane()` and 2D calls on selected edges.
 - Found while measuring, fixed here: OCCT keeps the two half cylinders of `circle().extrude(d, both=True)` as
-  two faces through every later operation measured (translate, union, cut, cutBlind); the twin merged them (3
-  faces against OCCT's 4, `faces(">X")` 3 against 4). The second half's cylinder tag now never merges.
-  Still open: `cylinder()` stacked on an opposed `cylinder(direct=-Z)` is 2 faces in OCCT and 1 in the twin
-  (its edges are refused; its faces are not).
+  two faces through every later operation measured on the extruded solid (translate, union, cut, cutBlind
+  into it); the twin merged them (3 faces against OCCT's 4, `faces(">X")` 3 against 4). The second half's
+  cylinder tag now never merges. A two-sided cut (`cutBlind(both=True)`) is not covered by this: OCCT merges
+  the halves on some workplanes and not on others, so its edges are refused (above).
+  Still open, faces only (edges refused): `cylinder()` stacked on an opposed `cylinder(direct=-Z)` is 2
+  faces in OCCT and 1 in the twin; on main already, a counterbore of two `hole()` calls (OCCT 9, twin 10),
+  a hole on a tilted face (7 against 34), a boss with a hole (9 against 10 at 64 and 1024 segments).
 
 ## Appendix: raw probe output (copied before the probes were deleted)
 

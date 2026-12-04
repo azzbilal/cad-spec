@@ -59,6 +59,10 @@ CLOSE_SLACK = 1e-12
 LOG: list[dict[str, Any]] = []
 REFUSED: list[str] = []
 SELECTIONS: list[str] = []  # a signature of every selection, compared across levels by the caller
+# Set when a boolean meets two coaxial cylinders of one radius (a bore cut again, a stack, a two-sided cut):
+# OCCT keeps the first seam, or splits the face, and the twin cannot tell which (blind check of
+# loop/twin-edges), so edges() of any cylinder face is refused for the rest of the program.
+_SEAM_UNSURE: list[bool] = [False]
 _FACE_IDS = [0]
 _SURFACES: dict[int, tuple[Any, ...]] = {}  # face id -> surface in the primitive's local frame
 _MAX_R = [0.0]          # largest circle radius meshed in this run (mm); set_level resets it
@@ -79,6 +83,7 @@ def set_level(n: int) -> None:
     LOG.clear()
     REFUSED.clear()
     SELECTIONS.clear()
+    _SEAM_UNSURE[0] = False
     _SURFACES.clear()
     _GROUPS.clear()
     _MAX_R[0] = 0.0
@@ -752,6 +757,7 @@ class Solid(Shape):
             _refuse_merged_contact([*a_parts, *(p for t in tools for p in t.parts)])
             a = a_parts[0] if len(a_parts) == 1 else m3.Manifold.batch_boolean(a_parts, m3.OpType.Add)
         tool_parts = [p for t in tools for p in t.parts]
+        _note_coaxial([[a], tool_parts])
         if kind == "fuse":
             r = m3.Manifold.batch_boolean([a, *tool_parts], m3.OpType.Add)
         elif kind == "cut":
@@ -841,6 +847,35 @@ def _world_surface(fid: int, t: np.ndarray, tri_normal: np.ndarray) -> tuple[Any
     if axis[np.argmax(np.abs(axis))] < 0:
         axis = -axis
     return ("cylinder", axis, c, float(s[3]), _unit(rot @ s[4]), s[5])
+
+
+def _world_cylinders(m: Any) -> list[tuple[Any, ...]]:
+    """World cylinder surfaces of every tagged run of `m` (`_world_surface`), whether or not they still
+    show as a face."""
+    mesh = m.to_mesh64()
+    fid = np.array(mesh.face_id, dtype=np.int64)
+    if not len(fid):
+        return []
+    run_index = np.array(mesh.run_index, dtype=np.int64) // 3
+    transforms = np.array(mesh.run_transform, dtype=np.float64)
+    run_of = np.searchsorted(run_index, np.arange(len(fid)), side="right") - 1
+    out = []
+    for r, f in {(int(a), int(b)) for a, b in zip(run_of, fid, strict=True)}:
+        if _SURFACES.get(f, ("",))[0] == "cylinder":
+            out.append(_world_surface(f, transforms[r], np.zeros(3)))
+    return out
+
+
+def _note_coaxial(operands: list[list[Any]]) -> None:
+    """Sets `_SEAM_UNSURE` when two operands of one boolean carry cylinders on one axis line and radius."""
+    cyl = [_world_cylinders(m) for group in operands for m in group]
+    flat = [(i, s) for i, ss in enumerate(cyl) for s in ss]
+    for x, (i, a) in enumerate(flat):
+        for j, b in flat[x + 1:]:
+            if (i != j and np.linalg.norm(a[1] - b[1]) < 1e-9 and np.linalg.norm(a[2] - b[2]) < PLANE_TOL
+                    and abs(a[3] - b[3]) < PLANE_TOL):
+                _SEAM_UNSURE[0] = True
+                return
 
 
 def _same_surface(a: tuple[Any, ...], b: tuple[Any, ...]) -> bool:
@@ -1016,6 +1051,8 @@ def _edges_of(m: Any) -> list[SolidEdge]:
     for f in faces:
         if f.kind != "cylinder":
             continue
+        if _SEAM_UNSURE[0]:
+            raise NotSupported("a cylinder face after a boolean of two coaxial cylinders of one radius (seam unknown)")
         cs = rims.get(f.index, [])
         if len(cs) != 2:
             raise NotSupported("a cylinder face that is not a band between two full circles")
@@ -1792,6 +1829,7 @@ class Workplane:
         lo, hi = np.array(m.bounding_box()[:3]), np.array(m.bounding_box()[3:])
         reach = float(np.linalg.norm(hi - lo)) + float(np.linalg.norm(plane.origin - (lo + hi) / 2)) + 1.0
         tool = _placed(_prism(loops, -reach, reach, SEGMENTS), plane, plane.origin)
+        _note_coaxial([[m], [tool]])
         r = m - tool
         LOG.append({"kind": "dprism", "va": solid.Volume(), "vr": r.volume(), "solids": _solid_count([r])})
         groups = _weld_groups(r)
