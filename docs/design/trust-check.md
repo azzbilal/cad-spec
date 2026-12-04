@@ -1572,6 +1572,33 @@ Open:
 - The image built from main 3500ee7 holds the old twin; after this merges the image is rebuilt before any
   run (`container_setup` refuses a differing decision code).
 
+### 9.15 Twin edges and edge selectors, step A of chamfer and fillet (4 December 2026)
+
+`Workplane.edges(selector)` and `Solid.Edges()` (`cq_shim._edges_of`, `_select_edges`), step A of
+`docs/design/twin-chamfer-fillet.md`. Nothing consumes the edges yet: `chamfer` and `fillet` stay refused
+until steps B and C.
+
+- Edges: the mesh boundary between two twin faces, one edge per connected chain. Two plane faces give a
+  straight segment (centre: its midpoint). A plane face perpendicular to a cylinder's axis gives a full
+  circle (centre: where the axis meets the plane, analytic, the same at every level). A cylinder face bounded
+  by exactly two such circles gets OCCT's seam, a segment along the axis at r along its seam direction: the
+  gp_Ax2 x direction of the construction axis, carried on the cylinder tag (`circle()` local +X, `hole()`
+  local -X, `cylinder(direct)` as `_ax3_xdir`). Measured against OCCT 7.9.3 on 11 own parts: counts, every
+  selector count and every seam position agree.
+- Selectors as CadQuery: `>A`, `<A` on centres (`_cluster_pick`, its guard included), `|A` and `#A` on LINE
+  edges only (BaseDirSelector skips circles), no selector, and `"S1 or S2"` (union). `shim_coverage` accepts
+  "or" for `edges` only. The result refuses positional picks (OCCT's edge order is not reproduced).
+- Refused: an edge between two curved faces, a plane-cylinder boundary that is not a full circle across the
+  axis (tilted bores, arcs, part cylinders), a cylinder face that is not a band, a seam whose position is not
+  known (two coaxial cylinders with different seams merged into one twin face), a chain through a vertex
+  where a third face meets, `+A`, `-A`, a bare axis and any other syntax, and `vertices()`, `workplane()` and
+  2D calls on selected edges.
+- Found while measuring, fixed here: OCCT keeps the two half cylinders of `circle().extrude(d, both=True)` as
+  two faces through every later operation measured (translate, union, cut, cutBlind); the twin merged them (3
+  faces against OCCT's 4, `faces(">X")` 3 against 4). The second half's cylinder tag now never merges.
+  Still open: `cylinder()` stacked on an opposed `cylinder(direct=-Z)` is 2 faces in OCCT and 1 in the twin
+  (its edges are refused; its faces are not).
+
 ## Appendix: raw probe output (copied before the probes were deleted)
 
 Boolean probes (`probe_case.py`, one process per case; `done` from
