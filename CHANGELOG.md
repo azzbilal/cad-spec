@@ -5,6 +5,13 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### Twin edges and edge selectors, step A of chamfer and fillet (`scripts/`; no package or scorer change)
+- `cq_shim` now has `edges(selector)` and `Solid.Edges()`: segments between plane faces, full circles where
+  a plane crosses a cylinder, and OCCT's seam on every full cylinder face (where its construction puts it).
+  Selectors `>A`, `<A`, `|A`, `#A` and `"S1 or S2"`; `shim_coverage` accepts "or" for `edges`. Chamfer
+  and fillet stay refused (steps B and C). The two halves of a circle `extrude(both=True)` stay two faces,
+  as in OCCT. Design note: measurements and Bilal's answers appended. Trust-check section 9.15.
+
 ### Twin coverage: cylinder, polygon, polyline, lineTo (`scripts/`; no package or scorer change; nothing run on BenchCAD)
 - `cq_shim` now mirrors `Workplane.cylinder`, `polygon`, `polyline` and `lineTo`, the commonest shim
   refusals of the BenchCAD walk after chamfer and fillet (299, 42, 116 and 87 of the first 2,000

@@ -136,7 +136,7 @@ def test_union_blind_hole_and_stack() -> None:
 
 
 def test_refusals() -> None:
-    for code, what in (('result = cq.Workplane().box(20, 20, 5).edges("|Z").fillet(2)', "edges"),
+    for code, what in (('result = cq.Workplane().box(20, 20, 5).edges("|Z").fillet(2)', "Workplane.fillet"),
                        ('result = cq.Workplane().box(20, 20, 5).faces(">Z").shell(1)', "Workplane.shell"),
                        ('result = cq.Sketch()', "cadquery.Sketch"),
                        ('result = cq.Workplane().box(9, 9, 9).faces(">Z[1]")', "face selector"),
@@ -615,12 +615,101 @@ def test_line_outlines() -> None:
     refused("result = cq.Workplane().polyline([(0, 0), (10, 0)]).vertices()", "vertices of a face, solid or edge")
 
 
+def test_edges() -> None:
+    """Step A of docs/design/twin-chamfer-fillet.md: edges and edge selectors. Truth by construction: a box's 12
+    edges and their midpoints; circle centres where the axis meets the plane; a seam (OCCT's line edge of every
+    full cylinder face) at r along the gp_Ax2 x direction of the construction axis: +X for circle() and for
+    cylinder() along +Z, -X for hole() (bore along -Z: zero the smallest component, (c, 0, -a) = (-1, 0, 0)),
+    +Z for cylinder(direct=+X) ((-c, 0, a) = (0, 0, 1)). OCCT 7.9.3 gave the same on 4 December 2026."""
+
+    def centres(wp: Any) -> list[tuple[str, float, float, float]]:
+        return sorted((e.geomType(), *(round(float(c), 9) + 0.0 for c in e.centre)) for e in wp.vals())
+
+    box = "cq.Workplane().box(20, 12, 6)"
+    res, _ = run("result = " + box)
+    wp = cq.Workplane().add(res.val())
+    check("box: 12 edges", wp.edges().size() == 12, wp.edges().size())
+    check("box >Z: 4 top midpoints", centres(wp.edges(">Z")) == sorted(
+        [("LINE", 0.0, 6.0, 3.0), ("LINE", 0.0, -6.0, 3.0), ("LINE", 10.0, 0.0, 3.0), ("LINE", -10.0, 0.0, 3.0)]),
+        centres(wp.edges(">Z")))
+    check("box |Z: 4 verticals", centres(wp.edges("|Z")) == sorted(
+        ("LINE", x, y, 0.0) for x in (10.0, -10.0) for y in (6.0, -6.0)), centres(wp.edges("|Z")))
+    sizes = {s: wp.edges(s).size() for s in ("<Z", "#Z", ">Z or <Z", " >Z  or <X ")}
+    check("box <Z 4, #Z 8, >Z or <Z 8, >Z or <X 7 (one shared edge)",
+          sizes == {"<Z": 4, "#Z": 8, ">Z or <Z": 8, " >Z  or <X ": 7}, sizes)
+    side = cq.Workplane().add(res.val()).faces("#Z").edges().size()
+    check("faces(#Z).edges(): 16 incidences, 12 distinct", side == 12, side)
+    check("faces(>Z).edges(): 4", cq.Workplane().add(res.val()).faces(">Z").edges().size() == 4)
+
+    res, _ = run("result = cq.Workplane().cylinder(8, 5)")
+    wp = cq.Workplane().add(res.val())
+    check("cylinder: 2 circles and the seam at +X", centres(wp.edges()) == [
+        ("CIRCLE", 0.0, 0.0, -4.0), ("CIRCLE", 0.0, 0.0, 4.0), ("LINE", 5.0, 0.0, 0.0)], centres(wp.edges()))
+    check("cylinder |Z and >X: the seam; #Z: none", centres(wp.edges("|Z")) == centres(wp.edges(">X"))
+          == [("LINE", 5.0, 0.0, 0.0)] and wp.edges("#Z").size() == 0)
+    res, _ = run("result = cq.Workplane().cylinder(8, 5, direct=(1, 0, 0))")
+    got = centres(cq.Workplane().add(res.val()).edges(">Z"))
+    check("cylinder direct +X: >Z is the seam alone, at (0, 0, 5)", got == [("LINE", 0.0, 0.0, 5.0)], got)
+
+    for label, code, seam, top in (
+            ("hole", box + ".faces('>Z').workplane().hole(4)", (-2.0, 0.0, 0.0), (0.0, 0.0, 3.0)),
+            ("offset hole", box + ".faces('>Z').workplane().center(3, 2).hole(4)", (1.0, 2.0, 0.0), (3.0, 2.0, 3.0)),
+            ("circle cutThruAll", box + ".faces('>Z').workplane().circle(2).cutThruAll()", (2.0, 0.0, 0.0),
+             (0.0, 0.0, 3.0))):
+        res, _ = run("result = " + code)
+        wp = cq.Workplane().add(res.val())
+        seams = [c for c in centres(wp.edges("|Z")) if abs(abs(c[1]) - 10.0) > 1e-9]
+        check(f"{label}: 15 edges, |Z 5, seam at {seam}", wp.edges().size() == 15 and wp.edges("|Z").size() == 5
+              and seams == [("LINE", *seam)], (wp.edges().size(), seams))
+        check(f"{label}: >Z is 4 lines and the rim at {top}", ("CIRCLE", *top) in centres(wp.edges(">Z"))
+              and wp.edges(">Z").size() == 5, centres(wp.edges(">Z")))
+    # On >X the workplane's x direction is Z x X = +Y, so the hole's seam is at local -X = -Y.
+    res, _ = run("result = " + box + ".faces('>X').workplane().hole(4)")
+    wp = cq.Workplane().add(res.val())
+    check("hole on >X: seam at (0, -2, 0), >X 5, #Z 9", ("LINE", 0.0, -2.0, 0.0) in centres(wp.edges("#Z"))
+          and wp.edges(">X").size() == 5 and wp.edges("#Z").size() == 9, centres(wp.edges("#Z")))
+
+    # Selector key boundary (CTX_TOL 1e-4, guard 1e-6): a second box whose top is d higher.
+    two = "result = cq.Workplane().box(4, 4, 6).union(cq.Workplane().box(4, 4, 6).translate((10, 0, {d})))"
+    for d, want in ((1e-4 - 2e-6, 8), (1e-4 + 2e-6, 4)):
+        res, _ = run(two.format(d=d))
+        n = cq.Workplane().add(res.val()).edges(">Z").size()
+        check(f"edge cluster, top step {d}: {want}", n == want, n)
+    refused(two.format(d=1e-4) + ".edges('>Z')", "cluster boundary")
+
+    # Refusals. extrude(both=True) of a circle: OCCT keeps two half cylinders (4 faces, measured); the twin
+    # keeps them apart too, and their shared circle is an edge between curved faces.
+    res, _ = run("result = cq.Workplane().circle(2).extrude(3, both=True)")
+    check("extrude(both) circle: 4 faces as OCCT", len(res.val().Faces()) == 4, len(res.val().Faces()))
+    for code, what in (
+            ("cq.Workplane().circle(2).extrude(3, both=True).edges()", "two curved faces"),
+            ("cq.Workplane().cylinder(20, 5).cut(cq.Workplane('YZ').cylinder(20, 2)).edges()", "two curved faces"),
+            (box + ".cut(cq.Workplane().transformed(rotate=(30, 0, 0)).cylinder(30, 2)).edges()", "full circle"),
+            (box + ".cut(cq.Workplane().center(10, 0).cylinder(10, 3)).edges()", "full circle"),
+            ("cq.Workplane().cylinder(4, 2, centered=(True, True, False)).union(cq.Workplane().cylinder(4, 2, "
+             "direct=(0, 0, -1), centered=(True, True, False))).edges()", "seam position"),
+            (box + ".edges('+Z')", "edge selector"), (box + ".edges('Z')", "edge selector"),
+            (box + ".edges('>Z and |X')", "edge selector"), (box + ".edges('>Z').val()", "positional pick"),
+            (box + ".edges('>Z').vertices()", "vertices of"), (box + ".edges('>Z').workplane()", "selected edges"),
+            ("cq.Workplane().cylinder(8, 5).edges('>Z').lineTo(1, 1)", "selected edge")):
+        refused("result = " + code, what)
+
+    # The selection signature is the same at every level (analytic centres, sorted).
+    sigs = []
+    for n in (64, 1024):
+        cq.set_level(n)
+        ns: dict[str, Any] = {"cq": cq}
+        exec("r = " + box + ".faces('>Z').workplane().hole(4).edges('>Z or |Z')", ns)
+        sigs.append([s for s in cq.SELECTIONS if s.startswith("edges(")])
+    check("edge selection signature: same at 64 and 1024 segments", sigs[0] == sigs[1] and len(sigs[0]) == 1, sigs)
+
+
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
               test_unfused_stacks, test_overlap_hidden_by_facets, test_unordered_positional_picks,
               test_vertices_far_from_origin, test_exact_profile_coordinates, test_face_contact_weld,
-              test_cylinder, test_polygon, test_line_outlines):
+              test_cylinder, test_polygon, test_line_outlines, test_edges):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run

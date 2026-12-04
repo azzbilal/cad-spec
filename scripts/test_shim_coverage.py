@@ -70,6 +70,11 @@ def test_classify() -> None:
           s.classify(SELECTOR_OBJECT, api))
     tier, why = s.classify(COMPOUND_SELECTOR, api)
     check("compound selector string refused", tier == "refused" and "faces with a non-axis selector" in why, why)
+    # Twin step A: edges() takes "S1 or S2"; faces() still does not; "and" stays refused for both.
+    for code, want in (('result = cq.Workplane().box(2, 2, 2).edges(">Z or <Z")', "planar selectors"),
+                       ('result = cq.Workplane().box(2, 2, 2).faces(">Z or <Z")', "refused"),
+                       ('result = cq.Workplane().box(2, 2, 2).edges(">Z and |X")', "refused")):
+        check(f"classifier: {code}", s.classify(code, api)[0] == want, s.classify(code, api))
     check("OCP import refused", s.classify(OCP_IMPORT, api) == ("refused", ["imports OCP.BRepPrimAPI"]),
           s.classify(OCP_IMPORT, api))
     check("syntax error refused", s.classify("result = (", api) == ("refused", ["does not parse"]))

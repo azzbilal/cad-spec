@@ -50,6 +50,8 @@ PLANAR = frozenset({
 })
 IGNORED = frozenset({"export", "exportStep", "exportStl", "exportSvg", "show_object", "toSvg", "toString"})
 SIMPLE_SELECTOR = re.compile(r"^\s*[<>|#+-]?\s*[XYZ]\s*$")
+# edges() also takes "S1 or S2 ..." of axis selectors (cq_shim._select_edges, twin step A).
+EDGE_SELECTOR = re.compile(r"^\s*[<>|#+-]?\s*[XYZ](\s+or\s+[<>|#+-]?\s*[XYZ])*\s*$")
 SELECTING = ("faces", "edges", "vertices")
 TIERS = ("core", "planar selectors", "refused")
 
@@ -92,7 +94,7 @@ def classify(code: str, api: frozenset[str]) -> tuple[str, list[str]]:
         if name in PLANAR:
             if name in SELECTING and node.args and not (
                     isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)
-                    and SIMPLE_SELECTOR.match(node.args[0].value)):
+                    and (EDGE_SELECTOR if name == "edges" else SIMPLE_SELECTOR).match(node.args[0].value)):
                 refused.append(f"{name} with a non-axis selector")
             else:
                 planar.append(name)

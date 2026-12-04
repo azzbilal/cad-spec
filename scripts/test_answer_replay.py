@@ -328,7 +328,7 @@ def test_end_to_end() -> None:
     check("plate paired one cut", rows[0].get("calls") == 1, rows[0])
     check("syntax error is a program failure (amendment, 3 Dec, third part)", got[1] == "program failed",
           rows[1])
-    check("fillet is refused by the shim", got[2] == "refused" and "edges" in rows[2]["why"], rows[2])
+    check("fillet is refused by the shim", got[2] == "refused" and "fillet" in rows[2]["why"], rows[2])
     text = ar.render(rows, progs, "test", ar.Counter())
     check("report LF only", "\r" not in text)
     check("report has no em dash", chr(0x2014) not in text)
