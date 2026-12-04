@@ -262,36 +262,43 @@ def _close_slack(*points: np.ndarray) -> float:
     coordinate's round trip through a plane (a few ulp of the largest coordinate; blind check of
     loop/twin-coverage: on a turned plane 1e4 mm out the trip alone exceeds 1e-12 mm)."""
     scale = max(float(np.abs(p).max()) for p in points)
-    return CLOSE_SLACK + 2.0 ** -50 * scale
+    # Capped at WELD_GAP (Codex review r2): far from the origin the trip could otherwise reach the range where
+    # OCCT leaves a wire open (it closed 2e-7 mm and built an invalid solid at 5e-7 mm); refuse there instead.
+    return min(CLOSE_SLACK + 2.0 ** -50 * scale, WELD_GAP)
 
 
 def _refuse_self_contact(xy: np.ndarray) -> None:
     """A line outline must be a simple polygon: two segments that are not neighbours may not cross, touch or
-    come within REFUSE_GAP (Codex review of loop/twin-coverage: an outline touching itself at an input vertex
-    gives OCCT an invalid solid while the mesh stays valid, and `_exact_points` sees no new vertex)."""
+    come within REFUSE_GAP; for a triangle, no vertex within REFUSE_GAP of the opposite side (Codex review of
+    loop/twin-coverage: an outline touching itself at an input vertex gives OCCT an invalid solid while the
+    mesh stays valid, and `_exact_points` sees no new vertex). Rows are taken in batches of about 2e6 pairs."""
     k = len(xy)
-    if k < 4:
+    if k < 3:
         return
-    a, b = xy, np.roll(xy, -1, axis=0)
+    a = xy
+    b = np.roll(xy, -1, axis=0)
     d = b - a
     ln2 = (d * d).sum(axis=1)
-    i, j = np.meshgrid(np.arange(k), np.arange(k), indexing="ij")
-    # vertex i against segment j, unless j starts or ends at i
-    vs = (j != i) & (j != (i - 1) % k)
-    t = np.clip(((xy[:, None, :] - a[None]) * d[None]).sum(-1) / ln2[None], 0.0, 1.0)
-    dist = np.linalg.norm(xy[:, None, :] - (a[None] + t[..., None] * d[None]), axis=-1)
-    if (dist[vs] <= REFUSE_GAP).any():
-        raise NotSupported("an outline that touches itself (segments within 1e-6 mm)")
-    # proper crossings of segments i and j that are not neighbours
-    ss = (j > i + 1) & ~((i == 0) & (j == k - 1))
+    j = np.arange(k)
 
     def orient(p: np.ndarray, q: np.ndarray, r: np.ndarray) -> np.ndarray:
         return (q[..., 0] - p[..., 0]) * (r[..., 1] - p[..., 1]) - (q[..., 1] - p[..., 1]) * (r[..., 0] - p[..., 0])
 
-    ai, bi, aj, bj = a[i], b[i], a[j], b[j]
-    crossing = (orient(ai, bi, aj) * orient(ai, bi, bj) < 0) & (orient(aj, bj, ai) * orient(aj, bj, bi) < 0)
-    if (crossing & ss).any():
-        raise NotSupported("an outline that crosses itself")
+    step = max(1, 2_000_000 // k)
+    for s in range(0, k, step):
+        i = np.arange(s, min(k, s + step))[:, None]
+        p = xy[i[:, 0]]
+        # vertex i against segment j, unless j starts or ends at i
+        t = np.clip(((p[:, None, :] - a[None]) * d[None]).sum(-1) / ln2[None], 0.0, 1.0)
+        dist = np.linalg.norm(p[:, None, :] - (a[None] + t[..., None] * d[None]), axis=-1)
+        if (dist[(j[None] != i) & (j[None] != (i - 1) % k)] <= REFUSE_GAP).any():
+            raise NotSupported("an outline that touches itself (segments within 1e-6 mm)")
+        # proper crossings of segments i and j that are not neighbours
+        ai, bi = a[i[:, 0]][:, None, :], b[i[:, 0]][:, None, :]
+        aj, bj = a[None], b[None]
+        crossing = (orient(ai, bi, aj) * orient(ai, bi, bj) < 0) & (orient(aj, bj, ai) * orient(aj, bj, bi) < 0)
+        if (crossing & (j[None] > i + 1) & ~((i == 0) & (j[None] == k - 1))).any():
+            raise NotSupported("an outline that crosses itself")
 
 
 def _project_to_plane(p: np.ndarray, origin: np.ndarray, normal: np.ndarray) -> np.ndarray:
@@ -1342,12 +1349,14 @@ class Workplane:
             # Measured 4 Dec 2026 (Codex review of loop/twin-coverage): OCCT merges sides of 3e-8 mm (100 become 25).
             raise NotSupported("polygon sides at most 1e-6 mm long (OCCT merges them)")
         pts = []
-        for i in range(int(nSides)):
+        for i in range(nSides + 1):
             o = angle * i
             if circumscribed:
                 o += angle / 2.0
             pts.append((radius * math.cos(o), radius * math.sin(o)))
-        return self._wires(Loop("poly", pts), bool(forConstruction))
+        if math.dist(pts[0], pts[-1]) > WELD_GAP:  # Codex review r2: polygon(6, 1e9) leaves OCCT's wire open
+            raise NotSupported("a polygon whose seam OCCT may leave open (last point off the first)")
+        return self._wires(Loop("poly", pts[:-1]), bool(forConstruction))
 
     # -- line outlines (pending edges, closed into a wire by close() or wire()) ---------------
     def _find_from_point(self, local: bool) -> np.ndarray:
@@ -1427,16 +1436,21 @@ class Workplane:
         if not self.ctx.edges:
             return self
         edges, self.ctx.edges = self.ctx.edges, []
-        slack = _close_slack(*(e.a for e in edges), *(e.b for e in edges))
+        slack = _close_slack(*(e.a for e in edges), *(e.b for e in edges), self.plane.origin)
+        gap = 0.0  # every joint's gap, the closing one included (Codex review r2: internal joints bias too)
         for e, f in itertools.pairwise(edges):
-            if float(np.linalg.norm(e.b - f.a)) > slack:
+            g = float(np.linalg.norm(e.b - f.a))
+            if g > slack:
                 raise NotSupported("edges that do not follow each other in one chain")
-        gap = float(np.linalg.norm(edges[-1].b - edges[0].a))
-        if gap > slack:
+            gap += g
+        g = float(np.linalg.norm(edges[-1].b - edges[0].a))
+        if g > slack:
             raise NotSupported("an open wire")
-        local = [self.plane.to_local(e.a) for e in edges]
-        if any(abs(p[2]) > 1e-9 for p in local):
+        gap += g
+        local = [self.plane.to_local(e.a) for e in edges] + [self.plane.to_local(e.b) for e in edges]
+        if any(abs(p[2]) > slack for p in local):  # beyond round-off: real 3D geometry (Codex review r2)
             raise NotSupported("wire off the workplane")
+        local = local[:len(edges)]
         xy = np.array([p[:2] for p in local], dtype=float)
         _refuse_self_contact(xy)
         if gap > 0.0:
@@ -1447,7 +1461,7 @@ class Workplane:
             perimeter = float(np.linalg.norm(nxt - xy, axis=1).sum())
             area = 0.5 * abs(float((xy[:, 0] * nxt[:, 1] - nxt[:, 0] * xy[:, 1]).sum()))
             if gap * perimeter > FILL_SHARE * area:
-                raise NotSupported("a closure gap whose volume bias could reach the tolerance (a thin outline)")
+                raise NotSupported("gaps in an outline whose volume bias could reach the tolerance (a thin outline)")
         w = Wire(self.plane.copy(), Loop("poly", [(float(p[0]), float(p[1])) for p in xy]),
                  bool(forConstruction))
         if not forConstruction:

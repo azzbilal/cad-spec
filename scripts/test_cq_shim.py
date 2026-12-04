@@ -507,6 +507,9 @@ def test_polygon() -> None:
     # Side length (Codex review): OCCT merges sides of 3e-8 mm. polygon(100, 1e-6) refused; a hexagon with
     # sides of 1.1e-6 mm (d = 2.2e-6) builds, area 3 r^2 sin 60.
     refused("result = cq.Workplane().polygon(100, 1e-6).extrude(1)", "polygon sides at most 1e-6")
+    # CadQuery's last point (i = n) lands r x (cos 2 pi - 1, sin 2 pi) from the first: about 2.4e-16 r, so
+    # 1.2e-7 mm at d = 1e9, where OCCT leaves the wire open (Codex review r2): refused.
+    refused("result = cq.Workplane().polygon(6, 1e9).extrude(3)", "seam")
     res, _ = run("result = cq.Workplane().polygon(6, 2.2e-6).extrude(1)")
     check("hexagon with 1.1e-6 sides", close(volume(res), hexagon(2.2e-6), 1e-9), (volume(res), hexagon(2.2e-6)))
 
@@ -559,7 +562,21 @@ def test_line_outlines() -> None:
     # A thin outline (Codex review): 10 x 2e-6, closing 5e-13 short. Inside CLOSE_SLACK, but the bias
     # (about 0.05 x gap x perimeter x height) beats 1e-9 x volume: refused. The same gap on 10 x 4 is closed.
     refused("result = cq.Workplane().polyline([(0, 0), (10, 0), (10, 2e-6), (0, 2e-6), (0, 5e-13)]).close()"
-            ".extrude(3)", "closure gap whose volume bias")
+            ".extrude(3)", "volume bias")
+    # Codex review r2. An internal joint 5e-13 apart on the same thin outline: refused by the same budget.
+    refused("result = cq.Workplane().polyline([(0, 0), (10, 0)]).moveTo(10, 5e-13).lineTo(10, 2e-6)"
+            ".lineTo(0, 2e-6).close().extrude(3)", "volume bias", "internal joint")
+    # A triangle whose apex is 1e-7 from the opposite side: OCCT 6e-7 mm3, the mesh 1.5e-6: refused. A plain
+    # triangle (0, 0), (10, 0), (4, 3): area 15 by hand.
+    refused("result = cq.Workplane().polyline([(0, 0), (10, 0), (4, 1e-7)]).close().extrude(3)", "touches itself")
+    res, _ = run("result = cq.Workplane().polyline([(0, 0), (10, 0), (4, 3)]).close().extrude(3)")
+    check("triangle: 15 x 3", close(volume(res), 45.0, 1e-13), volume(res))
+    # Corners 7e-10 off the plane (real 3D input, not round-off): refused.
+    refused("result = cq.Workplane().polyline([(0, 0, 0), (10, 0, 7e-10), (10, 2e-6, 0), (0, 2e-6, 7e-10)])"
+            ".close().extrude(3)", "off the workplane")
+    # Far from the origin the slack stays capped at 1e-9: a 4.8e-7 gap 1e9 mm out is refused.
+    refused("result = cq.Workplane().transformed(offset=(1e9, 0, 0)).polyline([(0, 0), (1e5, 0), (1e5, 1e5),"
+            " (0, 1e5), (4.8e-7, 0)]).close().extrude(3)", "close() gap")
     res, _ = run("result = cq.Workplane().polyline([(0, 0), (10, 0), (10, 4), (0, 4), (0, 5e-13)]).close()"
                  ".extrude(3)")
     check("gap 5e-13 on 10 x 4: closed", close(volume(res), 120.0, 1e-12), volume(res))
