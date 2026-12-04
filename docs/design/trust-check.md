@@ -1531,6 +1531,39 @@ Each fix has a hand-built test whose expected value comes from construction and 
 - The next measurement (the unread programs past position 2,000) needs its own dated amendment before it
   runs; this section changes the twin, not any record.
 
+### 9.14 Twin coverage: cylinder, polygon, polyline, lineTo (4 December 2026)
+
+Bilal, 4 December 2026: after #53, the twin coverage fixes in order (cylinder, polyline, lineTo,
+polygon; chamfer and fillet after a design step), each with hand-built tests, merged before the next
+measurement. Branch `loop/twin-coverage`. In the first 2,000 programs of the walk these four were the only
+refusal reason of 299, 116, 87 and 42 programs (`docs/experiments/benchcad-replay-2000/README.md`); a fix
+lets them reach the comparison unless a later step refuses, so these are upper bounds. No BenchCAD program
+ran for this section. Fix check of #53 the same day, in containers, never held-out: the 17 false flags of
+the walk all agree on the image built from main 3500ee7.
+
+| Call | Mirror (CadQuery 2.8 source) | Refused | Hand-built test |
+|---|---|---|---|
+| `cylinder(h, r, direct, angle, centered, combine, clean)` | a circle prism (the side keeps its cylinder tag, so the facet-depth and curved-contact refusals apply) from offset z to z + h, offset (r if x not centred, r if y not centred, -h/2 if z centred) applied before the turn onto `direct` by Plane(normal=direct), one copy per stack point, combined as `box` | `angle` other than 360, `clean=False`, a height or radius not above 0 | volume A_n(r) h; centres for default, `centered=False`, `direct` +X ((0, 0, 2) by hand) and (1, 2, 3) (2 x + 2 y by hand, equal to OCCT's measured centre to 1e-12); a cylinder on a box top: one fuse, one solid; two copies by `rarray` |
+| `polygon(n, d, forConstruction, circumscribed)` | the n vertices with CadQuery's own arithmetic (angle x i); CadQuery passes n + 1 points, the last 1e-16 r from the first, which OCCT merges; sides are planes, so no level dependence | fewer than 3 sides | hexagon prisms at 64 and 1024 segments equal to 3 r^2 sin 60 x h (and to OCCT's 129.903810567666); circumscribed; two hexagonal holes cut through; 6 side faces, 2 caps |
+| `polyline`, `lineTo`, `line`, `hLine`, `vLine`, `hLineTo`, `vLineTo`, `close`, `wire` | pending edges and `firstPoint` as in CQContext; `close()` adds a closing segment when the gap is above 1e-6 (CadQuery's literal), then `wire()` makes one wire of every pending edge; extrude reads pending wires only, so an unclosed polyline gives CadQuery's "No pending wires present" | a `close()` gap from 1e-12 to 1e-6 mm; edges that are not one chain in order; a chain that does not close within 1e-12 mm; a point off the workplane; a segment at most 1e-6 mm; crossing outlines (as before) | an L outline (area 56 by hand) both ways round, with `+X`, `>X` and `#Z` on the clockwise one; a 10 x 4 x 3 prism by each call, on XZ and on a turned plane 1,000 mm out; a square cut through; the gap triplet 5e-13 closed, 2e-12, 5e-10, 9e-7 and 1e-6 refused, 2e-6 closed by a segment (120 - 6 g by the shoelace sum; OCCT 119.999988) |
+
+Measured on OCCT 7.9.3 with own parts (4 December 2026), the basis of the gap rule: a polyline 10 x 4
+rectangle extruded 3 whose last point is g from the first. CadQuery's `close()` adds no segment for g up to
+1e-6 and OCCT closes the wire within its vertex tolerance; the volume is 120 - 5 g from g = 5e-10 to 2e-7
+(the exact closed outline gives 120), and the solid is invalid at 5e-7 and 9e-7. A known one-sided bias
+(P27), so the band is refused rather than absorbed; within 1e-12 mm (a coordinate's round trip through a
+plane) the bias is about 5e-12 mm3. The x direction of Plane(normal=d) followed OCCT's gp_Ax3 rule on 12
+directions, then on 9 tie directions, which `_ax3_xdir` implements.
+
+Open:
+- The x direction was compared with OCCT on 21 directions (12, then 9 ties such as (1, 1, 1), (-2, 1, -2)
+  and (0, 1, -1)): all equal to 1e-15. Other directions rest on the rule.
+- A cylinder's facet phase follows its plane's x direction, so two cylinders with different `direct` are
+  meshed out of phase; where that matters the extrapolation over levels refuses (convergence ratio).
+- Arcs (`threePointArc`, 71 programs as the only reason) and `mirrorY` style outlines stay refused.
+- The image built from main 3500ee7 holds the old twin; after this merges the image is rebuilt before any
+  run (`container_setup` refuses a differing decision code).
+
 ## Appendix: raw probe output (copied before the probes were deleted)
 
 Boolean probes (`probe_case.py`, one process per case; `done` from

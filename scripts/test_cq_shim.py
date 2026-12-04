@@ -444,6 +444,11 @@ def test_cylinder() -> None:
     check("cylinder direct (1, 2, 3): centre 2 x + 2 y", near(centre(res), want, 1e-12), (centre(res), want))
     check("cylinder direct (1, 2, 3): hand value equals OCCT's",
           near(want, (-1.927248223318863, 1.9606003153401277, -0.6646508024537982), 1e-12), want)
+    # A tie, direct = (1, 1, 1): b is taken as the smallest, |a| > |c| fails, so x = (c, 0, -a) / |.| =
+    # (1, 0, -1) / sqrt(2) (OCCT 7.9.3 gives the same); the offset r x puts the axis through (sqrt 2, 0, -sqrt 2).
+    res, _ = run("result = cq.Workplane().cylinder(5, 2, direct=(1, 1, 1), centered=(False, True, True))")
+    check("cylinder direct (1, 1, 1): centre (sqrt 2, 0, -sqrt 2)",
+          near(centre(res), (math.sqrt(2), 0, -math.sqrt(2)), 1e-12), centre(res))
     # On a box top: base cap on the face z = 1, fused into one solid.
     res, log = run('result = cq.Workplane().box(10, 10, 2).faces(">Z").workplane()'
                    '.cylinder(4, 1.5, centered=(True, True, False))')

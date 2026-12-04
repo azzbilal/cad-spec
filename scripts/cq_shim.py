@@ -244,7 +244,8 @@ class Plane:
 def _ax3_xdir(normal: np.ndarray) -> np.ndarray:
     """The x direction OCCT's gp_Ax3(P, V) picks for a bare normal, as CadQuery's Plane(origin, None, normal)
     uses it: zero the smallest component of V (ties: y, then x, then z) and turn the other two by 90 degrees
-    in their plane (gp_Ax2 constructor). Checked against OCCT 7.9.3 on 12 directions (4 December 2026)."""
+    in their plane (gp_Ax2 constructor). Checked against OCCT 7.9.3 on 21 directions, 9 of them ties such as
+    (1, 1, 1) (4 December 2026)."""
     a, b, c = (float(t) for t in normal)
     aa, ba, ca = abs(a), abs(b), abs(c)
     if ba <= aa and ba <= ca:

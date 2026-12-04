@@ -5,6 +5,18 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### Twin coverage: cylinder, polygon, polyline, lineTo (`scripts/`; no package or scorer change; nothing run on BenchCAD)
+- `cq_shim` now mirrors `Workplane.cylinder`, `polygon`, `polyline` and `lineTo`, the commonest shim
+  refusals of the BenchCAD walk after chamfer and fillet (299, 42, 116 and 87 of the first 2,000
+  programs, as the only reason). Line outlines bring pending edges and `close()` / `wire()`, with `line`,
+  `hLine`, `vLine`, `hLineTo` and `vLineTo` as one-line companions on `lineTo`.
+- A cylinder along a `direct` other than +Z takes OCCT's gp_Ax3 x direction, so a non-centred offset lands
+  where CadQuery puts it. `angle` other than 360 is refused.
+- A `close()` gap from 1e-12 to 1e-6 mm is refused: CadQuery adds no closing segment there, and OCCT
+  closes the wire within its tolerance with a one-sided volume bias of about 5 x gap (measured on own
+  parts) and an invalid solid from 5e-7 mm. Open, broken or off-plane chains and segments at most 1e-6 mm
+  are refused. Trust-check section 9.14.
+
 ### BenchCAD walk cut to the first 2,000 programs (record amendment, fourth part; no code change)
 - `docs/experiments/benchcad-replay-sample.md`: Bilal's dated amendment of
   3 December 2026, committed while the walk ran and before it was stopped.
