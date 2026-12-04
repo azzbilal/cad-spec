@@ -401,11 +401,152 @@ def test_face_contact_weld() -> None:
     refused(stack, "overlap or touch", "touching unfused stack")
 
 
+def centre(result: Any) -> tuple[float, ...]:
+    s = [o for o in result.vals() if isinstance(o, cq.Solid)]
+    return tuple(float(c) for c in s[0].Center().v)
+
+
+def near(a: Any, b: Any, tol: float = 1e-9) -> bool:
+    return max(abs(float(x) - float(y)) for x, y in zip(a, b, strict=True)) <= tol
+
+
+def test_cylinder() -> None:
+    """Workplane.cylinder (BenchCAD walk: the commonest shim refusal). A cylinder at level n is the n-gon
+    prism A_n(r) h. CadQuery: makeCylinder(r, h, offset) with offset (r if x not centred, r if y not centred,
+    -h/2 if z centred), turned onto `direct` by Plane(normal=direct), whose x is gp_Ax3's choice."""
+    r, h = 2.0, 5.0
+    res, _ = run("result = cq.Workplane().cylinder(5, 2)")
+    check("cylinder: volume A_n(2) x 5", close(volume(res), area_n(r) * h), volume(res))
+    check("cylinder: centred on the origin", near(centre(res), (0, 0, 0)), centre(res))
+    faces = res.faces().vals()
+    check("cylinder: 3 faces (2 caps, 1 side)", sorted(f.kind for f in faces) == ["cylinder", "plane", "plane"],
+          [f.kind for f in faces])
+    top = res.faces(">Z").vals()
+    check("cylinder: >Z is the cap at z = 2.5", len(top) == 1 and abs(top[0].centre[2] - 2.5) < 1e-12, top)
+    res, _ = run("result = cq.Workplane().cylinder(5, 2, centered=False)")
+    check("cylinder centered=False: base at z = 0, axis at (2, 2)", near(centre(res), (2, 2, 2.5)), centre(res))
+    # direct = +X: gp_Ax3 x = (0, 0, 1), y = z x x = (0, -1, 0); the offset (r, 0, -h/2) becomes r x = (0, 0, 2).
+    res, _ = run("result = cq.Workplane().cylinder(5, 2, direct=(1, 0, 0), centered=(False, True, True))")
+    check("cylinder direct +X: centre (0, 0, 2)", near(centre(res), (0, 0, 2)), centre(res))
+    m = res.val().parts[0]
+    lo, hi = m.bounding_box()[:3], m.bounding_box()[3:]
+    check("cylinder direct +X: x from -2.5 to 2.5", abs(lo[0] + 2.5) < 1e-12 and abs(hi[0] - 2.5) < 1e-12,
+          (lo, hi))
+    check("cylinder direct +X: volume unchanged", close(volume(res), area_n(r) * h), volume(res))
+    # direct = (1, 2, 3): x = (0, 3, -2) / sqrt(13) (smallest component a), z = (1, 2, 3) / sqrt(14), y = z x x;
+    # centred in z only: the axis passes through 2 x + 2 y. OCCT 7.9.3 measured (-1.927248223318863,
+    # 1.9606003153401277, -0.6646508024537982) for the same call (4 December 2026).
+    x = (0.0, 3 / math.sqrt(13), -2 / math.sqrt(13))
+    z = (1 / math.sqrt(14), 2 / math.sqrt(14), 3 / math.sqrt(14))
+    y = (z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0])
+    want = tuple(2 * a + 2 * b for a, b in zip(x, y, strict=True))
+    res, _ = run("result = cq.Workplane().cylinder(5, 2, direct=(1, 2, 3), centered=(False, False, True))")
+    check("cylinder direct (1, 2, 3): centre 2 x + 2 y", near(centre(res), want, 1e-12), (centre(res), want))
+    check("cylinder direct (1, 2, 3): hand value equals OCCT's",
+          near(want, (-1.927248223318863, 1.9606003153401277, -0.6646508024537982), 1e-12), want)
+    # On a box top: base cap on the face z = 1, fused into one solid.
+    res, log = run('result = cq.Workplane().box(10, 10, 2).faces(">Z").workplane()'
+                   '.cylinder(4, 1.5, centered=(True, True, False))')
+    check("cylinder on a box: volume 200 + A_n(1.5) x 4", close(volume(res), 200 + area_n(1.5) * 4), volume(res))
+    check("cylinder on a box: one fuse, one solid", [e["kind"] for e in log] == ["fuse"] and log[0]["solids"] == 1,
+          log)
+    res, _ = run("result = cq.Workplane().rarray(5, 1, 2, 1).cylinder(2, 1)")
+    check("cylinders at two points: 2 x A_n(1) x 2", close(volume(res), 2 * area_n(1.0) * 2), volume(res))
+    for code, what in (("result = cq.Workplane().cylinder(5, 2, angle=180)", "cylinder(angle)"),
+                       ("result = cq.Workplane().cylinder(5, 2, clean=False)", "cylinder(clean=False)"),
+                       ("result = cq.Workplane().cylinder(0, 2)", "height or radius")):
+        refused(code, what)
+
+
+def hexagon(d: float, circumscribed: bool = False) -> float:
+    """Area of a regular hexagon whose vertices (sides when circumscribed) lie on the circle of diameter d."""
+    r = d / 2 / (math.cos(math.pi / 6) if circumscribed else 1.0)
+    return 3 * r * r * math.sin(math.pi / 3)
+
+
+def test_polygon() -> None:
+    """Workplane.polygon: planar sides, so the volume is the polygon prism at every level."""
+    for n in (64, 1024):
+        res, _ = run("result = cq.Workplane().polygon(6, 10).extrude(2)", n)
+        check(f"polygon(6, 10) x 2 at n={n}: 3 x 25 x sin(60) x 2", close(volume(res), hexagon(10) * 2, 1e-13),
+              volume(res))
+    check("hexagon formula equals OCCT's volume", close(hexagon(10) * 2, 129.903810567666, 1e-13))
+    res, _ = run("result = cq.Workplane().polygon(6, 10, circumscribed=True).extrude(2)")
+    check("polygon circumscribed: r = 5 / cos(30)", close(volume(res), hexagon(10, True) * 2, 1e-13), volume(res))
+    res, _ = run('result = cq.Workplane().box(40, 20, 3).faces(">Z").workplane()'
+                 '.pushPoints([(-10, 0), (10, 0)]).polygon(6, 6).cutThruAll()')
+    check("two hexagonal holes: 2400 - 2 x hex(6) x 3", close(volume(res), 2400 - 2 * hexagon(6) * 3), volume(res))
+    res, _ = run("result = cq.Workplane().polygon(6, 10).extrude(2)")
+    check("hexagon prism: 6 side faces (#Z), 2 caps (|Z)",
+          len(res.faces("#Z").vals()) == 6 and len(res.faces("|Z").vals()) == 2,
+          (len(res.faces("#Z").vals()), len(res.faces("|Z").vals())))
+    refused("result = cq.Workplane().polygon(2, 10).extrude(2)", "fewer than 3 sides")
+
+
+L_PTS = "[(0, 0), (10, 0), (10, 4), (4, 4), (4, 8), (0, 8)]"  # an L: 10 x 4 plus 4 x 4, area 56 (by hand)
+
+
+def test_line_outlines() -> None:
+    """polyline, lineTo, line, hLine, vLine, hLineTo, vLineTo, close (pending edges closed into a wire)."""
+    res, _ = run(f"result = cq.Workplane().polyline({L_PTS}).close().extrude(3)")
+    check("polyline L: 56 x 3", close(volume(res), 168.0, 1e-13), volume(res))
+    res, _ = run(f"result = cq.Workplane().polyline({L_PTS}[::-1]).close().extrude(3)")
+    check("polyline L clockwise: 56 x 3", close(volume(res), 168.0, 1e-13), volume(res))
+    px = res.faces("+X").vals()
+    check("clockwise L: +X picks the faces at x = 10 and x = 4",
+          sorted(round(float(f.centre[0]), 9) for f in px) == [4.0, 10.0], [f.centre for f in px])
+    check("clockwise L: >X is the face at x = 10", abs(res.faces(">X").vals()[0].centre[0] - 10) < 1e-12)
+    check("clockwise L: 6 side faces", len(res.faces("#Z").vals()) == 6, len(res.faces("#Z").vals()))
+    for code, case in (
+            ("cq.Workplane().moveTo(0, 0).lineTo(10, 0).lineTo(10, 4).lineTo(0, 4).close()", "lineTo"),
+            ("cq.Workplane().moveTo(1, 1).hLine(10).vLine(4).hLine(-10).close()", "hLine, vLine"),
+            ("cq.Workplane().moveTo(0, 0).hLineTo(10).vLineTo(4).hLineTo(0).close()", "hLineTo, vLineTo"),
+            ("cq.Workplane().moveTo(2, 3).line(10, 0).line(0, 4).line(-10, 0).close()", "line"),
+            ("cq.Workplane().polyline([(0, 0), (10, 0), (10, 4), (0, 4), (0, 0)]).close()", "closed polyline"),
+            ('cq.Workplane("XZ").polyline([(0, 0), (10, 0), (10, 4), (0, 4)]).close()', "XZ plane"),
+            ("cq.Workplane().transformed(rotate=(20, 30, 40), offset=(1e3, -7, 3))"
+             ".polyline([(0, 0), (10, 0), (10, 4), (0, 4)]).close()", "turned plane far out")):
+        res, _ = run(f"result = {code}.extrude(3)")
+        check(f"10 x 4 x 3 by {case}", close(volume(res), 120.0, 1e-12), volume(res))
+    res, _ = run('result = cq.Workplane().box(20, 20, 5).faces(">Z").workplane()'
+                 '.polyline([(-2, -2), (2, -2), (2, 2), (-2, 2)]).close().cutThruAll()')
+    check("polyline square cut through: 2000 - 16 x 5", close(volume(res), 1920.0, 1e-13), volume(res))
+    # The close() gap, last point at (g, 0): closed within CLOSE_SLACK (1e-12), refused up to CadQuery's 1e-6,
+    # a closing segment above it (area 40 - 2 g by the shoelace sum, so 120 - 6 g; OCCT: 119.999988 at 2e-6).
+    gap = "cq.Workplane().polyline([(0, 0), (10, 0), (10, 4), (0, 4), ({g}, 0)]).close().extrude(3)"
+    res, _ = run("result = " + gap.format(g=5e-13))
+    check("close gap 5e-13: closed", close(volume(res), 120.0, 1e-12), volume(res))
+    for g in (2e-12, 5e-10, 9e-7, 1e-6):
+        refused("result = " + gap.format(g=g), "close() gap", f"g={g}")
+    res, _ = run("result = " + gap.format(g=2e-6))
+    check("close gap 2e-6: closing segment, 120 - 6 g", abs(volume(res) - (120 - 6 * 2e-6)) < 1e-12, volume(res))
+    try:
+        run("result = cq.Workplane().polyline([(0, 0), (10, 0), (10, 4), (0, 4), (0, 0)]).extrude(3)")
+        check("polyline without close: no pending wire", False, "built")
+    except ValueError as exc:
+        check("polyline without close: CadQuery's error", "No pending wires" in str(exc), str(exc))
+    try:
+        run("result = cq.Workplane().polyline([(0, 0), (10, 0), (10, 4)], forConstruction=True).close().extrude(3)")
+        check("construction polyline: nothing to close", False, "built")
+    except ValueError as exc:
+        check("construction polyline: no start point", "No start point" in str(exc), str(exc))
+    for code, what in (
+            ("cq.Workplane().polyline([(0, 0), (10, 0)]).moveTo(20, 0).lineTo(20, 4).lineTo(0, 4).close()",
+             "one chain"),
+            ("cq.Workplane().polyline([(0, 0), (10, 0), (10, 0), (0, 4)]).close()", "segment at most 1e-6"),
+            ("cq.Workplane().pushPoints([(0, 0, 1)]).lineTo(10, 0).lineTo(10, 4).lineTo(0, 4).close()",
+             "wire off the workplane"),
+            ("cq.Workplane().polyline([(0, 0), (10, 4), (10, 0), (0, 4)]).close()", "outlines cross")):
+        refused(f"result = {code}.extrude(3)", what)
+    refused("result = cq.Workplane().polyline([(0, 0), (10, 0)]).vertices()", "vertices of a face, solid or edge")
+
+
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
               test_unfused_stacks, test_overlap_hidden_by_facets, test_unordered_positional_picks,
-              test_vertices_far_from_origin, test_exact_profile_coordinates, test_face_contact_weld):
+              test_vertices_far_from_origin, test_exact_profile_coordinates, test_face_contact_weld,
+              test_cylinder, test_polygon, test_line_outlines):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run
