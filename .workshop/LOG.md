@@ -178,3 +178,8 @@ State file of the integrator loop. Untracked; not part of any PR.
   in 9.13. New strip tests fail on bce6687, pass on de1b9f4. Full check list green. #52 merged
   (a0af6bd); merge-tree clean. Bilal: positions 2,001-3,987 retired, next starts at 3,988 (amendment
   first); 0867 OCCT re-measure yes; image rebuild + 17-flag container fix check after this merges.
+- 2026-12-03/04 Codex r1 on #53 (14cd139): 5 findings (3 P2, 2 P3), all fixed in 71ed29f (gap fill
+  FILL_SHARE 1e-10, plane-face-only weld, operand check before the fuse closes 2C, bbox prefilter not
+  timed, Euler withheld). Laptop froze, forced restart, push failed on DNS; 4 Dec: pushed, full check
+  list green on 71ed29f (157 passed, 18 skipped; rubric 37/37), 14faf90 CHANGELOG + trust-check 9.13,
+  PR body updated and read back.
