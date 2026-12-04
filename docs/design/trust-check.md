@@ -1479,6 +1479,58 @@ engine, so a run takes longer than run 1 (the self-test took about 2.5 times as 
 blind check, on this machine). A worker's timeout now includes its interpreter start and engine import. The next run needs its
 own frozen list (ruling D14: 5,000 seeded BenchCAD programs, committed before any is opened).
 
+### 9.13 Twin fixes after the BenchCAD walk (3 December 2026)
+
+Bilal, 3 December 2026: fix the twin causes of the walk's 17 false flags
+(`docs/experiments/benchcad-replay-2000/`), in order: solids that touch on a face, then the box
+tolerance. Branch `loop/twin-weld`. As in 9.12, every test is hand-built (no BenchCAD program ran on
+the host), its expected value comes from construction, and each new test failed on main (05f16bd)
+before its fix. Nothing was re-run on BenchCAD: the 17 flags are explained and their mechanisms
+reproduced on own parts, not re-measured. Domain: the twin is a mesh, OCCT an exact B-rep (P44).
+
+| Flags | Cause (measured) | Change | Hand-built test |
+|---|---|---|---|
+| 3 parallel keys (boxes) | manifold3d's CrossSection rounds every vertex to a grid at most 2^-28 mm (3.7e-9 mm) away per axis (5.3e-9 mm in all), at every size from 0.1 to 10,000 mm (2,400 rectangles); a 39.56 x 3.96 x 3.96 box came out 9.9e-7 mm3 small, above its 6.2e-7 tolerance. A known bias (P27): corrected, not folded into a tolerance | `cq_shim._prism` moves every vertex back onto the input point it came from (within 2^-27 mm) and onto z0 and z1; a vertex with no input point (crossing outlines) is refused. The tolerance stays 3 E + 1e-9 x volume, so the "tolerance floor" asked for is not needed | boxes 39.56 x 3.96 x 3.96, 12.345 x 6.789 x 3.21, 100.1 x 0.3 x 0.7 and a 12.345 x 6.789 plate with an r = 1.234 hole: volume within 1e-13 relative of L x W x H (or L x W - A_n(r) times H), faces exactly on the input coordinates; crossing outlines refused |
+| 14 tables, chairs, phone stands | OCCT 7.9 makes one solid of two boxes stacked with a gap g for g <= 2e-7 mm (and fills the gap: the volume grows by g x area) and two from 5e-7 mm; edge contact stays two solids at any sign. manifold3d keeps a gap of any size apart, so the twin's count followed the sign of a 1e-15 rounding of the contact plane | `cq_shim._weld_groups`: within one boolean result (or one stack object in `shim_delivered`), components 1e-9 mm apart or less (WELD_GAP, the numerical slack) that share a face strip wider than 1e-6 mm (two opposed triangles whose overlap has a mean width 2 x area / perimeter above REFUSE_GAP, computed relative to one vertex) are one solid, in the call log, `Solids()`, the delivered count and the facet-depth refusal. A pair from 1e-9 to 1e-6 mm apart (REFUSE_GAP), or touching on an edge, a point or a strip at most 1e-6 mm wide (OCCT 7.9 keeps a 3e-7 mm strip as two solids and joins at 1e-6 mm, blind check), is refused: the twin does not model OCCT's tolerance (FP07). A face query on a joined solid is refused (OCCT removes the contact faces, the twin keeps them). An unfused stack whose solids touch is now refused in a cut also when the contact plane rounds to a gap, as its rule says (before, only at exact contact or a rounding overlap) | two 10.3 x 10.3 boxes stacked at fl(5.765 + g): one solid and the boxes' volume for g = 0, +1e-15 (a gap of 8.9e-16), -1e-15, 5e-10; refused for 2e-9, 5e-8, 9e-7; two solids for 1.1e-6; edge contact and strips 1e-14, 1e-10 and 1e-7 mm wide refused, a 1e-5 mm strip one solid; a round hole through a joined pair keeps one solid; `faces('>Z')` on the pair refused; a 2 x 2 hole through the pair keeps one solid; a box on a plane tilted 21.3 degrees: one solid; a touching unfused stack cut: refused; delivered count of two boxes fused across a rounding gap: 1 solid, 800 mm3 |
+| 1 hollow tube 0867 | unresolved; its tolerance is 1e-9 x the largest volume the program met (the outer box before the bore, 32810 mm3), the probe's scale by design (`compare`), not a defect | none | none |
+
+Open, so the next measurement's claim does not overreach:
+- OCCT's join limit was measured on fresh boxes. After operations that raise OCCT's shape tolerances it
+  may join larger gaps; a gap above 1e-6 mm that OCCT still joins would flag again.
+- manifold3d's own union merges two boxes at exact contact (g = 0) that share a strip from 1e-10 to 1e-6
+  mm wide into one component before the weld runs; OCCT keeps them as two up to 3e-7 mm (blind check).
+  Wrong on main from about 5e-9 mm up; below about 4e-9 mm it is new here, because exact coordinates
+  keep strips that main's 2^-28 mm grid collapsed. It cannot be fixed in the weld. (Closed by the
+  Codex round 1 fixes below: such a fuse is now refused on its operands.)
+- The weld is planar contact found on the meshes. Curved contact (a cylinder on a face, or coaxial
+  faceted surfaces that do not coincide) is still decided by the facet-depth refusal.
+
+Codex review of PR #53, round 1 (3 December 2026; five findings, statuses in the workshop review file).
+Each fix has a hand-built test whose expected value comes from construction and which fails on de1b9f4:
+
+| Finding | Change | Test |
+|---|---|---|
+| The weld left out the gap fill OCCT adds (0.25 x 0.5 x 10 boxes 6e-10 mm apart: +3e-9 mm3, above the 2.5e-9 tolerance) | `_face_contact` also returns the fill, the overlap area times the larger vertex distance; `_weld_groups` refuses when the total fill exceeds FILL_SHARE = 1e-10 of the components' volume (a known bias is refused, not absorbed, P27) | thin pair at 6e-10 refused, at 0 one solid; the 10.3 pair at 5e-10 still one solid |
+| A cylinder's flat facet was taken for a plane (r 0.001, 5e-10 gap) | `_triangles` marks triangles whose source face is a plane; an overlap that involves a triangle of a non-plane face is refused as curved contact (FP07) | facet 5e-10 from a box refused |
+| Item 2C above: manifold3d merges an exact-contact strip before the weld | `_refuse_merged_contact` runs on the fuse operands: two components of different operands within WELD_GAP need a real overlap (intersection mean thickness 2 V / A above 1e-6 mm) or a plane strip wider than 1e-6 mm, else the fuse is refused | strips 3e-10 and 1e-7 mm at g = 0 refused, 1e-5 mm one solid |
+| `min_gap` ran on every pair | a bounding-box check `_apart` skips far pairs first, in `_weld_groups` and the operand check | none (the timing run was stopped when the laptop froze; Bilal: skip the speed test) |
+| The delivered Euler characteristic came from the unwelded mesh (4 where OCCT gives 2) | `shim_delivered` withholds the Euler characteristic when a stack object holds a joined solid (withheld, never a wrong number, P10); it is recorded only, never in the flag rule | welded pair: withheld; two clear boxes: 4 = 2 x (8 - 12 + 6) |
+- `faces()`, `workplane()` on a face and the selectors are refused on a joined solid, which costs coverage
+  for programs that union and then select faces.
+- Only fuse was probed against OCCT. The weld in a cut or thru-all result rests on an argument that is
+  already one solid (a cut of a joined pair keeps one solid); a cut that leaves two pieces touching on a
+  face, if one exists, would be joined without an OCCT measurement.
+- Hand-built parts only: the 17 flagged programs were not re-run. The image built from 05f16bd holds the
+  old twin; `container_setup` refuses it ("decision code differs"), so a rebuild, on Bilal's go, comes
+  before any run.
+- Cost: `_exact_points` and `_weld_groups` add nothing measurable (a 9-hole plate at 1024 segments takes
+  7.5 s on main and on this branch; 100 boxes fused, clear or touching, 0.03 s). A plate with 100 holes in
+  one extrude at 1024 segments ran past 10 minutes on this branch (the side-face assignment in `_prism`,
+  unchanged; main not timed on it), past the shim worker's 180 s, and raised a divide warning in the
+  normals of `_prism` that was not traced.
+- The next measurement (the unread programs past position 2,000) needs its own dated amendment before it
+  runs; this section changes the twin, not any record.
+
 ## Appendix: raw probe output (copied before the probes were deleted)
 
 Boolean probes (`probe_case.py`, one process per case; `done` from

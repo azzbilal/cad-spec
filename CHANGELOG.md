@@ -99,6 +99,32 @@ Scores are only comparable within one scorer version
   `scripts/test_benchcad_docker.py` and new cases in
   `scripts/test_answer_replay.py` and `scripts/test_benchcad_sample.py`.
 
+### Twin fixes after the BenchCAD walk (`scripts/`; no package or scorer change; nothing re-run on BenchCAD)
+- `cq_shim._prism` puts every vertex back on the profile's double
+  coordinates. manifold3d's CrossSection rounds each vertex to a grid at
+  most 2^-28 mm (3.7e-9 mm) per axis away, at every size; a 39.56 x 3.96 x 3.96 box
+  came out 9.9e-7 mm3 small, above the 6.2e-7 tolerance (the three key
+  flags of the walk). A known bias is corrected, not widened into the
+  tolerance, which stays 3 E + 1e-9 x volume. A vertex that is no input
+  point (crossing outlines) is refused.
+- Solids that touch on a face are one solid, as in OCCT (the 14 table,
+  chair and phone-stand flags: the twin's count followed the sign of a
+  1e-15 rounding of the contact plane). Within one boolean result,
+  components at most 1e-9 mm apart that share a face strip wider than
+  1e-6 mm are joined in the call log, `Solids()`, the delivered count and
+  the facet-depth refusal. Pairs 1e-9 to 1e-6 mm apart (OCCT 7.9 joins up
+  to about 2e-7 mm and fills the gap), edge, point or narrower strip
+  contacts (OCCT keeps a 3e-7 mm strip as two solids), and face queries on
+  a joined solid are refused. Trust-check section 9.13.
+- Codex review of PR #53 (round 1, five findings, all fixed): the weld
+  joins only plane faces (a facet of a curved face in contact is refused);
+  a join whose gap fill (OCCT adds it, overlap area x gap) exceeds 1e-10 of
+  the components' volume is refused; two fuse operands at exact contact
+  are checked before the fuse, so a strip at most 1e-6 mm wide that
+  manifold3d would merge is refused; the delivered Euler characteristic
+  is withheld when a stack object holds a joined solid; far pairs are
+  skipped on their bounding boxes before the gap search.
+
 ### BenchCAD sample rule (record and `scripts/`; no package or scorer change)
 - `docs/experiments/benchcad-replay-sample.md` registers the BenchCAD
   sample for the twin-fixed replay (ruling D14 as changed 2 December 2026):

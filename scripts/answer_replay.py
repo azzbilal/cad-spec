@@ -420,7 +420,9 @@ def occt_worker() -> None:
 def shim_delivered(res: Any) -> dict[str, Any]:
     """The shim's delivered shape, measured as OCCT measures the compound `_result_topods` builds from the
     stack: every solid of every stack object counts, overlapping or not, and volumes add. Run 1 composed the
-    stack into one manifold and counted its union, the cause of all 31 false flags (trust-check.md 9.11)."""
+    stack into one manifold and counted its union, the cause of all 31 false flags (trust-check.md 9.11).
+    Within one stack object, components that touch on a face are one solid (`cq_shim._weld_groups`), as
+    the solids of a boolean result are in OCCT (14 false flags of the BenchCAD walk)."""
     import cq_shim
     from dual_engine_probe import mtopo
 
@@ -430,8 +432,11 @@ def shim_delivered(res: Any) -> dict[str, Any]:
         raise cq_shim.NotSupported("delivered shape is not solids only")
     parts = [p for s in solids for p in s.parts]
     topo = [mtopo(p) for p in parts]
-    return {"volume": float(sum(p.volume() for p in parts)), "solids": sum(t[0] for t in topo),
-            "cavities": sum(t[1] for t in topo), "euler": sum(t[2] for t in topo)}
+    # A joined solid's mesh keeps its components as separate shells, so its Euler characteristic is not
+    # the one OCCT's joined solid has (Codex review of PR #53: 4 against 2): withheld, never a wrong number.
+    welded = any(len(g) > 1 for p in parts for g in cq_shim._weld_groups(p))
+    return {"volume": float(sum(p.volume() for p in parts)), "solids": cq_shim._solid_count(parts),
+            "cavities": sum(t[1] for t in topo), "euler": None if welded else sum(t[2] for t in topo)}
 
 
 def _capped(want: int, inherited: tuple[int, int], infinity: int) -> tuple[int, int]:

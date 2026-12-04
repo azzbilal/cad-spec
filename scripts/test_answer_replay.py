@@ -350,6 +350,21 @@ def test_delivered() -> None:
             d = ar.shim_delivered(res)
             check(f"delivered {how} at {n}: 2 solids, 800 mm3, no cavity",
                   d["solids"] == 2 and abs(d["volume"] - 800.0) <= 1e-9 and d["cavities"] == 0, d)
+    # Fused across a face, the same boxes are one solid even when the contact plane rounds to a gap:
+    # b's bottom is fl(4 + 1e-15) = 4 + 8.9e-16 (BenchCAD walk, 14 false flags; OCCT 7.9 gives 1 solid).
+    check("construction: a positive rounding gap", (4 + 1e-15) - 4 > 0)
+    cq_shim.set_level(256)
+    c = (True, True, False)
+    res = cq_shim.Workplane().box(10, 10, 4, centered=c).union(
+        cq_shim.Workplane().workplane(offset=4 + 1e-15).box(10, 10, 4, centered=c))
+    d = ar.shim_delivered(res)
+    check("delivered fuse across a rounding gap: 1 solid, 800 mm3",
+          d["solids"] == 1 and abs(d["volume"] - 800.0) <= 1e-9, d)
+    # Codex review of PR #53: the joined solid's mesh holds two shells (Euler 2 + 2), OCCT's solid one
+    # (Euler 2), so the twin withholds it. Two clear boxes keep theirs: 2 boxes x (8 - 12 + 6) = 4.
+    check("delivered fuse across a rounding gap: Euler withheld", d["euler"] is None, d)
+    clear = ar.shim_delivered(cq_shim.Workplane().box(10, 10, 4).add(cq_shim.Workplane().center(20, 0).box(10, 10, 4)))
+    check("delivered clear boxes: Euler 4", clear["euler"] == 4, clear)
 
 
 def test_render_fixes() -> None:

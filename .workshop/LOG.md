@@ -144,3 +144,42 @@ State file of the integrator loop. Untracked; not part of any PR.
   cc1b673 run label cad-spec.run, timeout --signal=KILL inside each container, leftover removal on
   start and resume, version-failure outcome; Codex r3 (5 findings) -> de51e98 run lock, docker call
   deadlines, second sweep, note at zero; macOS case finding rejected. Pushed; comment on #51.
+- 2026-12-03 #51 night plan step 1: Codex r5 (3 fixed) -> 10ae4be; r6 (Python minor check) + 3 GB memory
+  gate (--min-free-mb) -> 0a2d6f3; r7 killed once by Claude Code for low RAM (lane 2), rerun, 4 fixed ->
+  3688d64. CI green, PR body v3 applied. Steps 2-5 held for Bilal.
+- 2026-12-03 (moved from NOW Done) #51: rulings 2, 5, 6, 7 applied; amendment to the sample record;
+  Codex r2 statuses recorded.
+- 2026-12-03 #51 Codex r8 on 3688d64: 1 P2 (settle bypassed when a row finishes inside it) + 2 P3
+  (/proc/meminfo access error refused the run; 250 ms wall-clock test deadline), all fixed -> c72dfd9.
+  Auto-mode classifier first blocked the self-tests under "run nothing until go"; Bilal ruled tests are
+  always allowed. Mutation check: new test fails on 3688d64 per finding, passes on fix. CI green (24),
+  logs read, PR body v4 applied and read back. Docker build, smoke, walk held for Bilal's go.
+- 2026-12-03 (moved from NOW Done) #51: run label, hard limit, cleanup, run lock; Codex r3, r4; PR body new.
+- 2026-12-03 #51 merged (05f16bd). Main fast-forwarded (fetch origin main:main, so the local LOG.md
+  edits carried over). Docker Desktop started; image cad-spec-benchcad sha256:4383825bd668 built from
+  main (71.5 s export step). Dev10 smoke (eval split, 10 lowest ids): host 10 agree, container 10 agree,
+  PASS; container mean -1.14 s per program vs the Windows host (min -1.29, max -0.84); no leftover
+  containers. Out: D:/10_PROJECTS/cad-engineering/benchcad-smoke. Walk held for Bilal (data not yet
+  downloaded).
+- 2026-12-03 (moved from NOW Done) #51: third-part ruling (api error / occt failed / program failed):
+  64b5848, e57c98d.
+- 2026-12-03 BenchCAD walk: data 18/18 sha256 ok; Bilal started walk 15:22 (main 05f16bd); about 10%
+  compared, so Bilal cut the sample to the first 2,000 (amendment part 4, 43b112b, committed 17:25
+  before the stop). Stop pinged 18:11 (+ reminder 18:23); hand stop came later, positions 2,001-3,987
+  also ran (excluded, unread). Result: 211 compared, 1,789 refused, 18 flags: 0 true, 17 false (14
+  face-contact count convention, 3 box tolerance floor), 1 unresolved (0867). 17/210, 95% 0.04786 to
+  0.1264. Third truth by a subagent (counts) and by hand (volumes); blind-checker review of all 18.
+  PR #52 (9221d84), body read back. Next: twin fixes.
+- 2026-12-03 twin fixes on loop/twin-weld (from 05f16bd): 1e28df1 exact profile coordinates (3 key
+  flags); d2f2a45 face-contact weld (14 flags); 009392d CHANGELOG clear of #52; bce6687 table test,
+  sorted vertex match, bounded cache. Blind check on bce6687: FIX (2A noisy area, 2B strips 1e-9 to
+  3e-7 joined, 2C manifold merges narrow strips at g = 0, 5 weak tests, 7 claims). D: dropped mid-fix;
+  tree intact. de1b9f4: area relative to one vertex, join only on a strip wider than 1e-6 mm; 2C open
+  in 9.13. New strip tests fail on bce6687, pass on de1b9f4. Full check list green. #52 merged
+  (a0af6bd); merge-tree clean. Bilal: positions 2,001-3,987 retired, next starts at 3,988 (amendment
+  first); 0867 OCCT re-measure yes; image rebuild + 17-flag container fix check after this merges.
+- 2026-12-03/04 Codex r1 on #53 (14cd139): 5 findings (3 P2, 2 P3), all fixed in 71ed29f (gap fill
+  FILL_SHARE 1e-10, plane-face-only weld, operand check before the fuse closes 2C, bbox prefilter not
+  timed, Euler withheld). Laptop froze, forced restart, push failed on DNS; 4 Dec: pushed, full check
+  list green on 71ed29f (157 passed, 18 skipped; rubric 37/37), 14faf90 CHANGELOG + trust-check 9.13,
+  PR body updated and read back.

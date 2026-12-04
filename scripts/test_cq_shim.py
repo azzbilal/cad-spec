@@ -268,11 +268,144 @@ def test_vertices_far_from_origin() -> None:
         check("four corners at 1e6", result.size() == 4, result.size())
 
 
+def test_exact_profile_coordinates() -> None:
+    """A prism keeps the profile's double coordinates (BenchCAD walk, 3 December 2026). manifold3d's
+    CrossSection snaps every vertex to a grid (at most 2^-28 mm = 3.7e-9 mm off, at every magnitude), which
+    made a 39.56 x 3.96 x 3.96 key 9.9e-7 mm3 small, above the 6.2e-7 tolerance (three false flags).
+    Expected values by hand: L x W x H, and L x W - A_n(r) for a holed profile; the bound 1e-13 relative is
+    far below that bias (1.6e-9 relative) and far above double rounding."""
+    for dims in ((39.56, 3.96, 3.96), (12.345, 6.789, 3.21), (100.1, 0.3, 0.7)):
+        length, width, height = dims
+        result, _ = run(f"result = cq.Workplane('XY').box({length}, {width}, {height})")
+        want = length * width * height
+        check(f"box {dims}: volume exact", abs(volume(result) - want) <= 1e-13 * want, (volume(result), want))
+        box = result.val().parts[0].bounding_box()
+        corner = (-length / 2, -width / 2, -height / 2, length / 2, width / 2, height / 2)
+        check(f"box {dims}: faces on the input coordinates", tuple(box) == corner, (tuple(box), corner))
+    result, _ = run("result = cq.Workplane('XY').rect(12.345, 6.789).circle(1.234).extrude(3.21)")
+    want = (12.345 * 6.789 - area_n(1.234)) * 3.21
+    check("holed profile: volume exact", abs(volume(result) - want) <= 1e-13 * want, (volume(result), want))
+    # Crossing outlines make vertices that are no input point: refused, never a mixed mesh.
+    try:
+        cq._prism([cq.Loop("poly", [(0, 0), (4, 0), (4, 4), (0, 4)]),
+                   cq.Loop("poly", [(2, 2), (6, 2), (6, 6), (2, 6)])], 0.0, 1.0, N)
+        check("crossing outlines refused", False, "no refusal")
+    except cq.NotSupported:
+        pass
+
+
+PAIR = """
+c = (True, True, False)
+a = cq.Workplane('XY').box(10.3, 10.3, 5.765, centered=c)
+b = cq.Workplane('XY').workplane(offset=5.765 + {g!r}).center({dx!r}, 0).box(10.3, 10.3, 3.21, centered=c)
+result = a.union(b)
+"""
+
+
+def test_face_contact_weld() -> None:
+    """Solids that touch on a face are one solid in OCCT (fuse); the twin's count followed the sign of a
+    1e-15 rounding gap (14 false flags of the BenchCAD walk). Measured on OCCT 7.9 for two boxes stacked
+    with gap g: one solid for g <= 2e-7, two from 5e-7; two solids for edge contact at any sign. Expected
+    counts read from the construction: the gap is fl(5.765 + g) - 5.765, computed here in double."""
+    def gap(g: float) -> float:
+        return (5.765 + g) - 5.765
+
+    vol = 10.3 * 10.3 * (5.765 + 3.21)
+    check("construction: +1e-15 leaves a positive gap", gap(1e-15) > 0, gap(1e-15))
+    for g, case in ((0.0, "exact contact"), (1e-15, "rounding gap"), (-1e-15, "rounding overlap"),
+                    (5e-10, "gap 5e-10, inside the weld gap")):
+        result, log = run(PAIR.format(g=g, dx=0.0))
+        check(f"{case}: fuse logs one solid", [e["solids"] for e in log] == [1], log)
+        check(f"{case}: Solids() is one", len(result.val().Solids()) == 1, len(result.val().Solids()))
+        check(f"{case}: volume is the two boxes", close(volume(result), vol), (volume(result), vol))
+    for g in (2e-9, 5e-8, 9e-7):  # OCCT joins up to about 2e-7 and fills the gap: the twin does not model it
+        refused(PAIR.format(g=g, dx=0.0), "OCCT's tolerance", f"gap {g}")
+    result, log = run(PAIR.format(g=1.1e-6, dx=0.0))
+    check("gap 1.1e-6: two solids", [e["solids"] for e in log] == [2], log)
+    refused(PAIR.format(g=0.0, dx=10.3), "edge or a point", "edge contact")
+    # Blind check of this branch: b shifted so the shared face is a strip w wide. OCCT 7.9 gives two
+    # solids up to w = 3e-7 and one at 1e-6; a rounding-size strip was joined by a noisy area before.
+    for w in (1e-14, 1e-10, 1e-7):
+        refused(PAIR.format(g=1e-15, dx=10.3 - w), "edge or a point", f"strip {w}")
+    result, log = run(PAIR.format(g=1e-15, dx=10.3 - 1e-5))
+    check("strip 1e-5 wide: one solid", [e["solids"] for e in log] == [1], log)
+    # A round hole through a joined pair: the facet depth is above 0, the pair stays one solid.
+    result, log = run(PAIR.format(g=1e-15, dx=0.0) + "result = result.cut(cq.Workplane('XY').circle(1.5).extrude(30))")
+    check("round hole through a joined pair: one solid", [e["solids"] for e in log] == [1, 1], log)
+    check("round hole through a joined pair: volume", close(volume(result), vol - area_n(1.5) * (5.765 + 3.21)),
+          volume(result))
+    # Codex review of PR #53, three cases the weld got wrong.
+    # (1) OCCT fills a weld gap: two 0.25 x 0.5 x 10 boxes 6e-10 apart across their 0.5 x 10 faces gain
+    # 5 x g = 3e-9 mm3, above a tenth of 1e-9 x 2.5 mm3: refused. The 10.3 x 10.3 pair at 5e-10 above
+    # gains 106.09 x 5e-10 = 5.3e-8, below 1e-10 x 952 = 9.5e-8, and stays joined.
+    thin = ("c = (True, True, False)\na = cq.Workplane('YZ').box(0.5, 10, 0.25, centered=c)\n"
+            "b = cq.Workplane('YZ').workplane(offset=0.25 + {g!r}).box(0.5, 10, 0.25, centered=c)\n"
+            "result = a.union(b)\n")
+    g_thin = (0.25 + 6e-10) - 0.25
+    check("construction: thin pair fill above its share", 5 * g_thin > 1e-10 * 2.5, g_thin)
+    check("construction: 10.3 pair fill below its share", 10.3 * 10.3 * gap(5e-10) < 1e-10 * vol, gap(5e-10))
+    refused(thin.format(g=6e-10), "fill", "thin pair 6e-10 apart")
+    result, log = run(thin.format(g=0.0))
+    check("thin pair at exact contact: one solid", [e["solids"] for e in log] == [1], log)
+    # (2) A facet of a meshed cylinder (r = 0.001, turned by half a segment so a facet faces +X) 5e-10 from
+    # a box face: the mesh faces are parallel, the true cylinder is not a plane. Refused, not joined.
+    r_cyl = 0.001
+    x_facet = r_cyl * math.cos(math.pi / N)
+    curved = (f"cyl = cq.Workplane('XY').transformed(rotate=(0, 0, {-180.0 / N!r})).circle({r_cyl!r}).extrude(1)\n"
+              f"box = cq.Workplane('YZ').workplane(offset={x_facet + 5e-10!r})"
+              ".box(1, 1, 1, centered=(True, False, False))\n"
+              "result = cyl.union(box)\n")
+    refused(curved, "curved face", "cylinder facet 5e-10 from a box")
+    # (3) Strips at exact contact (g = 0): manifold3d merges the operands before the weld can look (blind
+    # check 2C). OCCT keeps two solids up to a 3e-7 strip: refused on the operands. 1e-5 wide: one solid.
+    for w in (3e-10, 1e-7):
+        refused(PAIR.format(g=0.0, dx=10.3 - w), "strip", f"strip {w} at exact contact")
+    result, log = run(PAIR.format(g=0.0, dx=10.3 - 1e-5))
+    check("strip 1e-5 at exact contact: one solid", [e["solids"] for e in log] == [1], log)
+    # A face query on a welded shape would list the contact faces OCCT removed: refused.
+    refused(PAIR.format(g=1e-15, dx=0.0) + "result = result.faces('>Z')", "joined by face contact", "faces")
+    # A cut keeps the weld: a 2 x 2 hole through both boxes leaves one solid.
+    result, log = run(PAIR.format(g=1e-15, dx=0.0)
+                      + "result = result.cut(cq.Workplane('XY').box(2, 2, 30, centered=(True, True, False)))")
+    check("cut of a welded pair: one solid", [e["solids"] for e in log] == [1, 1], log)
+    check("cut of a welded pair: volume", close(volume(result), vol - 4 * (5.765 + 3.21)), volume(result))
+    # A box on a tilted plane: the contact plane is not axis-aligned (OCCT 1 solid, the twin 2 before).
+    tilted = ("w = cq.Workplane('XY').transformed(rotate=(21.3, 0, 0))\n"
+              "result = w.box(30.1, 20.3, 4.42).union(w.workplane(offset=4.42 / 2 + 3.33 / 2).box(10.1, 8.7, 3.33))")
+    result, log = run(tilted)
+    check("tilted contact: one solid", [e["solids"] for e in log] == [1], log)
+    check("tilted contact: volume", close(volume(result), 30.1 * 20.3 * 4.42 + 10.1 * 8.7 * 3.33), volume(result))
+    # The walk's tables: a top on four legs flush with its corners, a back on the top, on a YZ workplane
+    # (contact planes x = const). The legs meet the top across fl(fl(h + t/2) - t/2) - fl(h/2 + h/2) =
+    # +7.1e-15 and the back overlaps it by fl(h + t) - fl(fl(h + t/2) + t/2) = -1.4e-14 (computed below).
+    h, t, s = 62.03, 4.235, 10.75
+    below = ((h + t / 2) + (-t / 2)) - ((h / 2) + (h / 2))
+    above = (h + t) - ((h + t / 2) + t / 2)
+    check("construction: legs gapped, back overlapped", below > 0 > above, (below, above))
+    table = (f"h, t, s = {h}, {t}, {s}\nw = cq.Workplane('YZ')\n"
+             "top = w.workplane(offset=h + t / 2).box(120.07, 60.03, t)\n"
+             "legs = (w.workplane(offset=h / 2).pushPoints([(a * (120.07 - s) / 2, b * (60.03 - s) / 2)"
+             " for a in (-1, 1) for b in (-1, 1)]).box(s, s, h))\n"
+             "back = w.workplane(offset=h + t).center(0, 20).box(120.07, 20.03, 9.1, centered=(True, True, False))\n"
+             "result = top.union(legs).union(back)")
+    result, log = run(table)
+    want = 120.07 * 60.03 * t + 4 * s * s * h + 120.07 * 20.03 * 9.1
+    check("table: legs 4 solids, then one solid twice", [e["solids"] for e in log] == [4, 1, 1], log)
+    check("table: delivered one solid", len(result.val().Solids()) == 1, len(result.val().Solids()))
+    check("table: volume is the sum of the boxes", close(volume(result), want), (volume(result), want))
+    # An unfused stack whose boxes touch cannot be cut (OCCT keeps two solids, the twin cannot split them).
+    stack = ("c = (True, True, False)\n"
+             "a = cq.Workplane('XY').box(10.3, 10.3, 5.765, centered=c)\n"
+             "b = cq.Workplane('XY').workplane(offset=5.765 + 1e-15).box(10.3, 10.3, 3.21, centered=c)\n"
+             "result = a.add(b).cut(cq.Workplane('XY').box(2, 2, 30))")
+    refused(stack, "overlap or touch", "touching unfused stack")
+
+
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
               test_unfused_stacks, test_overlap_hidden_by_facets, test_unordered_positional_picks,
-              test_vertices_far_from_origin):
+              test_vertices_far_from_origin, test_exact_profile_coordinates, test_face_contact_weld):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run
