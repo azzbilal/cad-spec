@@ -457,6 +457,16 @@ def test_cylinder() -> None:
           log)
     res, _ = run("result = cq.Workplane().rarray(5, 1, 2, 1).cylinder(2, 1)")
     check("cylinders at two points: 2 x A_n(1) x 2", close(volume(res), 2 * area_n(1.0) * 2), volume(res))
+    # Every arm of the gp_Ax3 rule (blind check), by hand: zero the smallest component, turn the other two.
+    for d, x_want in (((3, 1, 2), (-2, 0, 3)), ((2, 1, 3), (3, 0, -2)), ((1, 3, 2), (0, -2, 3)),
+                      ((1, 2, 3), (0, 3, -2)), ((3, 2, 1), (-2, 3, 0)), ((2, 3, 1), (3, -2, 0))):
+        got = cq._ax3_xdir(cq.np.array(d, dtype=float) / math.sqrt(14))
+        check(f"gp_Ax3 x for {d}", near(got, [c / math.sqrt(13) for c in x_want], 1e-15), got)
+    # Kernel size limit (Codex review): OCCT gives 2/3 of pi r^2 h at h = 1e-7, an invalid solid at r = 1e-7.
+    refused("result = cq.Workplane().cylinder(1e-6, 2)", "at most 1e-6")
+    refused("result = cq.Workplane().cylinder(5, 1e-7)", "at most 1e-6")
+    res, _ = run("result = cq.Workplane().cylinder(2e-6, 2)")
+    check("cylinder h = 2e-6: A_n(2) x 2e-6", close(volume(res), area_n(2.0) * 2e-6, 1e-9), volume(res))
     for code, what in (("result = cq.Workplane().cylinder(5, 2, angle=180)", "cylinder(angle)"),
                        ("result = cq.Workplane().cylinder(5, 2, clean=False)", "cylinder(clean=False)"),
                        ("result = cq.Workplane().cylinder(0, 2)", "height or radius")):
@@ -486,6 +496,19 @@ def test_polygon() -> None:
           len(res.faces("#Z").vals()) == 6 and len(res.faces("|Z").vals()) == 2,
           (len(res.faces("#Z").vals()), len(res.faces("|Z").vals())))
     refused("result = cq.Workplane().polygon(2, 10).extrude(2)", "fewer than 3 sides")
+    refused("result = cq.Workplane().polygon(3.0, 10).extrude(2)", "not an int")
+    # Vertex positions (blind check): polygon(4, 2) has vertices at (1, 0), (0, 1), (-1, 0), (0, -1); turned by
+    # half a step when circumscribed, with r = 1 / cos 45, at (+-1, +-1).
+    for code, want in (("polygon(4, 2)", [(-1, 0), (0, -1), (0, 1), (1, 0)]),
+                       ("polygon(4, 2, circumscribed=True)", [(-1, -1), (-1, 1), (1, -1), (1, 1)])):
+        res, _ = run(f"result = cq.Workplane().{code}.vertices()")
+        got = sorted((round(float(v.p[0]), 12) + 0.0, round(float(v.p[1]), 12) + 0.0) for v in res.vals())
+        check(f"{code}: vertices", got == [(float(x), float(y)) for x, y in want], got)
+    # Side length (Codex review): OCCT merges sides of 3e-8 mm. polygon(100, 1e-6) refused; a hexagon with
+    # sides of 1.1e-6 mm (d = 2.2e-6) builds, area 3 r^2 sin 60.
+    refused("result = cq.Workplane().polygon(100, 1e-6).extrude(1)", "polygon sides at most 1e-6")
+    res, _ = run("result = cq.Workplane().polygon(6, 2.2e-6).extrude(1)")
+    check("hexagon with 1.1e-6 sides", close(volume(res), hexagon(2.2e-6), 1e-9), (volume(res), hexagon(2.2e-6)))
 
 
 L_PTS = "[(0, 0), (10, 0), (10, 4), (4, 4), (4, 8), (0, 8)]"  # an L: 10 x 4 plus 4 x 4, area 56 (by hand)
@@ -506,6 +529,10 @@ def test_line_outlines() -> None:
             ("cq.Workplane().moveTo(0, 0).lineTo(10, 0).lineTo(10, 4).lineTo(0, 4).close()", "lineTo"),
             ("cq.Workplane().moveTo(1, 1).hLine(10).vLine(4).hLine(-10).close()", "hLine, vLine"),
             ("cq.Workplane().moveTo(0, 0).hLineTo(10).vLineTo(4).hLineTo(0).close()", "hLineTo, vLineTo"),
+            ("cq.Workplane().transformed(rotate=(0, 0, 30), offset=(5, 7, 0)).moveTo(1, 2).hLineTo(11).vLineTo(6)"
+             ".hLineTo(1).close()", "hLineTo, vLineTo on a turned plane"),
+            ("cq.Workplane().transformed(rotate=(15, 25, 0), offset=(3, -4, 2)).moveTo(-1, 1).hLine(10).vLine(4)"
+             ".line(-10, 0).close()", "hLine, vLine, line on a turned plane"),
             ("cq.Workplane().moveTo(2, 3).line(10, 0).line(0, 4).line(-10, 0).close()", "line"),
             ("cq.Workplane().polyline([(0, 0), (10, 0), (10, 4), (0, 4), (0, 0)]).close()", "closed polyline"),
             ('cq.Workplane("XZ").polyline([(0, 0), (10, 0), (10, 4), (0, 4)]).close()', "XZ plane"),
@@ -523,8 +550,33 @@ def test_line_outlines() -> None:
     check("close gap 5e-13: closed", close(volume(res), 120.0, 1e-12), volume(res))
     for g in (2e-12, 5e-10, 9e-7, 1e-6):
         refused("result = " + gap.format(g=g), "close() gap", f"g={g}")
-    res, _ = run("result = " + gap.format(g=2e-6))
-    check("close gap 2e-6: closing segment, 120 - 6 g", abs(volume(res) - (120 - 6 * 2e-6)) < 1e-12, volume(res))
+    # Above CLOSE_EDGE a closing segment is added. The last point (g, g), g = 2e-6, keeps that segment clear of
+    # the bottom edge (a point (g, 0) would fold back onto it: refused as self-contact); shoelace 40 - 2 g.
+    res, _ = run("result = cq.Workplane().polyline([(0, 0), (10, 0), (10, 4), (0, 4), (2e-6, 2e-6)]).close()"
+                 ".extrude(3)")
+    check("close gap 2.8e-6: closing segment, 120 - 6 g", abs(volume(res) - (120 - 6 * 2e-6)) < 1e-12, volume(res))
+    refused("result = " + gap.format(g=2e-6), "touches itself", "closing segment back along an edge")
+    # A thin outline (Codex review): 10 x 2e-6, closing 5e-13 short. Inside CLOSE_SLACK, but the bias
+    # (about 0.05 x gap x perimeter x height) beats 1e-9 x volume: refused. The same gap on 10 x 4 is closed.
+    refused("result = cq.Workplane().polyline([(0, 0), (10, 0), (10, 2e-6), (0, 2e-6), (0, 5e-13)]).close()"
+            ".extrude(3)", "closure gap whose volume bias")
+    res, _ = run("result = cq.Workplane().polyline([(0, 0), (10, 0), (10, 4), (0, 4), (0, 5e-13)]).close()"
+                 ".extrude(3)")
+    check("gap 5e-13 on 10 x 4: closed", close(volume(res), 120.0, 1e-12), volume(res))
+    # Segment length (blind check): a collinear extra point 9e-7 below (10, 4) is refused, 2e-6 builds 120.
+    refused("result = cq.Workplane().polyline([(0, 0), (10, 0), (10, 4 - 9e-7), (10, 4), (0, 4)]).close()"
+            ".extrude(3)", "segment at most 1e-6")
+    res, _ = run("result = cq.Workplane().polyline([(0, 0), (10, 0), (10, 4 - 2e-6), (10, 4), (0, 4)]).close()"
+                 ".extrude(3)")
+    check("collinear 2e-6 segment: 120", close(volume(res), 120.0, 1e-12), volume(res))
+    refused("result = cq.Workplane().polyline([(0, 0), (10, 0), (10, 4), (0, 4)]).wire().extrude(1)",
+            "an open wire")
+    res, _ = run("result = cq.Workplane().polyline([(0, 0), (10, 0), (10, 4), (0, 4), (0, 0)]).wire().extrude(3)")
+    check("explicit wire() of a closed chain: 120", close(volume(res), 120.0, 1e-13), volume(res))
+    # Self-contact (Codex review): the outline's vertex (4, 2) lies on its segment (1, 5)-(5, 1); OCCT builds an
+    # invalid solid. A crossing without a shared point is refused too.
+    refused("result = cq.Workplane().polyline([(0, 4), (1, 5), (5, 1), (0, 2), (4, 2)]).close().extrude(3)",
+            "touches itself")
     try:
         run("result = cq.Workplane().polyline([(0, 0), (10, 0), (10, 4), (0, 4), (0, 0)]).extrude(3)")
         check("polyline without close: no pending wire", False, "built")
@@ -541,7 +593,7 @@ def test_line_outlines() -> None:
             ("cq.Workplane().polyline([(0, 0), (10, 0), (10, 0), (0, 4)]).close()", "segment at most 1e-6"),
             ("cq.Workplane().pushPoints([(0, 0, 1)]).lineTo(10, 0).lineTo(10, 4).lineTo(0, 4).close()",
              "wire off the workplane"),
-            ("cq.Workplane().polyline([(0, 0), (10, 4), (10, 0), (0, 4)]).close()", "outlines cross")):
+            ("cq.Workplane().polyline([(0, 0), (10, 4), (10, 0), (0, 4)]).close()", "crosses itself")):
         refused(f"result = {code}.extrude(3)", what)
     refused("result = cq.Workplane().polyline([(0, 0), (10, 0)]).vertices()", "vertices of a face, solid or edge")
 

@@ -50,10 +50,10 @@ CONTACT_REFUSAL = "solids that touch on an edge or a point, a curved face, or a 
 # Line outlines (polyline, lineTo, close). CadQuery's close() adds a closing segment only when the gap is above
 # CLOSE_EDGE (its literal 1e-6, in the plane's coordinates). Below that OCCT closes the wire within its vertex
 # tolerance; measured on a 10 x 4 x 3 prism (4 December 2026) the volume then drops by about 5 g, a one-sided
-# bias (P27), and the solid is invalid from 5e-7 mm. The twin closes a chain only within CLOSE_SLACK (the round
-# trip of a coordinate through a plane, about 1e-15 mm per mm; the bias there is about 5e-12 mm3) and refuses
-# a gap from CLOSE_SLACK to CLOSE_EDGE. A segment at most REFUSE_GAP long is refused (OCCT makes no edge under
-# 1e-7 mm).
+# bias (P27), and the solid is invalid from 5e-7 mm. The twin closes a chain only within `_close_slack`
+# (CLOSE_SLACK plus the round trip of a coordinate through a plane) and only while the bias stays under
+# FILL_SHARE of the volume (`wire`); it refuses a gap from the slack to CLOSE_EDGE. A segment at most
+# REFUSE_GAP long is refused (OCCT makes no edge under 1e-7 mm).
 CLOSE_EDGE = 1e-6
 CLOSE_SLACK = 1e-12
 LOG: list[dict[str, Any]] = []
@@ -255,6 +255,43 @@ def _ax3_xdir(normal: np.ndarray) -> np.ndarray:
     else:
         d = (-b, a, 0.0) if aa > ba else (b, -a, 0.0)
     return _unit(np.array(d, dtype=float))
+
+
+def _close_slack(*points: np.ndarray) -> float:
+    """How far two ends of a chain may lie apart and still be one point: CLOSE_SLACK, plus the rounding of a
+    coordinate's round trip through a plane (a few ulp of the largest coordinate; blind check of
+    loop/twin-coverage: on a turned plane 1e4 mm out the trip alone exceeds 1e-12 mm)."""
+    scale = max(float(np.abs(p).max()) for p in points)
+    return CLOSE_SLACK + 2.0 ** -50 * scale
+
+
+def _refuse_self_contact(xy: np.ndarray) -> None:
+    """A line outline must be a simple polygon: two segments that are not neighbours may not cross, touch or
+    come within REFUSE_GAP (Codex review of loop/twin-coverage: an outline touching itself at an input vertex
+    gives OCCT an invalid solid while the mesh stays valid, and `_exact_points` sees no new vertex)."""
+    k = len(xy)
+    if k < 4:
+        return
+    a, b = xy, np.roll(xy, -1, axis=0)
+    d = b - a
+    ln2 = (d * d).sum(axis=1)
+    i, j = np.meshgrid(np.arange(k), np.arange(k), indexing="ij")
+    # vertex i against segment j, unless j starts or ends at i
+    vs = (j != i) & (j != (i - 1) % k)
+    t = np.clip(((xy[:, None, :] - a[None]) * d[None]).sum(-1) / ln2[None], 0.0, 1.0)
+    dist = np.linalg.norm(xy[:, None, :] - (a[None] + t[..., None] * d[None]), axis=-1)
+    if (dist[vs] <= REFUSE_GAP).any():
+        raise NotSupported("an outline that touches itself (segments within 1e-6 mm)")
+    # proper crossings of segments i and j that are not neighbours
+    ss = (j > i + 1) & ~((i == 0) & (j == k - 1))
+
+    def orient(p: np.ndarray, q: np.ndarray, r: np.ndarray) -> np.ndarray:
+        return (q[..., 0] - p[..., 0]) * (r[..., 1] - p[..., 1]) - (q[..., 1] - p[..., 1]) * (r[..., 0] - p[..., 0])
+
+    ai, bi, aj, bj = a[i], b[i], a[j], b[j]
+    crossing = (orient(ai, bi, aj) * orient(ai, bi, bj) < 0) & (orient(aj, bj, ai) * orient(aj, bj, bi) < 0)
+    if (crossing & ss).any():
+        raise NotSupported("an outline that crosses itself")
 
 
 def _project_to_plane(p: np.ndarray, origin: np.ndarray, normal: np.ndarray) -> np.ndarray:
@@ -1295,12 +1332,15 @@ class Workplane:
         with CadQuery's own arithmetic (angle * i), one copy per stack point. Its sides are planes in both
         engines, so it is not meshed by level. CadQuery passes nSides + 1 points, the last 1e-16 r from the
         first; OCCT merges the two, the twin keeps nSides."""
-        if int(nSides) != nSides or nSides < 3:
-            raise NotSupported("polygon with fewer than 3 sides or a non-integer count")
+        if not isinstance(nSides, int) or isinstance(nSides, bool) or nSides < 3:  # CadQuery: range(nSides + 1)
+            raise NotSupported("polygon with fewer than 3 sides or a count that is not an int")
         angle = 2.0 * math.pi / nSides
         radius = diameter / 2.0
         if circumscribed:
             radius /= math.cos(angle / 2.0)
+        if 2.0 * abs(radius) * math.sin(math.pi / nSides) <= REFUSE_GAP:
+            # Measured 4 Dec 2026 (Codex review of loop/twin-coverage): OCCT merges sides of 3e-8 mm (100 become 25).
+            raise NotSupported("polygon sides at most 1e-6 mm long (OCCT merges them)")
         pts = []
         for i in range(int(nSides)):
             o = angle * i
@@ -1376,26 +1416,39 @@ class Workplane:
         gap = float(np.linalg.norm(end - start))
         if gap > CLOSE_EDGE:
             self.polyline([end, start])
-        elif gap > CLOSE_SLACK:
+        elif gap > _close_slack(self.plane.origin, end, start):
             raise NotSupported("a close() gap from 1e-12 to 1e-6 mm (OCCT closes it within its tolerance)")
         self.ctx.first_point = None
         return self.wire()
 
     def wire(self, forConstruction: bool = False) -> Workplane:  # noqa: N803
         """CadQuery's wire(): every pending edge into one wire (Wire.assembleEdges). Mirrored only for one
-        chain in order that closes within CLOSE_SLACK on this workplane; anything else is refused."""
+        simple chain in order on this workplane that closes within `_close_slack`; anything else is refused."""
         if not self.ctx.edges:
             return self
         edges, self.ctx.edges = self.ctx.edges, []
+        slack = _close_slack(*(e.a for e in edges), *(e.b for e in edges))
         for e, f in itertools.pairwise(edges):
-            if float(np.linalg.norm(e.b - f.a)) > CLOSE_SLACK:
+            if float(np.linalg.norm(e.b - f.a)) > slack:
                 raise NotSupported("edges that do not follow each other in one chain")
-        if float(np.linalg.norm(edges[-1].b - edges[0].a)) > CLOSE_SLACK:
+        gap = float(np.linalg.norm(edges[-1].b - edges[0].a))
+        if gap > slack:
             raise NotSupported("an open wire")
         local = [self.plane.to_local(e.a) for e in edges]
         if any(abs(p[2]) > 1e-9 for p in local):
             raise NotSupported("wire off the workplane")
-        w = Wire(self.plane.copy(), Loop("poly", [(float(p[0]), float(p[1])) for p in local]),
+        xy = np.array([p[:2] for p in local], dtype=float)
+        _refuse_self_contact(xy)
+        if gap > 0.0:
+            # OCCT closes the gap within its tolerance and its volume moves by about 0.04 to 0.06 x gap x
+            # perimeter x height (two parts, 4 Dec 2026; Codex review of loop/twin-coverage): a known one-sided
+            # bias (P27), refused when it could reach FILL_SHARE of the volume (the tolerance is 1e-9 x volume).
+            nxt = np.roll(xy, -1, axis=0)
+            perimeter = float(np.linalg.norm(nxt - xy, axis=1).sum())
+            area = 0.5 * abs(float((xy[:, 0] * nxt[:, 1] - nxt[:, 0] * xy[:, 1]).sum()))
+            if gap * perimeter > FILL_SHARE * area:
+                raise NotSupported("a closure gap whose volume bias could reach the tolerance (a thin outline)")
+        w = Wire(self.plane.copy(), Loop("poly", [(float(p[0]), float(p[1])) for p in xy]),
                  bool(forConstruction))
         if not forConstruction:
             self.ctx.pending.append(w)
@@ -1467,8 +1520,10 @@ class Workplane:
             raise NotSupported("cylinder(clean=False)")
         if angle != 360:
             raise NotSupported("cylinder(angle) other than 360")
-        if not (height > 0 and radius > 0):
-            raise NotSupported("cylinder with a height or radius not above 0")
+        if not (height > REFUSE_GAP and radius > REFUSE_GAP):
+            # Measured 4 Dec 2026 (Codex review of loop/twin-coverage): OCCT gives 2/3 of the volume at h = 1e-7 and an
+            # invalid solid at r = 1e-7; exact from 5e-7.
+            raise NotSupported("cylinder with a height or radius at most 1e-6 mm")
         if isinstance(centered, bool):
             centered = (centered, centered, centered)
         ox = float(radius) if not centered[0] else 0.0

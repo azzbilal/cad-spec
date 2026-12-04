@@ -57,6 +57,10 @@ OCP_IMPORT = 'from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox\nimport cadquery a
 def test_classify() -> None:
     api = s.cadquery_names()
     check("core", s.classify(CORE, api) == ("core", []), s.classify(CORE, api))
+    wire = ("import cadquery as cq\n"
+            "result = cq.Workplane().polyline([(0, 0), (9, 0), (0, 9), (0, 0)]).wire().extrude(1)\n")
+    check("an explicit wire() is core (Codex review of loop/twin-coverage)", s.classify(wire, api) == ("core", []),
+          s.classify(wire, api))
     tier, why = s.classify(PLANAR, api)
     check("planar selectors", tier == "planar selectors" and set(why) == {"faces", "vertices", "hole"}, why)
     check("fillet refused", s.classify(FILLET, api) == ("refused", ["fillet"]), s.classify(FILLET, api))

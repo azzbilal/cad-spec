@@ -14,8 +14,10 @@ Scores are only comparable within one scorer version
   where CadQuery puts it. `angle` other than 360 is refused.
 - A `close()` gap from 1e-12 to 1e-6 mm is refused: CadQuery adds no closing segment there, and OCCT
   closes the wire within its tolerance with a one-sided volume bias of about 5 x gap (measured on own
-  parts) and an invalid solid from 5e-7 mm. Open, broken or off-plane chains and segments at most 1e-6 mm
-  are refused. Trust-check section 9.14.
+  parts) and an invalid solid from 5e-7 mm. Open, broken, off-plane or self-touching chains, segments at
+  most 1e-6 mm, and a small closure gap on a thin outline (its bias could reach the volume tolerance) are
+  refused, as are cylinders with a height or radius at most 1e-6 mm and polygons with sides that short
+  (OCCT is wrong there). `shim_coverage` counts an explicit `wire()` as core. Trust-check section 9.14.
 
 ### BenchCAD walk cut to the first 2,000 programs (record amendment, fourth part; no code change)
 - `docs/experiments/benchcad-replay-sample.md`: Bilal's dated amendment of
