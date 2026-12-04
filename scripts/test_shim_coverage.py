@@ -73,7 +73,8 @@ def test_classify() -> None:
     # Twin step A: edges() takes "S1 or S2"; faces() still does not; "and" stays refused for both.
     for code, want in (('result = cq.Workplane().box(2, 2, 2).edges(">Z or <Z")', "planar selectors"),
                        ('result = cq.Workplane().box(2, 2, 2).faces(">Z or <Z")', "refused"),
-                       ('result = cq.Workplane().box(2, 2, 2).edges(">Z and |X")', "refused")):
+                       ('result = cq.Workplane().box(2, 2, 2).edges(">Z and |X")', "refused"),
+                       ('result = cq.Workplane().box(2, 2, 2).edges("+Z")', "refused")):
         check(f"classifier: {code}", s.classify(code, api)[0] == want, s.classify(code, api))
     check("OCP import refused", s.classify(OCP_IMPORT, api) == ("refused", ["imports OCP.BRepPrimAPI"]),
           s.classify(OCP_IMPORT, api))

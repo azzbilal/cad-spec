@@ -50,8 +50,8 @@ PLANAR = frozenset({
 })
 IGNORED = frozenset({"export", "exportStep", "exportStl", "exportSvg", "show_object", "toSvg", "toString"})
 SIMPLE_SELECTOR = re.compile(r"^\s*[<>|#+-]?\s*[XYZ]\s*$")
-# edges() also takes "S1 or S2 ..." of axis selectors (cq_shim._select_edges, twin step A).
-EDGE_SELECTOR = re.compile(r"^\s*[<>|#+-]?\s*[XYZ](\s+or\s+[<>|#+-]?\s*[XYZ])*\s*$")
+# edges() takes >A, <A, |A, #A and "S1 or S2 ..." of them (cq_shim._select_edges, twin step A).
+EDGE_SELECTOR = re.compile(r"^\s*[<>|#]\s*[XYZ](\s+or\s+[<>|#]\s*[XYZ])*\s*$")
 SELECTING = ("faces", "edges", "vertices")
 TIERS = ("core", "planar selectors", "refused")
 

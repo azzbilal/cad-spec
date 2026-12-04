@@ -7,7 +7,8 @@ Scores are only comparable within one scorer version
 
 ### Twin edges and edge selectors, step A of chamfer and fillet (`scripts/`; no package or scorer change)
 - `cq_shim` now has `edges(selector)` and `Solid.Edges()`: segments between plane faces, full circles where
-  a plane crosses a cylinder, and OCCT's seam on every full cylinder face (where its construction puts it).
+  a plane crosses a cylinder, and OCCT's seam on full cylinder faces (where its construction puts it);
+  refused once a boolean met two coaxial cylinders of one radius, where OCCT's seam is not predictable.
   Selectors `>A`, `<A`, `|A`, `#A` and `"S1 or S2"`; `shim_coverage` accepts "or" for `edges`. Chamfer
   and fillet stay refused (steps B and C). The two halves of a circle `extrude(both=True)` stay two faces,
   as in OCCT. Design note: measurements and Bilal's answers appended. Trust-check section 9.15.
