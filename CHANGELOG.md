@@ -103,6 +103,14 @@ Scores are only comparable within one scorer version
   to about 2e-7 mm and fills the gap), edge, point or narrower strip
   contacts (OCCT keeps a 3e-7 mm strip as two solids), and face queries on
   a joined solid are refused. Trust-check section 9.13.
+- Codex review of PR #53 (round 1, five findings, all fixed): the weld
+  joins only plane faces (a facet of a curved face in contact is refused);
+  a join whose gap fill (OCCT adds it, overlap area x gap) exceeds 1e-10 of
+  the components' volume is refused; two fuse operands at exact contact
+  are checked before the fuse, so a strip at most 1e-6 mm wide that
+  manifold3d would merge is refused; the delivered Euler characteristic
+  is withheld when a stack object holds a joined solid; far pairs are
+  skipped on their bounding boxes before the gap search.
 
 ### BenchCAD sample rule (record and `scripts/`; no package or scorer change)
 - `docs/experiments/benchcad-replay-sample.md` registers the BenchCAD

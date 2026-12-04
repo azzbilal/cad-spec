@@ -1500,9 +1500,21 @@ Open, so the next measurement's claim does not overreach:
 - manifold3d's own union merges two boxes at exact contact (g = 0) that share a strip from 1e-10 to 1e-6
   mm wide into one component before the weld runs; OCCT keeps them as two up to 3e-7 mm (blind check).
   Wrong on main from about 5e-9 mm up; below about 4e-9 mm it is new here, because exact coordinates
-  keep strips that main's 2^-28 mm grid collapsed. It cannot be fixed in the weld.
+  keep strips that main's 2^-28 mm grid collapsed. It cannot be fixed in the weld. (Closed by the
+  Codex round 1 fixes below: such a fuse is now refused on its operands.)
 - The weld is planar contact found on the meshes. Curved contact (a cylinder on a face, or coaxial
   faceted surfaces that do not coincide) is still decided by the facet-depth refusal.
+
+Codex review of PR #53, round 1 (3 December 2026; five findings, statuses in the workshop review file).
+Each fix has a hand-built test whose expected value comes from construction and which fails on de1b9f4:
+
+| Finding | Change | Test |
+|---|---|---|
+| The weld left out the gap fill OCCT adds (0.25 x 0.5 x 10 boxes 6e-10 mm apart: +3e-9 mm3, above the 2.5e-9 tolerance) | `_face_contact` also returns the fill, the overlap area times the larger vertex distance; `_weld_groups` refuses when the total fill exceeds FILL_SHARE = 1e-10 of the components' volume (a known bias is refused, not absorbed, P27) | thin pair at 6e-10 refused, at 0 one solid; the 10.3 pair at 5e-10 still one solid |
+| A cylinder's flat facet was taken for a plane (r 0.001, 5e-10 gap) | `_triangles` marks triangles whose source face is a plane; an overlap that involves a triangle of a non-plane face is refused as curved contact (FP07) | facet 5e-10 from a box refused |
+| Item 2C above: manifold3d merges an exact-contact strip before the weld | `_refuse_merged_contact` runs on the fuse operands: two components of different operands within WELD_GAP need a real overlap (intersection mean thickness 2 V / A above 1e-6 mm) or a plane strip wider than 1e-6 mm, else the fuse is refused | strips 3e-10 and 1e-7 mm at g = 0 refused, 1e-5 mm one solid |
+| `min_gap` ran on every pair | a bounding-box check `_apart` skips far pairs first, in `_weld_groups` and the operand check | none (the timing run was stopped when the laptop froze; Bilal: skip the speed test) |
+| The delivered Euler characteristic came from the unwelded mesh (4 where OCCT gives 2) | `shim_delivered` withholds the Euler characteristic when a stack object holds a joined solid (withheld, never a wrong number, P10); it is recorded only, never in the flag rule | welded pair: withheld; two clear boxes: 4 = 2 x (8 - 12 + 6) |
 - `faces()`, `workplane()` on a face and the selectors are refused on a joined solid, which costs coverage
   for programs that union and then select faces.
 - Only fuse was probed against OCCT. The weld in a cut or thru-all result rests on an argument that is
