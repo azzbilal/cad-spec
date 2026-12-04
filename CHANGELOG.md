@@ -19,6 +19,12 @@ Scores are only comparable within one scorer version
   refused, as are cylinders with a height or radius at most 1e-6 mm and polygons with sides that short
   (OCCT is wrong there). `shim_coverage` counts an explicit `wire()` as core. Trust-check section 9.14.
 
+### BenchCAD walk: 0867 ruled a false flag (appended record section; no code change)
+- `docs/experiments/benchcad-replay-2000/README.md`: Bilal's verdict of 4 December 2026, appended. The
+  hollow tube's OCCT volume is 5.9e-5 mm3 low from bore walls 2e-7 mm past an end cap, inside OCCT's
+  tolerance; the twin is exact. Flags: 0 true, 18 false, 0 unresolved; false-flag rate 18 in 211,
+  95% 0.05134 to 0.13147 (the entry below keeps the counts of 3 December). The flag rule is unchanged.
+
 ### BenchCAD walk cut to the first 2,000 programs (record amendment, fourth part; no code change)
 - `docs/experiments/benchcad-replay-sample.md`: Bilal's dated amendment of
   3 December 2026, committed while the walk ran and before it was stopped.
