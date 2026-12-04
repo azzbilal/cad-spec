@@ -25,6 +25,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import cq_shim as cq
@@ -566,6 +568,22 @@ def test_line_outlines() -> None:
     # Codex review r2. An internal joint 5e-13 apart on the same thin outline: refused by the same budget.
     refused("result = cq.Workplane().polyline([(0, 0), (10, 0)]).moveTo(10, 5e-13).lineTo(10, 2e-6)"
             ".lineTo(0, 2e-6).close().extrude(3)", "volume bias", "internal joint")
+    # Codex review r3: the budget sums the gaps. On 10 x 0.001 (perimeter 20.002, area 0.01) the budget is
+    # 1e-10 x 0.01 / 20.002 = 5.0e-14 mm: one internal gap of 4e-14 builds (shoelace 0.01 - 2e-13 by hand),
+    # two of them (8e-14) are refused. A largest-gap rule would build both.
+    gaps = ("result = cq.Workplane().polyline([(0, 0), (10, 0)]).moveTo(10, {g1}).lineTo(10, 0.001)"
+            ".lineTo(0, 0.001).moveTo({g2}, 0.001).lineTo(0, 0).close().extrude(3)")
+    for g1, g2 in (("4e-14", "0"), ("0", "4e-14")):
+        res, _ = run(gaps.format(g1=g1, g2=g2))
+        check(f"one internal gap ({g1}, {g2}) on 10 x 0.001: built", close(volume(res), 0.03, 1e-12), volume(res))
+    refused(gaps.format(g1="4e-14", g2="4e-14"), "volume bias", "two 4e-14 gaps")
+    # Codex review r3: the area is taken relative to the first vertex. Square 0.0132 at x = 1e6: by construction
+    # its sides are fl(1e6 + 0.0132) - 1e6 (exact, Sterbenz) and 0.0132; the uncentred sum was 3.5e-9 low.
+    x0, s = 1e6, 0.0132
+    sq = np.array([[x0, 0.0], [x0 + s, 0.0], [x0 + s, s], [x0, s]])
+    want = ((x0 + s) - x0) * s
+    check("outline area 1e6 mm out: centred", abs(cq._outline_area(sq) - want) <= 1e-15 * want,
+          cq._outline_area(sq) - want)
     # A triangle whose apex is 1e-7 from the opposite side: OCCT 6e-7 mm3, the mesh 1.5e-6: refused. A plain
     # triangle (0, 0), (10, 0), (4, 3): area 15 by hand.
     refused("result = cq.Workplane().polyline([(0, 0), (10, 0), (4, 1e-7)]).close().extrude(3)", "touches itself")
