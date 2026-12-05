@@ -913,6 +913,22 @@ def test_r2_row4_raw_booleans() -> None:
     check("r2 row 4: raw fuse volume 2000", close(volume(res), 2000.0), volume(res))
 
 
+def test_r2_row5_findsolid_identity() -> None:
+    # Codex r2 row 5: findSolid() over a stack of disjoint boxes makes a compound that shares their solids, so the
+    # compound (or its solids) with one of the boxes counts each edge once: 2 boxes x 12 = 24 (OCCT 24); its top faces
+    # with box 0: box 0's 12 and box 1's 4 top edges = 16. Two boxes built separately still coincide and stay
+    # refused (test_r1_row4_edge_identity).
+    two = "c = cq.Workplane().pushPoints([(0, 0), (10, 0)]).box(2, 2, 2, combine=False); "
+    for label, code in (("compound + box", two + "result = cq.Workplane().add(c.findSolid()).add(c.vals()[0])"),
+                        ("its solids + box", two + "result = cq.Workplane().add(c.findSolid().Solids())"
+                         ".add(c.vals()[1])"),
+                        ("its top faces + box", two + "result = cq.Workplane().add(cq.Workplane()"
+                         ".add(c.findSolid()).faces('>Z')).add(c.vals()[0])")):
+        want = 16 if "faces" in code else 24
+        res, _ = run(code)
+        check(f"r2 row 5: findSolid {label}: {want} edges", res.edges().size() == want, res.edges().size())
+
+
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
@@ -921,7 +937,8 @@ def main() -> int:
               test_cylinder, test_polygon, test_line_outlines, test_edges,
               test_r1_row2_seam_per_circle, test_r1_row1_half_cylinders, test_r1_row6_separated_coaxial,
               test_r1_row4_edge_identity, test_r1_row5_unordered_copies, test_r2_row1_hidden_tangency,
-              test_r2_row2_unordered_through_builders, test_r2_row3_stack_union_guards, test_r2_row4_raw_booleans):
+              test_r2_row2_unordered_through_builders, test_r2_row3_stack_union_guards, test_r2_row4_raw_booleans,
+              test_r2_row5_findsolid_identity):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run

@@ -740,6 +740,9 @@ class Solid(Shape):
         # Identity of the OCCT shape this stands for: kept by its own solids (Solids()), new for any new shape.
         # Edges dedupe on (origin, geometry), as CadQuery dedupes on IsSame (Codex r1 of loop/twin-edges).
         self.origin: object = object()
+        # One identity per part when the parts are other shapes' solids (findSolid's compound shares them in OCCT;
+        # Codex r2 of loop/twin-edges-v2): their faces and edges keep those shapes' identities.
+        self.part_origins: list[object] | None = None
 
     def ShapeType(self) -> str:  # noqa: N802
         return "Solid" if len(self.parts) == 1 else "Compound"
@@ -768,27 +771,38 @@ class Solid(Shape):
             raise NotSupported(f"{what} of a Solid.cut or Solid.fuse result without clean() (OCCT keeps the edges "
                                "a tool imprints, the twin does not; Codex r2 of loop/twin-edges-v2)")
 
+    def _origins(self) -> list[object]:
+        return self.part_origins if self.part_origins is not None else [self.origin] * len(self.parts)
+
+    def _by_part(self, what: str, read: Any) -> list[Any]:
+        """`read` (faces or edges of a manifold) with each item owned by its shape: the whole compound, or each
+        part with its own identity (`part_origins`; the parts stand clear of each other, `manifold` checks)."""
+        m = self.manifold(what)
+        pieces = [(m, self.origin)] if self.part_origins is None else list(zip(self.parts, self.part_origins,
+                                                                               strict=True))
+        out = []
+        for piece, owner in pieces:
+            for item in read(piece):
+                item.owner = owner
+                out.append(item)
+        return out
+
     def Faces(self) -> list[Face]:  # noqa: N802
         self._refuse_raw("faces")
-        faces = _faces_of(self.manifold("faces"))
-        for f in faces:
-            f.owner = self.origin
-        return faces
+        return self._by_part("faces", _faces_of)
 
     def Edges(self) -> list[SolidEdge]:  # noqa: N802
         self._refuse_raw("edges")
-        edges = _edges_of(self.manifold("edges"))
-        for e in edges:
-            e.owner = self.origin
-        return _Unordered(edges)
+        return _Unordered(self._by_part("edges", _edges_of))
 
     def Solids(self) -> list[Solid]:  # noqa: N802
         out = []
-        for p in self.parts:
-            out.extend(Solid([_joined(g)]) for g in _weld_groups(p))
-        for kid in out:
-            kid.origin = self.origin  # a compound's solids share its edges in OCCT
-            kid.raw = self.raw
+        for p, origin in zip(self.parts, self._origins(), strict=True):
+            for g in _weld_groups(p):
+                kid = Solid([_joined(g)])
+                kid.origin = origin  # a compound's solids share its edges in OCCT
+                kid.raw = self.raw
+                out.append(kid)
         return _Unordered(out) if not self.ordered and len(out) > 1 else out
 
     def _bool(self, kind: str, tools: list[Solid], args: list[Any] | None = None, halves: bool = False) -> Solid:
@@ -1462,6 +1476,7 @@ class Workplane:
                 out = Solid([p for s in found for p in s.parts], ordered=ordered and len(found) == len(
                     [o for o in node.objects if isinstance(o, Solid)]))
                 out.raw = any(s.raw for s in found)
+                out.part_origins = [o for s in found for o in s._origins()]
                 return out
             node = node.parent
         if required:
@@ -1649,7 +1664,7 @@ class Workplane:
         for o in src.objects:
             if isinstance(o, Solid):
                 for e in o.Edges():
-                    found.setdefault((id(o.origin), e.key), e)
+                    found.setdefault((id(e.owner), e.key), e)
             elif isinstance(o, Face):
                 if o.mesh is None or o.owner is None:
                     raise NotSupported("edges of a face without its solid")
