@@ -97,6 +97,23 @@ def test_classify() -> None:
             got = None
         check(f"selector {sel!r}: classifier and twin agree, {n} edges", static == (n is not None) and got == n,
               (static, got))
+    # Codex r2 of loop/twin-edges-v2: the selector given as `selector=` or as None follows the same table (box(2, 4, 6)
+    # by hand: 4 top edges, 12 edges, 6 faces); `**kwargs` may hide a selector: refused statically.
+    for call, n in (("edges(selector='>Z')", 4), ("edges(selector='>Z or <Z')", 8), ("edges(selector='+Z')", None),
+                    ("edges(None)", 12), ("edges(selector=None)", 12), ("faces(None)", 6),
+                    ("faces(selector='>Z')", 1), ("faces(selector='>Z or <Z')", None)):
+        code = f"result = cq.Workplane().box(2, 4, 6).{call}"
+        static = s.classify(code, api)[0] == "planar selectors"
+        cq_shim.set_level(64)
+        ns = {"cq": cq_shim}
+        try:
+            exec(code, ns)
+            got = ns["result"].size()
+        except cq_shim.NotSupported:
+            got = None
+        check(f"{call}: classifier and twin agree, {n}", static == (n is not None) and got == n, (static, got))
+    check("**kwargs in edges() refused statically",
+          s.classify("k = {}\nresult = cq.Workplane().box(2, 2, 2).edges(**k)", api)[0] == "refused")
     check("OCP import refused", s.classify(OCP_IMPORT, api) == ("refused", ["imports OCP.BRepPrimAPI"]),
           s.classify(OCP_IMPORT, api))
     check("syntax error refused", s.classify("result = (", api) == ("refused", ["does not parse"]))
