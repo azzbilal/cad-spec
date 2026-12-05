@@ -1006,9 +1006,47 @@ def _topology(m: Any) -> tuple[list[Face], np.ndarray, np.ndarray, np.ndarray]:
         f = Face(s[0], s[1] if s[0] == "plane" else None, centre, float(w.sum()),
                  (s[0], tuple(np.round(centre, 6))))
         f.surface, f.index, f.mesh = s, len(faces), m
+        pts = tri[idx].reshape(-1, 3)
+        f.lo, f.hi = pts.min(axis=0), pts.max(axis=0)
         face_of[idx] = len(faces)
         faces.append(f)
+    _refuse_hidden_tangency(faces)
     return faces, face_of, vp, tv
+
+
+def _refuse_hidden_tangency(faces: list[Face]) -> None:
+    """Refuse a solid where a cylinder face may touch another cylinder face (parallel axes) or a plane face
+    parallel to its axis. OCCT splits faces and edges at a tangency (two d5 holes 5 mm apart: 10 faces and 23
+    edges, the twin 8 and 18; Codex r2 of loop/twin-edges-v2), and the inscribed facets hide it: they make
+    holes and bosses smaller, so a true overlap up to two facet depths can look like a clear gap (P27: a
+    one-sided bias, refused, never folded into a tolerance). Clearance `g` is read on the analytic surfaces:
+    d - (r1 + r2) and |r1 - r2| - d for two cylinders, the axis-to-plane distance minus r for a plane; refused
+    when -(2 depth + REFUSE_GAP) <= g <= REFUSE_GAP and the two faces' boxes come that close."""
+    depth = _facet_depth()
+    band = 2.0 * depth + REFUSE_GAP
+    cyl = [f for f in faces if f.kind == "cylinder"]
+    for i, a in enumerate(cyl):
+        axis, c, r = a.surface[1], a.surface[2], a.surface[3]
+        for b in [*cyl[i + 1:], *(f for f in faces if f.kind == "plane")]:
+            if bool(np.any(a.lo - band > b.hi)) or bool(np.any(b.lo - band > a.hi)):
+                continue
+            if b.kind == "plane":
+                n, offset = b.surface[1], b.surface[2]
+                if abs(float(n @ axis)) > 1e-9:
+                    continue
+                gaps = [abs(float(n @ c) - offset) - r]
+            else:
+                if float(np.linalg.norm(np.cross(axis, b.surface[1]))) > 1e-9:
+                    continue
+                w = b.surface[2] - c
+                d = float(np.linalg.norm(w - axis * (w @ axis)))
+                rb = b.surface[3]
+                if d < PLANE_TOL and abs(r - rb) < PLANE_TOL:
+                    continue  # one surface (split faces): not a tangency
+                gaps = [d - (r + rb), abs(r - rb) - d]
+            if any(-band <= g <= REFUSE_GAP for g in gaps):
+                raise NotSupported("a cylinder face that may touch another face tangentially (the mesh's facets "
+                                   "can hide where OCCT splits faces and edges)")
 
 
 def _chains(mesh_edges: list[tuple[int, int]]) -> list[tuple[list[int], list[int]]]:

@@ -828,6 +828,35 @@ def test_r1_row5_unordered_copies() -> None:
         refused("result = " + code, "positional pick", code[-40:])
 
 
+PLATE = "cq.Workplane().box(20, 20, 4).faces('>Z').workplane()"
+
+
+def test_r2_row1_hidden_tangency() -> None:
+    # Codex r2 row 1: a hole tangent to another hole, to a side face or inside a boss (OCCT splits faces and edges
+    # there; two d5 holes 5 mm apart: 10 faces, 23 edges) is refused, also with the hole's frame turned (no mesh
+    # vertex on the tangent line) and with a true overlap of 1e-6 that the facets hide. Clear by more than
+    # REFUSE_GAP: answered, by hand: plate 6 faces and 12 edges, each through hole 1 face and 3 edges (2 rims and
+    # a seam). Centres (3, 4 + 2.5e-6) stand 5 + 2e-6 apart: 2e-6 clear.
+    for label, code in (
+            ("two holes tangent", PLATE + ".pushPoints([(0, 0), (3, 4)]).hole(5)"),
+            ("two holes overlapping 1e-6", PLATE + ".pushPoints([(0, 0), (3, 4 - 1.25e-6)]).hole(5)"),
+            ("hole tangent to a side", PLATE + ".pushPoints([(7.5, 0)]).hole(5)"),
+            ("hole tangent to a side, frame turned 10", PLATE + ".center(7.5, 0).transformed(rotate=(0, 0, 10))"
+             ".hole(5)"),
+            ("hole tangent inside a boss, turned 10", "cq.Workplane().circle(5).extrude(4).faces('>Z').workplane()"
+             ".center(3, 0).transformed(rotate=(0, 0, 10)).hole(4)")):
+        for query in (".faces()", ".edges()"):
+            refused("result = " + code + query, "tangentially", label + query)
+    for label, code, faces, edges in (
+            ("two holes 0.41 apart", PLATE + ".pushPoints([(0, 0), (3, 4.5)]).hole(5)", 8, 18),
+            ("two holes 2e-6 clear", PLATE + ".pushPoints([(0, 0), (3, 4 + 2.5e-6)]).hole(5)", 8, 18),
+            ("hole 0.5 from a side", PLATE + ".pushPoints([(7, 0)]).hole(5)", 7, 15),
+            ("hole 2e-6 from a side", PLATE + ".pushPoints([(7.5 - 2e-6, 0)]).hole(5)", 7, 15)):
+        res, _ = run("result = " + code)
+        got = (res.faces().size(), res.edges().size())
+        check(f"r2 row 1: {label}: {faces} faces, {edges} edges", got == (faces, edges), got)
+
+
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
@@ -835,7 +864,7 @@ def main() -> int:
               test_vertices_far_from_origin, test_exact_profile_coordinates, test_face_contact_weld,
               test_cylinder, test_polygon, test_line_outlines, test_edges,
               test_r1_row2_seam_per_circle, test_r1_row1_half_cylinders, test_r1_row6_separated_coaxial,
-              test_r1_row4_edge_identity, test_r1_row5_unordered_copies):
+              test_r1_row4_edge_identity, test_r1_row5_unordered_copies, test_r2_row1_hidden_tangency):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run
