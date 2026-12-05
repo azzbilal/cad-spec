@@ -714,6 +714,12 @@ class _Unordered(list):  # type: ignore[type-arg]
         return _Unordered(self)
 
 
+def _like(src: list[Any], out: list[Any]) -> list[Any]:
+    """`out`, built one item per item of `src` in its order, keeps `src`'s unordered mark (Codex r2 of
+    loop/twin-edges-v2: `edges('>Z').box(1, 1, 1, combine=False).first()` picked another edge's box)."""
+    return _Unordered(out) if isinstance(src, _Unordered) and len(out) > 1 else out
+
+
 class Shape:
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__"):
@@ -1454,7 +1460,7 @@ class Workplane:
                 pts.append(o.Center().v.copy())
             else:
                 raise NotSupported(f"eachpoint over {type(o).__name__}")
-        return pts
+        return _like(self.objects, pts)
 
     def pushPoints(self, pntList: Any) -> Workplane:  # noqa: N802, N803
         vecs = []
@@ -1596,7 +1602,7 @@ class Workplane:
                         out.append(v)
             elif isinstance(o, (Solid, Face, Edge, SolidEdge)):
                 raise NotSupported("vertices of a face, solid or edge")
-        return self.newObject(out)
+        return self.newObject(_like(src.objects, out))
 
     def edges(self, selector: Any = None, tag: Any = None) -> Workplane:
         """CadQuery's edges(): the distinct edges of every solid and face on the stack (`_edges_of`), then the
@@ -1645,7 +1651,8 @@ class Workplane:
     def _wires(self, loop: Loop, construction: bool) -> Workplane:
         """eachpoint for a wire: one copy per stack point, in the plane's axes (`useLocalCoordinates`)."""
         out = []
-        for p in self._points():
+        pts = self._points()
+        for p in pts:
             local = self.plane.to_local(p)
             if abs(local[2]) > 1e-9:
                 raise NotSupported("wire off the workplane")
@@ -1658,7 +1665,7 @@ class Workplane:
             if not construction:
                 self.ctx.pending.append(w)
             out.append(w)
-        return self.newObject(out)
+        return self.newObject(_like(pts, out))
 
     def rect(self, xLen: float, yLen: float, centered: Any = True, forConstruction: bool = False) -> Workplane:  # noqa: N803
         if isinstance(centered, bool):
@@ -1863,7 +1870,8 @@ class Workplane:
         y0, y1 = sorted((off[1], off[1] + width))
         z0, z1 = sorted((off[2], off[2] + height))
         local = _prism([Loop("poly", [(x0, y0), (x1, y0), (x1, y1), (x0, y1)])], z0, z1, SEGMENTS)
-        made = [Solid([_placed(local, self.plane, p)]) for p in self._points()]
+        pts = self._points()
+        made = _like(pts, [Solid([_placed(local, self.plane, p)]) for p in pts])
         return self._combine(made, combine)
 
     def cylinder(self, height: float, radius: float, direct: Any = (0, 0, 1), angle: float = 360,
@@ -1892,7 +1900,8 @@ class Workplane:
         if not np.array_equal(z, np.array([0.0, 0.0, 1.0])):
             x = _ax3_xdir(z)
             local = local.transform(np.column_stack([x, _unit(np.cross(z, x)), z, np.zeros(3)]))
-        made = [Solid([_placed(local, self.plane, p)]) for p in self._points()]
+        pts = self._points()
+        made = _like(pts, [Solid([_placed(local, self.plane, p)]) for p in pts])
         return self._combine(made, combine)
 
     def extrude(self, until: Any, combine: Any = True, clean: bool = True, both: bool = False,

@@ -857,6 +857,20 @@ def test_r2_row1_hidden_tangency() -> None:
         check(f"r2 row 1: {label}: {faces} faces, {edges} edges", got == (faces, edges), got)
 
 
+def test_r2_row2_unordered_through_builders() -> None:
+    # Codex r2 row 2: one shape per selected edge keeps the edges' unordered mark (OCCT put the first box at
+    # (-5, 0, 5), the twin at (0, -5, 5)): first() and val() refused. Order free uses stay answered: 4 boxes,
+    # and combine=True on a 10 mm cube adds 3/4 of each 1 mm box (centred on an edge, a quarter inside): 1003.
+    sel = "cq.Workplane().box(10, 10, 10).edges('>Z')"
+    for code in (sel + ".box(1, 1, 1, combine=False).first()", sel + ".box(1, 1, 1, combine=False).val()",
+                 sel + ".cylinder(1, 0.5, combine=False).first()"):
+        refused("result = " + code, "positional pick", code[-45:])
+    res, _ = run("result = " + sel + ".box(1, 1, 1, combine=False)")
+    check("r2 row 2: 4 boxes on the top edges", res.size() == 4, res.size())
+    res, _ = run("result = " + sel + ".box(1, 1, 1)")
+    check("r2 row 2: combine=True: volume 1003", close(volume(res), 1003.0), volume(res))
+
+
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
@@ -864,7 +878,8 @@ def main() -> int:
               test_vertices_far_from_origin, test_exact_profile_coordinates, test_face_contact_weld,
               test_cylinder, test_polygon, test_line_outlines, test_edges,
               test_r1_row2_seam_per_circle, test_r1_row1_half_cylinders, test_r1_row6_separated_coaxial,
-              test_r1_row4_edge_identity, test_r1_row5_unordered_copies, test_r2_row1_hidden_tangency):
+              test_r1_row4_edge_identity, test_r1_row5_unordered_copies, test_r2_row1_hidden_tangency,
+              test_r2_row2_unordered_through_builders):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run
