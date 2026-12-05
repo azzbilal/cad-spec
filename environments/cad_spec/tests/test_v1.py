@@ -266,6 +266,26 @@ def test_taskset_fails_fast_when_the_scorer_cannot_run(monkeypatch):
     monkeypatch.setattr(v1_mod, "require_cadquery", dead)
     with pytest.raises(ScorerUnavailableError):
         CadSpecTaskset(CadSpecTasksetConfig())
+    with pytest.raises(ScorerUnavailableError):
+        CadSpecTaskset(config=CadSpecTasksetConfig())
+
+
+def test_taskset_keeps_the_verifiers_05_contract(monkeypatch):
+    """0.6.1: verifiers 0.5 refuses a Taskset subclass that defines __init__, so the
+    fail-fast check lives in __new__. It runs once per construction and never for
+    the views, which copy the taskset (copy.copy calls __new__ with no config)."""
+    import cad_spec.v1 as v1_mod
+
+    assert "__init__" not in CadSpecTaskset.__dict__
+    calls = []
+    monkeypatch.setattr(v1_mod, "require_cadquery", lambda: calls.append(1) or "test")
+    cfg = CadSpecTasksetConfig(tier="L0", split="train")
+    taskset = CadSpecTaskset(cfg)
+    assert taskset.config is cfg and len(calls) == 1
+    view = taskset.shuffle(seed=0)  # a copy in verifiers 0.3.1, 0.4 and 0.5
+    assert view is not taskset
+    assert sorted(t.data.spec_id for t in view) == sorted(s.id for s in TRAIN_SPECS)
+    assert len(calls) == 1
 
 
 def test_validate_scores_the_reference():

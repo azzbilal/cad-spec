@@ -50,14 +50,17 @@ jobs:
   # taskset tests must run on Linux, and load_environment must fail with a
   # clear message (tests/test_environment.py). On Windows verifiers.v1 cannot
   # import, so that lane proves the package and scorer stay importable.
+  # verifiers 0.4.1 keeps its own lane (0.6.1): 0.5 refuses a Taskset that
+  # overrides __init__, and the taskset must load under both.
   test-newest-verifiers:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, python: "3.11", require_v1: "1" }
-          - { os: ubuntu-latest, python: "3.12", require_v1: "1" }
-          - { os: windows-latest, python: "3.12", require_v1: "" }
+          - { os: ubuntu-latest, python: "3.11", require_v1: "1", verifiers: "verifiers" }
+          - { os: ubuntu-latest, python: "3.12", require_v1: "1", verifiers: "verifiers" }
+          - { os: ubuntu-latest, python: "3.12", require_v1: "1", verifiers: "verifiers==0.4.1" }
+          - { os: windows-latest, python: "3.12", require_v1: "", verifiers: "verifiers" }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -70,7 +73,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: pip install -e ".[dev]"
-      - run: pip install --upgrade verifiers
+      - run: pip install --upgrade "${{ matrix.verifiers }}"
       - name: The lane really runs verifiers 0.4 or later
         run: python -c "import verifiers as v; t = tuple(int(p) for p in v.__version__.split('.')[:2]); print(v.__version__); assert t >= (0, 4), t"
       - run: mypy cad_spec
