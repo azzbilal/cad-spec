@@ -18,6 +18,12 @@ Scores are only comparable within one scorer version
   `add()`, `workplaneFromTagged()` and `copyWorkplane()`, selector arms split on any whitespace, `Solid.Edges`
   classified as planar. New refusals: half-cylinder faces after a later touching boolean, coincident edges of
   two shapes on one stack.
+- Codex review r2 of step A. New refusals, also for `faces()` (on main already): a cylinder face within two
+  facet depths of tangency with another cylinder or a plane parallel to its axis (OCCT splits faces and edges
+  there), and faces or edges of a `Solid.cut`/`Solid.fuse` result before `clean()` (OCCT keeps imprinted
+  edges). Fixed: shapes built one per selected edge keep the unordered mark; `add(a).add(b).union()` gets the
+  coaxial and half-cylinder guards of `a.union(b)`; `findSolid()`'s compound keeps its solids' identities (no
+  longer refused with one of them); `shim_coverage` reads `selector=` and None.
 
 ### Twin coverage: cylinder, polygon, polyline, lineTo (`scripts/`; no package or scorer change; nothing run on BenchCAD)
 - `cq_shim` now mirrors `Workplane.cylinder`, `polygon`, `polyline` and `lineTo`, the commonest shim

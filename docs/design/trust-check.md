@@ -1629,6 +1629,33 @@ until steps B and C.
   bounding boxes (a notch on one half only, 9 faces in OCCT, is refused); the coaxial rule also tests bounding
   boxes, and a gap of a few 1e-6 mm is refused earlier by the facet-depth rule; two separately built equal
   shapes on one stack are refused (OCCT 24 edges).
+- Codex review r2 (5 December 2026; 4 P2, 2 P3; measured in CadQuery 2.8 / OCCT 7.9.3 before the fix,
+  `../twin-chamfer-fillet-measure/probe_r2-before.txt` and `-after.txt`). Two of the fixes also change
+  `faces()`, which is on main already: both are new refusals, never a new number.
+  Tangency the facets can hide (`_refuse_hidden_tangency`, in `_topology`, so faces and edges): OCCT splits
+  faces and edges where a cylinder touches another (two d5 holes 5 mm apart: 10 faces, 23 edges; the twin 8
+  and 18; a hole tangent to a side: 9 and 20 against 7 and 15 with the hole's frame turned 10 degrees). The
+  inscribed facets make holes and bosses smaller, so a true overlap up to two facet depths looks clear (a
+  1.25e-6 overlap: OCCT 24 edges). Refused: a cylinder face whose clearance to another cylinder face on a
+  parallel axis (d - (r1 + r2) or |r1 - r2| - d) or to a plane face parallel to its axis (distance minus r),
+  read on the analytic surfaces, lies in [-(2 facet depths + 1e-6), 1e-6] mm with the faces' boxes that
+  close. Clear by 2e-6 mm: answered and equal to OCCT (8 faces, 18 edges; 7 and 15).
+  Uncleaned booleans (`Solid.raw`): `Solid.cut` and `Solid.fuse` do not clean, and OCCT keeps the edges a
+  touching tool imprints (a 2 mm cube touching a 10 mm cube's face: 7 faces, 16 edges; two cubes side by
+  side: 10 and 20). Their faces and edges are refused, through `Solids()`, `translate()`, compounds and
+  `findSolid()`; `clean()` returns a new, clean shape (6 and 12, as OCCT) and leaves its receiver raw.
+  Workplane methods clean, as CadQuery's do. Over-refusal: an uncleaned cut that imprints nothing (a through
+  hole) is refused too.
+  Also fixed: shapes built one per selected edge (`box`, `cylinder`, wires, `vertices`) keep the edges'
+  unordered mark (`.edges(">Z").box(1, 1, 1, combine=False).first()` put the box at (0, -5, 5), OCCT at
+  (-5, 0, 5)); a fuse hands every original part to the coaxial and half-cylinder guards, so
+  `add(a).add(b).union()` is refused where `a.union(b)` is (the twin gave 9 faces, OCCT 8), and the unordered
+  branch of a compound fuse runs the contact and coaxial guards; `findSolid()`'s compound keeps its solids'
+  identities (`part_origins`), so it and one of its boxes count 24 edges as OCCT, no longer refused;
+  `shim_coverage` reads the selector given as `selector=` or as None (`edges(selector="+Z")` is refused,
+  `edges(None)` is planar) and refuses `**kwargs`.
+  Seen, not changed (on main already): `shim_coverage` admits `vertices(">Z")` while the twin refuses every
+  `vertices` selector (a wasted replay, never a wrong answer).
 
 ## Appendix: raw probe output (copied before the probes were deleted)
 
