@@ -734,6 +734,9 @@ class Solid(Shape):
     def __init__(self, parts: list[Any], ordered: bool = True) -> None:
         self.parts = parts
         self.ordered = ordered
+        # True for a low-level Solid.cut/fuse result before clean(): OCCT keeps the edges a touching tool imprints
+        # (a 2 mm cube touching a 10 mm cube's face: 7 faces, 16 edges), the twin's topology is the cleaned one.
+        self.raw = False
         # Identity of the OCCT shape this stands for: kept by its own solids (Solids()), new for any new shape.
         # Edges dedupe on (origin, geometry), as CadQuery dedupes on IsSame (Codex r1 of loop/twin-edges).
         self.origin: object = object()
@@ -752,18 +755,28 @@ class Solid(Shape):
 
     def translate(self, vec: Any) -> Solid:
         d = _vec(vec)
-        return Solid([p.translate(tuple(float(c) for c in d)) for p in self.parts], self.ordered)
+        out = Solid([p.translate(tuple(float(c) for c in d)) for p in self.parts], self.ordered)
+        out.raw = self.raw
+        return out
 
     def clean(self) -> Solid:
-        return self
+        """A raw result's cleaned copy: a new shape in OCCT, so a new identity; the receiver stays raw."""
+        return Solid(self.parts, self.ordered) if self.raw else self
+
+    def _refuse_raw(self, what: str) -> None:
+        if self.raw:
+            raise NotSupported(f"{what} of a Solid.cut or Solid.fuse result without clean() (OCCT keeps the edges "
+                               "a tool imprints, the twin does not; Codex r2 of loop/twin-edges-v2)")
 
     def Faces(self) -> list[Face]:  # noqa: N802
+        self._refuse_raw("faces")
         faces = _faces_of(self.manifold("faces"))
         for f in faces:
             f.owner = self.origin
         return faces
 
     def Edges(self) -> list[SolidEdge]:  # noqa: N802
+        self._refuse_raw("edges")
         edges = _edges_of(self.manifold("edges"))
         for e in edges:
             e.owner = self.origin
@@ -775,6 +788,7 @@ class Solid(Shape):
             out.extend(Solid([_joined(g)]) for g in _weld_groups(p))
         for kid in out:
             kid.origin = self.origin  # a compound's solids share its edges in OCCT
+            kid.raw = self.raw
         return _Unordered(out) if not self.ordered and len(out) > 1 else out
 
     def _bool(self, kind: str, tools: list[Solid], args: list[Any] | None = None, halves: bool = False) -> Solid:
@@ -816,9 +830,20 @@ class Solid(Shape):
         return out
 
     def cut(self, *tools: Solid) -> Solid:
-        return self._bool("cut", list(tools))
+        """Shape.cut: no clean, so the result is raw (`_refuse_raw`). Workplane methods call `_cut`, then clean."""
+        out = self._cut(*tools)
+        out.raw = True
+        return out
 
     def fuse(self, *tools: Solid) -> Solid:
+        out = self._fuse(*tools)
+        out.raw = True
+        return out
+
+    def _cut(self, *tools: Solid) -> Solid:
+        return self._bool("cut", list(tools))
+
+    def _fuse(self, *tools: Solid) -> Solid:
         return self._bool("fuse", list(tools))
 
 
@@ -828,7 +853,9 @@ def _compound(shapes: list[Any]) -> Solid:
         if not isinstance(s, Solid):
             raise NotSupported(f"compound of {type(s).__name__}")
         parts.extend(s.parts)
-    return Solid(parts, ordered=all(s.ordered for s in shapes) and not isinstance(shapes, _Unordered))
+    out = Solid(parts, ordered=all(s.ordered for s in shapes) and not isinstance(shapes, _Unordered))
+    out.raw = any(s.raw for s in shapes)
+    return out
 
 
 def _compound_fuse(c: Solid) -> Solid:
@@ -1432,8 +1459,10 @@ class Workplane:
                     return found[0]
                 ordered = not isinstance(node.objects, _Unordered) and all(
                     o.ordered for o in node.objects if isinstance(o, Solid))
-                return Solid([p for s in found for p in s.parts], ordered=ordered and len(found) == len(
+                out = Solid([p for s in found for p in s.parts], ordered=ordered and len(found) == len(
                     [o for o in node.objects if isinstance(o, Solid)]))
+                out.raw = any(s.raw for s in found)
+                return out
             node = node.parent
         if required:
             raise ValueError("Cannot find a solid on the stack or in the parent chain")
@@ -1855,12 +1884,12 @@ class Workplane:
         if combine in (True, "a"):
             obj = _compound(made)
             base = self._find_solid(required=False)
-            r = base.fuse(obj) if base is not None else _compound_fuse(obj)
+            r = base._fuse(obj) if base is not None else _compound_fuse(obj)
             return self.newObject([r])
         if combine in ("cut", "s"):
             obj = _compound(made)
             base = self._find_solid(required=False)
-            return self.newObject([base.cut(obj) if base is not None else obj])
+            return self.newObject([base._cut(obj) if base is not None else obj])
         if combine is False:
             return self.newObject(made)
         raise NotSupported(f"combine={combine!r}")
@@ -1940,7 +1969,7 @@ class Workplane:
         if not isinstance(both, bool):
             raise NotSupported("cutBlind legacy positional taper")
         to_cut = self._extruded(float(until), both, for_cut=True)
-        return self.newObject([self.findSolid().cut(to_cut)])
+        return self.newObject([self.findSolid()._cut(to_cut)])
 
     def cutThruAll(self, clean: bool = True, taper: float = 0) -> Workplane:  # noqa: N802
         if taper or clean is not True:
@@ -1970,7 +1999,7 @@ class Workplane:
         local = _prism([Loop("circle", (0.0, 0.0, diameter / 2.0))], -float(depth), 0.0, SEGMENTS,
                        seam=(-1.0, 0.0, 0.0))  # makeCylinder along local -Z: gp_Ax2 x direction -X
         tools = [Solid([_placed(local, self.plane, p)]) for p in self._points()]
-        return self.newObject([solid.cut(*tools)])
+        return self.newObject([solid._cut(*tools)])
 
     def translate(self, vec: Any) -> Workplane:
         if any(not isinstance(o, Solid) for o in self.objects):
@@ -1996,9 +2025,9 @@ class Workplane:
         if base is not None and not new and len(base.parts) == 1:
             r = base  # CadQuery returns the single solid without a _bool_op call
         elif base is not None:
-            r = base.fuse(*new)
+            r = base._fuse(*new)
         elif len(new) > 1:
-            r = new[0].fuse(*new[1:])
+            r = new[0]._fuse(*new[1:])
         else:
             r = new[0]
         return self.newObject([r])
@@ -2016,7 +2045,7 @@ class Workplane:
             tools = [toCut]
         else:
             raise ValueError(f"Cannot cut type '{type(toCut)}'")
-        return self.newObject([base.cut(*tools)])
+        return self.newObject([base._cut(*tools)])
 
 
 def _has_disjoint_outlines(loops: list[Loop]) -> bool:

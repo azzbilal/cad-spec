@@ -890,6 +890,29 @@ def test_r2_row3_stack_union_guards() -> None:
     check("r2 row 3: unordered compound fuse: volume 4", close(volume(res), 4.0), volume(res))
 
 
+def test_r2_row4_raw_booleans() -> None:
+    # Codex r2 row 4: Solid.cut and Solid.fuse do not clean, so OCCT keeps the edges a touching tool imprints (a 2 mm
+    # cube touching a 10 mm cube's face: 7 faces, 16 edges; two 10 mm cubes side by side: 10 faces, 20 edges).
+    # Faces and edges of such a result are refused, through translate() and a stack too, and the receiver of clean()
+    # stays raw. Cleaned, or through Workplane.cut: a cube, 6 faces and 12 edges by hand. Volumes stay answered.
+    big = "cq.Workplane().box(10, 10, 10).val()"
+    cut = big + ".cut(cq.Workplane().center(6, 0).box(2, 2, 2).val())"
+    fuse = big + ".fuse(cq.Workplane().center(10, 0).box(10, 10, 10).val())"
+    for label, code in (("cut faces", cut + ".Faces()"), ("cut edges", cut + ".Edges()"),
+                        ("fuse faces", fuse + ".Faces()"), ("stack edges", "cq.Workplane().add(" + cut + ").edges()"),
+                        ("translated faces", cut + ".translate((1, 0, 0)).Faces()"),
+                        ("receiver of clean()", "s = " + cut + "; s.clean(); result = s.Faces()")):
+        refused(("result = " if not code.startswith("s = ") else "") + code, "without clean()", label)
+    for label, code in (("clean()", "cq.Workplane().add(" + cut + ".clean())"),
+                        ("Workplane.cut", "cq.Workplane().box(10, 10, 10).cut(cq.Workplane().center(6, 0)"
+                         ".box(2, 2, 2))")):
+        res, _ = run("result = " + code)
+        got = (res.faces().size(), res.edges().size())
+        check(f"r2 row 4: {label}: 6 faces, 12 edges", got == (6, 12), got)
+    res, _ = run("result = cq.Workplane().add(" + fuse + ")")
+    check("r2 row 4: raw fuse volume 2000", close(volume(res), 2000.0), volume(res))
+
+
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
@@ -898,7 +921,7 @@ def main() -> int:
               test_cylinder, test_polygon, test_line_outlines, test_edges,
               test_r1_row2_seam_per_circle, test_r1_row1_half_cylinders, test_r1_row6_separated_coaxial,
               test_r1_row4_edge_identity, test_r1_row5_unordered_copies, test_r2_row1_hidden_tangency,
-              test_r2_row2_unordered_through_builders, test_r2_row3_stack_union_guards):
+              test_r2_row2_unordered_through_builders, test_r2_row3_stack_union_guards, test_r2_row4_raw_booleans):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run
