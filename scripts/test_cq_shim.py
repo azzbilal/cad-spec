@@ -871,6 +871,25 @@ def test_r2_row2_unordered_through_builders() -> None:
     check("r2 row 2: combine=True: volume 1003", close(volume(res), 1003.0), volume(res))
 
 
+def test_r2_row3_stack_union_guards() -> None:
+    # Codex r2 row 3: add(a).add(b).union() is guarded as a.union(b): a 2 mm cube at (2, 0, 0) on the half
+    # cylinders of extrude(both=True) (OCCT 8 faces, the twin gave 9) and two coaxial cylinders of one radius
+    # end to end (seam unknown) are refused. A cube 6 mm clear keeps the halves: 2 half walls, 2 caps, 6 = 10.
+    both = "cq.Workplane().circle(2).extrude(4, both=True).val()"
+    refused("result = cq.Workplane().add(" + both + ").add(cq.Workplane().center(2, 0).box(2, 2, 2).val())"
+            ".union().faces()", "half cylinder", "stack union")
+    refused("result = cq.Workplane().add(cq.Workplane().circle(2).extrude(3).val()).add(cq.Workplane()"
+            ".workplane(offset=3).circle(2).extrude(3).val()).union().edges()", "coaxial", "stack union")
+    res, _ = run("result = cq.Workplane().add(" + both + ").add(cq.Workplane().center(10, 0).box(2, 2, 2).val())"
+                 ".union()")
+    check("r2 row 3: stack union, cube clear: 10 faces", res.faces().size() == 10, res.faces().size())
+    # One box per selected edge, combined with no solid on the stack: the first child (CadQuery's argument) is not
+    # known, so the fuse is logged unpaired; 4 disjoint 1 mm boxes: volume 4.
+    res, log = run("result = cq.Workplane().add(cq.Workplane().box(10, 10, 10).edges('>Z').vals()).box(1, 1, 1)")
+    check("r2 row 3: unordered compound fuse logged unpaired", any(e.get("unpaired") for e in log), log)
+    check("r2 row 3: unordered compound fuse: volume 4", close(volume(res), 4.0), volume(res))
+
+
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
@@ -879,7 +898,7 @@ def main() -> int:
               test_cylinder, test_polygon, test_line_outlines, test_edges,
               test_r1_row2_seam_per_circle, test_r1_row1_half_cylinders, test_r1_row6_separated_coaxial,
               test_r1_row4_edge_identity, test_r1_row5_unordered_copies, test_r2_row1_hidden_tangency,
-              test_r2_row2_unordered_through_builders):
+              test_r2_row2_unordered_through_builders, test_r2_row3_stack_union_guards):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run

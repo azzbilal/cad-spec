@@ -788,7 +788,12 @@ class Solid(Shape):
             _refuse_merged_contact([*a_parts, *(p for t in tools for p in t.parts)])
             a = a_parts[0] if len(a_parts) == 1 else m3.Manifold.batch_boolean(a_parts, m3.OpType.Add)
         tool_parts = [p for t in tools for p in t.parts]
-        _note_coaxial([[a], tool_parts], halves)
+        if kind == "fuse":
+            # Every original part is its own operand: a stack fused by union() merges here first, and the guards
+            # must see the parts that meet (Codex r2 of loop/twin-edges-v2: add(a).add(b).union() gave 9 faces).
+            _note_coaxial([[p] for p in [*a_parts, *tool_parts]], halves)
+        else:
+            _note_coaxial([[a], tool_parts], halves)
         if kind == "fuse":
             r = m3.Manifold.batch_boolean([a, *tool_parts], m3.OpType.Add)
         elif kind == "cut":
@@ -823,7 +828,7 @@ def _compound(shapes: list[Any]) -> Solid:
         if not isinstance(s, Solid):
             raise NotSupported(f"compound of {type(s).__name__}")
         parts.extend(s.parts)
-    return Solid(parts, ordered=all(s.ordered for s in shapes))
+    return Solid(parts, ordered=all(s.ordered for s in shapes) and not isinstance(shapes, _Unordered))
 
 
 def _compound_fuse(c: Solid) -> Solid:
@@ -832,6 +837,8 @@ def _compound_fuse(c: Solid) -> Solid:
         return c
     if not c.ordered:
         LOG.append({"kind": "fuse", "unpaired": "first child of an unordered compound"})
+        _refuse_merged_contact(c.parts)
+        _note_coaxial([[p] for p in c.parts])
         r = _mf().Manifold.batch_boolean(c.parts, _mf().OpType.Add)
         _refuse_close(_weld_groups(r), "fuse result")
         return Solid([r])
