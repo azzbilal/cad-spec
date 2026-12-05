@@ -734,12 +734,108 @@ def test_edges() -> None:
     check("edge selection signature: same at 64 and 1024 segments", sigs[0] == sigs[1] and len(sigs[0]) == 1, sigs)
 
 
+# Codex r1 of loop/twin-edges (P2 rows 1, 2, 4, 5, 6), one test per row. Each part was measured in CadQuery 2.8 /
+# OCCT on 5 December 2026 (../twin-chamfer-fillet-measure/probe_r1-after.txt); expected values here are by hand.
+def edge_centres(wp: Any) -> list[tuple[str, float, float, float]]:
+    return sorted((e.geomType(), *(round(float(c), 9) + 0.0 for c in e.centre)) for e in wp.vals())
+
+
+def test_r1_row2_seam_per_circle() -> None:
+    # Row 2: a circle's seam lies along its own wire's x direction. Inner circle on a workplane turned 45 degrees:
+    # (2 cos 45, 2 sin 45) = (sqrt 2, sqrt 2); both turned 30 then the inner 45 more: outer (6 cos 30, 6 sin 30),
+    # inner (2 cos 75, 2 sin 75); seams at mid height 1.5.
+    r2 = math.sqrt(2.0)
+    c75, s75 = 2 * math.cos(math.radians(75)), 2 * math.sin(math.radians(75))
+    for label, code, want in (
+            ("inner circle turned 45", "cq.Workplane().circle(6).transformed(rotate=(0, 0, 45)).circle(2).extrude(3)",
+             [(6.0, 0.0, 1.5), (r2, r2, 1.5)]),
+            ("outer turned 30, inner 75", "cq.Workplane().transformed(rotate=(0, 0, 30)).circle(6)"
+             ".transformed(rotate=(0, 0, 45)).circle(2).extrude(3)",
+             [(6 * math.cos(math.radians(30)), 3.0, 1.5), (c75, s75, 1.5)])):
+        res, _ = run("result = " + code)
+        got = [c[1:] for c in edge_centres(cq.Workplane().add(res.val()).edges("|Z"))]
+        check(f"row 2, {label}: seams at {want}", len(got) == 2 and all(
+            any(near(g, w) for g in got) for w in want), got)
+
+
+
+def test_r1_row1_half_cylinders() -> None:
+    # Row 1: a later boolean touching a half cylinder of extrude(both=True) may join the halves in OCCT (coaxial
+    # fuse: 3 faces; a box notch across the split: 8, not 9): faces refused. A box standing clear keeps them:
+    # 2 half walls + 2 caps + 6 box faces = 10.
+    both = "cq.Workplane().circle(2).extrude(4, both=True)"
+    for code in (both + ".union(cq.Workplane().circle(2).extrude(6))",
+                 both + ".cut(cq.Workplane().center(2, 0).box(1, 1, 2))"):
+        refused("result = " + code + ".faces()", "half cylinder", code)
+    res, _ = run("result = " + both + ".union(cq.Workplane().center(10, 0).box(1, 1, 1))")
+    check("row 1: halves with a box 6 mm clear: 10 faces", len(res.val().Faces()) == 10, len(res.val().Faces()))
+
+
+
+def test_r1_row6_separated_coaxial() -> None:
+    # Row 6: coaxial cylinders of one radius in one boolean but standing apart keep their own seams: +X for direct
+    # +Z, -X for direct -Z (gp_Ax2 x direction of -Z), each at its mid height. Gap 0.5: answered; gap 2e-6: refused
+    # by the facet-depth rule (`_refuse_close`) before the coaxial rule is reached; touching (gap 0): refused, as a
+    # stack.
+    for gap in (6.0, 0.5):
+        code = ("cq.Workplane().cylinder(4, 2, centered=(True, True, False)).union(cq.Workplane()"
+                f".workplane(offset={8 + gap}).cylinder(4, 2, direct=(0, 0, -1), centered=(True, True, False)))")
+        res, _ = run("result = " + code)
+        got = edge_centres(cq.Workplane().add(res.val()).edges())
+        want = sorted([("CIRCLE", 0.0, 0.0, 0.0), ("CIRCLE", 0.0, 0.0, 4.0), ("CIRCLE", 0.0, 0.0, 4.0 + gap),
+                       ("CIRCLE", 0.0, 0.0, 8.0 + gap), ("LINE", 2.0, 0.0, 2.0), ("LINE", -2.0, 0.0, 6.0 + gap)])
+        check(f"row 6: separated coaxial cylinders, gap {gap}: 6 edges, two seams", len(got) == 6 and all(
+            g[0] == w[0] and near(g[1:], w[1:]) for g, w in zip(got, want, strict=True)), got)
+    refused("result = cq.Workplane().cylinder(4, 2, centered=(True, True, False)).union(cq.Workplane()"
+            ".workplane(offset=8).cylinder(4, 2, direct=(0, 0, -1), centered=(True, True, False))).edges()",
+            "coaxial cylinders", "touching")
+    refused("result = cq.Workplane().cylinder(4, 2, centered=(True, True, False)).union(cq.Workplane()"
+            ".workplane(offset=8.000002).cylinder(4, 2, direct=(0, 0, -1), centered=(True, True, False))).edges()",
+            "facet depth", "gap 2e-6")
+
+
+
+def test_r1_row4_edge_identity() -> None:
+    # Row 4: one shape on the stack twice, or with its own faces or solids, counts each edge once (a box 20 x 2 x 2
+    # cut by a 2 x 4 x 4 box: two 9 x 2 x 2 boxes, 12 edges each, 24); faces from two faces() calls of one shape
+    # share edges (4 top + 4 bottom per box: 16). Two shapes whose edges coincide are refused: OCCT shares the
+    # edges a boolean leaves untouched (a box and that box with a hole: 15, not 27).
+    split = "cq.Workplane().box(20, 2, 2).cut(cq.Workplane().box(2, 4, 4))"
+    for label, code, want in (
+            ("twice", "s = " + split + ".val(); result = cq.Workplane().add(s).add(s)", 24),
+            ("with its top faces", "c = " + split + "; result = cq.Workplane().add(c.val()).add(c.faces('>Z'))", 24),
+            ("with its solids", "c = " + split + "; result = cq.Workplane().add(c.val()).add(c.solids())", 24),
+            ("faces of two calls", "c = " + split + "; result = cq.Workplane().add(c.faces('>Z')).add(c.faces('<Z'))",
+             16)):
+        res, _ = run(code)
+        check(f"row 4: compound {label}: {want} edges", res.edges().size() == want, res.edges().size())
+    for code in ("b = cq.Workplane().box(4, 4, 4); result = cq.Workplane().add(b.val())"
+                 ".add(b.faces('>Z').workplane().hole(1).val()).edges()",
+                 "result = cq.Workplane().add(cq.Workplane().box(2, 2, 2).val()).add(cq.Workplane().box(2, 2, 2)"
+                 ".val()).edges()"):
+        refused(code, "coincide", code[:40])
+
+
+
+def test_r1_row5_unordered_copies() -> None:
+    # Row 5: the unordered mark survives tag/workplaneFromTagged, add() and copyWorkplane(): val() stays refused.
+    sel = "cq.Workplane().box(2, 4, 6).edges('>Z')"
+    for code in (sel + ".tag('t').end().end().workplaneFromTagged('t').val()",
+                 "cq.Workplane().add(" + sel + ").val()",
+                 "cq.Workplane().copyWorkplane(" + sel + ").val()",
+                 "cq.Workplane().add(cq.Workplane().box(2, 2, 2).union(cq.Workplane().center(10, 0).box(2, 2, 2))"
+                 ".solids()).val()"):
+        refused("result = " + code, "positional pick", code[-40:])
+
+
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
               test_unfused_stacks, test_overlap_hidden_by_facets, test_unordered_positional_picks,
               test_vertices_far_from_origin, test_exact_profile_coordinates, test_face_contact_weld,
-              test_cylinder, test_polygon, test_line_outlines, test_edges):
+              test_cylinder, test_polygon, test_line_outlines, test_edges,
+              test_r1_row2_seam_per_circle, test_r1_row1_half_cylinders, test_r1_row6_separated_coaxial,
+              test_r1_row4_edge_identity, test_r1_row5_unordered_copies):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run

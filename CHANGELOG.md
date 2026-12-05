@@ -11,7 +11,13 @@ Scores are only comparable within one scorer version
   refused once a boolean met two coaxial cylinders of one radius, where OCCT's seam is not predictable.
   Selectors `>A`, `<A`, `|A`, `#A` and `"S1 or S2"`; `shim_coverage` accepts "or" for `edges`. Chamfer
   and fillet stay refused (steps B and C). The two halves of a circle `extrude(both=True)` stay two faces,
-  as in OCCT. Design note: measurements and Bilal's answers appended. Trust-check section 9.15.
+  as in OCCT, until a later boolean touches them (then their faces are refused). Design note: measurements
+  and Bilal's answers appended. Trust-check section 9.15.
+- Codex review r1 of step A: per-circle seam direction, per-face seam conflicts, coaxial rule skips operands
+  standing apart, edge identity by source shape and geometry (no doubled edges), unordered mark kept through
+  `add()`, `workplaneFromTagged()` and `copyWorkplane()`, selector arms split on any whitespace, `Solid.Edges`
+  classified as planar. New refusals: half-cylinder faces after a later touching boolean, coincident edges of
+  two shapes on one stack.
 
 ### Twin coverage: cylinder, polygon, polyline, lineTo (`scripts/`; no package or scorer change; nothing run on BenchCAD)
 - `cq_shim` now mirrors `Workplane.cylinder`, `polygon`, `polyline` and `lineTo`, the commonest shim

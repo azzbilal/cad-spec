@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import re
 from typing import Any, ClassVar
 
 import numpy as np
@@ -63,6 +64,11 @@ SELECTIONS: list[str] = []  # a signature of every selection, compared across le
 # OCCT keeps the first seam, or splits the face, and the twin cannot tell which (blind check of
 # loop/twin-edges), so edges() of any cylinder face is refused for the rest of the program.
 _SEAM_UNSURE: list[bool] = [False]
+# Set when any later boolean meets an operand carrying a half cylinder of extrude(both=True) (`_prism(apart=True)`)
+# and the other operand does not stand apart from it: OCCT may then join the halves (measured 5 December 2026: a
+# coaxial fuse leaves one wall, Codex r1 of loop/twin-edges; a box notch across the split leaves 8 faces, not 9) or
+# keep them apart, so faces() of a solid with a half cylinder is refused for the rest of the program.
+_SPLIT_UNSURE: list[bool] = [False]
 _FACE_IDS = [0]
 _SURFACES: dict[int, tuple[Any, ...]] = {}  # face id -> surface in the primitive's local frame
 _MAX_R = [0.0]          # largest circle radius meshed in this run (mm); set_level resets it
@@ -84,6 +90,7 @@ def set_level(n: int) -> None:
     REFUSED.clear()
     SELECTIONS.clear()
     _SEAM_UNSURE[0] = False
+    _SPLIT_UNSURE[0] = False
     _SURFACES.clear()
     _GROUPS.clear()
     _MAX_R[0] = 0.0
@@ -336,8 +343,12 @@ def _circle_points(cx: float, cy: float, r: float, n: int) -> list[tuple[float, 
 class Loop:
     """A closed 2D outline in a plane's local coordinates: a polygon, or a circle (an n-gon when meshed)."""
 
-    def __init__(self, kind: str, data: Any) -> None:
+    def __init__(self, kind: str, data: Any, seam: Any = None) -> None:
         self.kind, self.data = kind, data  # "poly": list of (x, y); "circle": (cx, cy, r)
+        # A circle's seam direction in these local coordinates, when it differs from the extrusion's default:
+        # an inner circle drawn on a turned workplane keeps its own wire's x direction (Codex r1 of
+        # loop/twin-edges, measured: inner seam at (sqrt 2, sqrt 2) under a 45 degree turn).
+        self.seam = seam
 
     def points(self, n: int) -> list[tuple[float, float]]:
         if self.kind == "circle":
@@ -383,7 +394,9 @@ def _prism(loops: list[Loop], z0: float, z1: float, n: int, seam: tuple[float, f
     carries `seam`, the local direction of OCCT's seam edge from the axis: the gp_Ax2 x direction of the
     circle (+X for CadQuery's circle(), -X for hole()'s bore along -Z; measured 4 December 2026). With
     `apart` its cylinder never merges with another (the second half of extrude(both=True): OCCT 7.9.3 keeps
-    the two half cylinders as two faces through every later operation measured, 4 December 2026)."""
+    the two half cylinders as two faces after translate and after booleans that do not touch them, 4 December
+    2026; a later boolean that touches them may join them, `_SPLIT_UNSURE`). A loop's own `seam` (`Loop.seam`)
+    replaces `seam` for that circle."""
     m3 = _mf()
     polys = [lp.points(n) for lp in loops]
     cs = m3.CrossSection([[(float(x), float(y)) for x, y in p] for p in polys], m3.FillRule.EvenOdd)
@@ -410,7 +423,7 @@ def _prism(loops: list[Loop], z0: float, z1: float, n: int, seam: tuple[float, f
     segs, ids = [], []
     for lp, p in zip(loops, polys, strict=True):
         circle_id = _new_face_id(("cylinder", np.array([lp.data[0], lp.data[1], 0.0]), np.array([0.0, 0.0, 1.0]),
-                                  lp.data[2], np.array(seam, dtype=float),
+                                  lp.data[2], np.array(seam if lp.seam is None else lp.seam, dtype=float),
                                   _FACE_IDS[0] + 1 if apart else 0)) if lp.kind == "circle" else None
         for i in range(len(p)):
             a, b = np.array(p[i], dtype=float), np.array(p[(i + 1) % len(p)], dtype=float)
@@ -715,6 +728,9 @@ class Solid(Shape):
     def __init__(self, parts: list[Any], ordered: bool = True) -> None:
         self.parts = parts
         self.ordered = ordered
+        # Identity of the OCCT shape this stands for: kept by its own solids (Solids()), new for any new shape.
+        # Edges dedupe on (origin, geometry), as CadQuery dedupes on IsSame (Codex r1 of loop/twin-edges).
+        self.origin: object = object()
 
     def ShapeType(self) -> str:  # noqa: N802
         return "Solid" if len(self.parts) == 1 else "Compound"
@@ -736,19 +752,28 @@ class Solid(Shape):
         return self
 
     def Faces(self) -> list[Face]:  # noqa: N802
-        return _faces_of(self.manifold("faces"))
+        faces = _faces_of(self.manifold("faces"))
+        for f in faces:
+            f.owner = self.origin
+        return faces
 
     def Edges(self) -> list[SolidEdge]:  # noqa: N802
-        return _Unordered(_edges_of(self.manifold("edges")))
+        edges = _edges_of(self.manifold("edges"))
+        for e in edges:
+            e.owner = self.origin
+        return _Unordered(edges)
 
     def Solids(self) -> list[Solid]:  # noqa: N802
         out = []
         for p in self.parts:
             out.extend(Solid([_joined(g)]) for g in _weld_groups(p))
+        for kid in out:
+            kid.origin = self.origin  # a compound's solids share its edges in OCCT
         return _Unordered(out) if not self.ordered and len(out) > 1 else out
 
-    def _bool(self, kind: str, tools: list[Solid], args: list[Any] | None = None) -> Solid:
-        """One `_bool_op` call: `args` are the argument operands (default: this shape), tools the rest."""
+    def _bool(self, kind: str, tools: list[Solid], args: list[Any] | None = None, halves: bool = False) -> Solid:
+        """One `_bool_op` call: `args` are the argument operands (default: this shape), tools the rest. `halves`:
+        the fuse of extrude(both=True)'s two halves, which keeps them apart (measured)."""
         m3 = _mf()
         a_parts = args if args is not None else self.parts
         if kind == "cut":
@@ -757,7 +782,7 @@ class Solid(Shape):
             _refuse_merged_contact([*a_parts, *(p for t in tools for p in t.parts)])
             a = a_parts[0] if len(a_parts) == 1 else m3.Manifold.batch_boolean(a_parts, m3.OpType.Add)
         tool_parts = [p for t in tools for p in t.parts]
-        _note_coaxial([[a], tool_parts])
+        _note_coaxial([[a], tool_parts], halves)
         if kind == "fuse":
             r = m3.Manifold.batch_boolean([a, *tool_parts], m3.OpType.Add)
         elif kind == "cut":
@@ -822,6 +847,7 @@ class Face(Shape):
         self.surface: tuple[Any, ...] = ()  # world surface, index in its solid's face list, that solid
         self.index = -1
         self.mesh: Any = None
+        self.owner: object = None  # the Solid.origin of the shape it came from
 
     def ShapeType(self) -> str:  # noqa: N802
         return "Face"
@@ -866,16 +892,26 @@ def _world_cylinders(m: Any) -> list[tuple[Any, ...]]:
     return out
 
 
-def _note_coaxial(operands: list[list[Any]]) -> None:
-    """Sets `_SEAM_UNSURE` when two operands of one boolean carry cylinders on one axis line and radius."""
-    cyl = [_world_cylinders(m) for group in operands for m in group]
+def _note_coaxial(operands: list[list[Any]], halves: bool = False) -> None:
+    """Sets `_SEAM_UNSURE` when two operands of one boolean carry cylinders on one axis line and radius, unless
+    the two operands stand more than REFUSE_GAP apart (their faces cannot meet: OCCT keeps each cylinder with its
+    own seam, measured on two separated coaxial cylinders, Codex r1 of loop/twin-edges). Unless this is the fuse
+    of extrude(both=True)'s two `halves`, sets `_SPLIT_UNSURE` when an operand carrying a half cylinder does not
+    stand apart from an operand of another group."""
+    mans = [(g, m) for g, group in enumerate(operands) for m in group]
+    cyl = [_world_cylinders(m) for _, m in mans]
+    bounds = [_bounds(m) for _, m in mans]
+    if not halves:
+        for i, (gi, _) in enumerate(mans):
+            if any(s[5] for s in cyl[i]) and any(gj != gi and not _apart(bounds[i], bounds[j], REFUSE_GAP)
+                                                 for j, (gj, _) in enumerate(mans)):
+                _SPLIT_UNSURE[0] = True
     flat = [(i, s) for i, ss in enumerate(cyl) for s in ss]
     for x, (i, a) in enumerate(flat):
         for j, b in flat[x + 1:]:
             if (i != j and np.linalg.norm(a[1] - b[1]) < 1e-9 and np.linalg.norm(a[2] - b[2]) < PLANE_TOL
-                    and abs(a[3] - b[3]) < PLANE_TOL):
+                    and abs(a[3] - b[3]) < PLANE_TOL and not _apart(bounds[i], bounds[j], REFUSE_GAP)):
                 _SEAM_UNSURE[0] = True
-                return
 
 
 def _same_surface(a: tuple[Any, ...], b: tuple[Any, ...]) -> bool:
@@ -897,6 +933,9 @@ def _topology(m: Any) -> tuple[list[Face], np.ndarray, np.ndarray, np.ndarray]:
     """Faces of `m` (as `_faces_of`), the face index of every triangle, the vertices and the triangles."""
     if any(len(g) > 1 for g in _weld_groups(m)):
         raise NotSupported("faces of solids joined by face contact (the twin keeps the contact faces)")
+    if _SPLIT_UNSURE[0] and any(s[5] for s in _world_cylinders(m)):
+        raise NotSupported("faces of a half cylinder of extrude(both=True) after a later boolean (OCCT may join "
+                           "the halves)")
     mesh = m.to_mesh64()
     vp = np.array(mesh.vert_properties, dtype=np.float64)[:, :3]
     tv = np.array(mesh.tri_verts, dtype=np.int64)
@@ -913,7 +952,8 @@ def _topology(m: Any) -> tuple[list[Face], np.ndarray, np.ndarray, np.ndarray]:
     # Surfaces in world coordinates, merged when equal (UnifySameDomain).
     surfaces: list[tuple[Any, ...]] = []
     surf_of = np.empty(len(tv), dtype=np.int64)
-    cache: dict[tuple[int, int, bool], int] = {}
+    seam_of = np.zeros((len(tv), 3))  # each triangle's own seam direction (cylinders), judged per face below
+    cache: dict[tuple[int, int, bool], tuple[int, Any]] = {}
     for i in range(len(tv)):
         t = transforms[run_of[i]]
         probe = _world_surface(fid[i], t, nrm[i])
@@ -922,14 +962,14 @@ def _topology(m: Any) -> tuple[list[Face], np.ndarray, np.ndarray, np.ndarray]:
         if k not in cache:
             for j, s in enumerate(surfaces):
                 if _same_surface(s, probe):
-                    if s[0] == "cylinder" and s[4] is not None and np.linalg.norm(s[4] - probe[4]) > 1e-9:
-                        surfaces[j] = (*s[:4], None, s[5])  # one face, two seams: OCCT keeps one, unknown which
-                    cache[k] = j
+                    cache[k] = (j, probe[4] if probe[0] == "cylinder" else None)
                     break
             else:
                 surfaces.append(probe)
-                cache[k] = len(surfaces) - 1
-        surf_of[i] = cache[k]
+                cache[k] = (len(surfaces) - 1, probe[4] if probe[0] == "cylinder" else None)
+        surf_of[i] = cache[k][0]
+        if cache[k][1] is not None:
+            seam_of[i] = cache[k][1]
     # Connected components over shared edges, within one surface.
     parent = np.arange(len(tv))
 
@@ -957,6 +997,10 @@ def _topology(m: Any) -> tuple[list[Face], np.ndarray, np.ndarray, np.ndarray]:
     face_of = np.empty(len(tv), dtype=np.int64)
     for idx in groups.values():
         s = surfaces[surf_of[idx[0]]]
+        if s[0] == "cylinder" and float(np.abs(seam_of[idx] - seam_of[idx[0]]).max()) > 1e-9:
+            s = (*s[:4], None, s[5])  # one face, two seams: OCCT keeps one, unknown which
+        elif s[0] == "cylinder":
+            s = (*s[:4], seam_of[idx[0]].copy(), s[5])  # this face's own seam (Codex r1: not its surface's)
         w = area[idx]
         centre = (tri[idx].mean(axis=1) * w[:, None]).sum(axis=0) / w.sum()
         f = Face(s[0], s[1] if s[0] == "plane" else None, centre, float(w.sum()),
@@ -1020,12 +1064,11 @@ def _edges_of(m: Any) -> list[SolidEdge]:
     rims: dict[int, list[np.ndarray]] = {}
     for (fa, fb), mesh_edges in sorted(by_pair.items()):
         a_face, b_face = faces[fa], faces[fb]
-        for k, (verts, ends) in enumerate(_chains(mesh_edges)):
+        for verts, ends in _chains(mesh_edges):
             inner = [v for v in verts if v not in ends]
             if any(vert_faces[v] - {fa, fb} for v in inner):
                 raise NotSupported("an edge through a vertex where a third face meets (OCCT splits it there)")
             pts = vp[verts]
-            key = (id(m), fa, fb, k)
             if a_face.kind == "plane" and b_face.kind == "plane":
                 if not ends:
                     raise NotSupported("a closed boundary between two plane faces")
@@ -1033,7 +1076,8 @@ def _edges_of(m: Any) -> list[SolidEdge]:
                 d = _unit(b - a)
                 if float(np.linalg.norm(np.cross(pts - a, d), axis=1).max()) > PLANE_TOL:
                     raise NotSupported("a boundary between two plane faces that is not one straight segment")
-                edges.append(SolidEdge("LINE", (a + b) / 2, d, (fa, fb), key))
+                edges.append(SolidEdge("LINE", (a + b) / 2, d, (fa, fb), _edge_key("LINE", (a + b) / 2, d,
+                                                                                float(np.linalg.norm(b - a)))))
             elif {a_face.kind, b_face.kind} == {"plane", "cylinder"}:
                 pf, cf = (a_face, b_face) if a_face.kind == "plane" else (b_face, a_face)
                 axis, c, r = cf.surface[1:4]
@@ -1044,7 +1088,7 @@ def _edges_of(m: Any) -> list[SolidEdge]:
                 radial = np.linalg.norm(np.cross(pts - centre, axis), axis=1)
                 if float(np.abs(radial - r).max()) > PLANE_TOL:
                     raise NotSupported("a plane-cylinder boundary off the cylinder's circle")
-                edges.append(SolidEdge("CIRCLE", centre, axis, (fa, fb), key))
+                edges.append(SolidEdge("CIRCLE", centre, axis, (fa, fb), _edge_key("CIRCLE", centre, axis, r)))
                 rims.setdefault(cf.index, []).append(centre)
             else:
                 raise NotSupported("an edge between two curved faces")
@@ -1059,9 +1103,18 @@ def _edges_of(m: Any) -> list[SolidEdge]:
         axis, r, seam = f.surface[1], f.surface[3], f.surface[4]
         if seam is None:
             raise NotSupported("a cylinder face whose seam position is not known")
-        edges.append(SolidEdge("LINE", (cs[0] + cs[1]) / 2 + r * seam, axis, (f.index, f.index),
-                               (id(m), f.index, f.index, -1)))
+        mid = (cs[0] + cs[1]) / 2 + r * seam
+        edges.append(SolidEdge("LINE", mid, axis, (f.index, f.index),
+                               _edge_key("LINE", mid, axis, float(np.linalg.norm(cs[0] - cs[1])))))
     return edges
+
+
+def _edge_key(kind: str, centre: np.ndarray, direction: np.ndarray, size: float) -> tuple[Any, ...]:
+    """An edge's geometry, independent of which manifold build it was read from: kind, centre, direction (sign
+    free), and a circle's radius or a segment's length (an annulus's two rims share centre and axis)."""
+    d = direction if direction[np.argmax(np.abs(direction))] > 0 else -direction
+    return (kind, *(round(float(c), 9) + 0.0 for c in centre), *(round(float(c), 9) + 0.0 for c in d),
+            round(size, 9) + 0.0)
 
 
 class Wire(Shape):
@@ -1133,6 +1186,7 @@ class SolidEdge(Shape):
     def __init__(self, kind: str, centre: np.ndarray, direction: np.ndarray, faces: tuple[int, int],
                  key: Any) -> None:
         self.kind, self.centre, self.direction, self.faces, self.key = kind, centre, direction, faces, key
+        self.owner: object = None  # the Solid.origin of the shape it came from
 
     def ShapeType(self) -> str:  # noqa: N802
         return "Edge"
@@ -1197,8 +1251,8 @@ def _select_edges(edges: list[SolidEdge], selector: str) -> list[SolidEdge]:
     only, by direction, as BaseDirSelector), and "S1 or S2 ..." (their union). `+A`, `-A` and a bare axis
     depend on an edge's orientation, which the twin does not keep: refused, as is any other syntax."""
     out: list[SolidEdge] = []
-    for part in selector.split(" or "):
-        s = part.replace(" ", "")
+    for part in re.split(r"\s+or\s+", selector.strip()):  # any whitespace, as shim_coverage.EDGE_SELECTOR
+        s = re.sub(r"\s", "", part)
         if len(s) != 2 or s[-1] not in AXES or s[0] not in "<>|#":
             raise NotSupported(f"edge selector {selector!r}")
         d, op = AXES[s[-1]], s[0]
@@ -1285,13 +1339,14 @@ class Workplane:
         return rv
 
     def add(self, obj: Any) -> Workplane:
-        if isinstance(obj, list):
-            self.objects.extend(obj)
-        elif isinstance(obj, Workplane):
-            self.objects.extend(obj.objects)
+        """Appends to this stack. An unordered selection of several (`_Unordered`) makes the stack unordered: a
+        positional pick stays refused after add() (Codex r1 of loop/twin-edges)."""
+        new = obj.objects if isinstance(obj, Workplane) else obj if isinstance(obj, list) else [obj]
+        if isinstance(new, _Unordered) and len(new) > 1 and not isinstance(self.objects, _Unordered):
+            self.objects = _Unordered(self.objects)
+        self.objects.extend(new)
+        if isinstance(obj, Workplane):
             self._merge_tags(obj)
-        else:
-            self.objects.append(obj)
         return self
 
     def tag(self, name: str) -> Workplane:
@@ -1311,7 +1366,7 @@ class Workplane:
     def workplaneFromTagged(self, name: str) -> Workplane:  # noqa: N802
         tagged = self._get_tagged(name)
         out = Workplane.__new__(Workplane)
-        out.plane, out.objects, out.parent, out.ctx = tagged.plane.copy(), list(tagged.objects), self, self.ctx
+        out.plane, out.objects, out.parent, out.ctx = tagged.plane.copy(), tagged.objects.copy(), self, self.ctx
         return out
 
     def _find_solid(self, required: bool = True) -> Solid | None:
@@ -1470,7 +1525,7 @@ class Workplane:
 
     def copyWorkplane(self, obj: Workplane) -> Workplane:  # noqa: N802
         out = Workplane.__new__(Workplane)
-        out.plane, out.objects, out.parent, out.ctx = obj.plane.copy(), list(obj.objects), self, self.ctx
+        out.plane, out.objects, out.parent, out.ctx = obj.plane.copy(), obj.objects.copy(), self, self.ctx
         return out
 
     # -- selection --------------------------------------------------------------
@@ -1513,20 +1568,31 @@ class Workplane:
         by_mesh: dict[int, list[SolidEdge]] = {}
         for o in src.objects:
             if isinstance(o, Solid):
-                for e in _edges_of(o.manifold("edges")):
-                    found.setdefault(e.key, e)
+                for e in o.Edges():
+                    found.setdefault((id(o.origin), e.key), e)
             elif isinstance(o, Face):
-                if o.mesh is None:
+                if o.mesh is None or o.owner is None:
                     raise NotSupported("edges of a face without its solid")
                 if id(o.mesh) not in by_mesh:
                     by_mesh[id(o.mesh)] = _edges_of(o.mesh)
+                    for e in by_mesh[id(o.mesh)]:
+                        e.owner = o.owner
                 for e in by_mesh[id(o.mesh)]:
                     if o.index in e.faces:
-                        found.setdefault(e.key, e)
+                        found.setdefault((id(o.owner), e.key), e)
             elif isinstance(o, SolidEdge):
-                found.setdefault(o.key, o)
+                if o.owner is None:
+                    raise NotSupported("an edge without its solid")
+                found.setdefault((id(o.owner), o.key), o)
             else:
                 raise NotSupported(f"edges of a {type(o).__name__}")
+        shapes: dict[Any, int] = {}
+        for _, key in found:
+            shapes[key] = shapes.get(key, 0) + 1
+        if any(n > 1 for n in shapes.values()):
+            # OCCT shares the edges a boolean leaves untouched with its input (a box and the box with a hole: 15
+            # edges, measured 5 December 2026), but not those of a shape built again: the twin cannot tell which.
+            raise NotSupported("edges of two shapes on the stack that coincide (OCCT may share them)")
         edges = list(found.values())
         if selector is not None:
             if not isinstance(selector, str):
@@ -1723,7 +1789,9 @@ class Workplane:
             pts_world = [w.plane.to_world((x, y, 0.0)) for x, y in w.loop.points(64)]
             if w.loop.kind == "circle":
                 c = plane.to_local(w.plane.to_world((w.loop.data[0], w.loop.data[1], 0.0)))
-                loops.append(Loop("circle", (c[0], c[1], w.loop.data[2])))
+                x = np.linalg.solve(plane.rot, w.plane.xDir)  # the wire's seam (its plane's x) in this frame
+                x = _unit(np.array([x[0], x[1], 0.0]))
+                loops.append(Loop("circle", (c[0], c[1], w.loop.data[2]), seam=tuple(float(v) for v in x)))
             else:
                 loops.append(Loop("poly", [tuple(plane.to_local(p)[:2]) for p in pts_world]))
         _check_nesting(loops)
@@ -1810,7 +1878,7 @@ class Workplane:
         if not both:
             return s1
         s2 = Solid([_placed(_prism(loops, 0.0, -distance, SEGMENTS, apart=not for_cut), plane, plane.origin)])
-        return s1.fuse(s2)  # CadQuery: s1.fuse(s2, glue=True), one _bool_op call
+        return s1._bool("fuse", [s2], halves=True)  # CadQuery: s1.fuse(s2, glue=True), one _bool_op call
 
     def cutBlind(self, until: Any, clean: bool = True, both: bool = False, taper: Any = None) -> Workplane:  # noqa: N802
         if taper or clean is not True or not isinstance(until, (int, float)) or isinstance(until, bool):

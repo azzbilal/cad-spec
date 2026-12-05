@@ -1591,8 +1591,9 @@ until steps B and C.
 - Refused: an edge between two curved faces; a plane-cylinder boundary that is not a full circle across the
   axis (tilted bores, arcs, part cylinders) or strays off the circle; a closed or branching boundary between
   two faces; a cylinder face that is not a band; a seam whose position is not known (two coaxial cylinders
-  with different seams merged into one twin face); any cylinder face once a boolean of the program has met
-  two coaxial cylinders of one radius (a bore cut again, a stack, `cutBlind(both=True)` of a circle: blind
+  with different seams merged into one connected twin face); any cylinder face once a boolean of the program
+  has met two coaxial cylinders of one radius in operands that do not stand more than 1e-6 mm apart (a bore
+  cut again, a stack, `cutBlind(both=True)` of a circle: blind
   check of loop/twin-edges, OCCT keeps the first seam or splits the face, and the mesh keeps only the last
   tool's tag); a chain through a vertex where a third face meets; a mesh that is not two-manifold; a face
   without its solid; `+A`, `-A`, a bare axis and any other syntax (also in `shim_coverage`); and
@@ -1605,6 +1606,29 @@ until steps B and C.
   Still open, faces only (edges refused): `cylinder()` stacked on an opposed `cylinder(direct=-Z)` is 2
   faces in OCCT and 1 in the twin; on main already, a counterbore of two `hole()` calls (OCCT 9, twin 10),
   a hole on a tilted face (7 against 34), a boss with a hole (9 against 10 at 64 and 1024 segments).
+- Codex review r1 (5 December 2026; 6 P2, 2 P3; every part measured in CadQuery 2.8 / OCCT 7.9.3 before the
+  fix, `../twin-chamfer-fillet-measure/probe_r1-after.txt`). Fixed: each circle keeps its own wire's seam
+  direction (an inner circle on a workplane turned 45 degrees has its seam at (sqrt 2, sqrt 2), not at the
+  outer wire's +X); seam conflicts are judged per connected face, not per surface, and coaxial cylinders in
+  operands more than 1e-6 mm apart no longer trip the coaxial rule (two separated opposed cylinders: 6 edges,
+  seams at +X and -X); an edge's identity is its source shape (`Solid.origin`, shared by a compound's
+  `Solids()`) plus its geometry (kind, centre, direction, radius or length), so a shape added twice, or with
+  its own faces or solids, counts each edge once (24, not 48 or 32); `add()`, `workplaneFromTagged()` and
+  `copyWorkplane()` keep the unordered mark (a tagged `edges(">Z")` refused `val()` and picked another edge
+  than OCCT); selector arms split on any whitespace, as in `shim_coverage`; `Solid.Edges` is a planar call
+  for `shim_coverage`. The two-sided cut finding was already refused (blind check).
+  The half cylinders of `extrude(both=True)` are not kept apart by every later boolean: a coaxial fuse leaves
+  one wall (3 faces, the twin had 4) and a box notch across the split leaves 8 faces, not 9 (measured), while
+  a box 6 mm clear leaves them apart. So faces of a solid with a half cylinder are refused once any later
+  boolean meets it in an operand that does not stand apart (`_SPLIT_UNSURE`).
+  Also found while measuring: OCCT shares the edges a boolean leaves untouched with its input (a box and that
+  box with a hole on one stack: 15 edges, the twin 27), but not those of a shape built again (two separately
+  built equal boxes: 24). `edges()` therefore refuses when two source shapes on the stack give coincident
+  edges.
+  Known over-refusals, never a wrong answer: the half-cylinder flag is program wide and tests whole operands'
+  bounding boxes (a notch on one half only, 9 faces in OCCT, is refused); the coaxial rule also tests bounding
+  boxes, and a gap of a few 1e-6 mm is refused earlier by the facet-depth rule; two separately built equal
+  shapes on one stack are refused (OCCT 24 edges).
 
 ## Appendix: raw probe output (copied before the probes were deleted)
 

@@ -45,7 +45,7 @@ CORE = frozenset({
     "makeCylinder", "findSolid", "solids", "end", "first", "last", "item", "size",
 })
 PLANAR = frozenset({
-    "faces", "edges", "vertices", "hole", "cboreHole", "cskHole", "cutThruAll", "cutBlind", "tag",
+    "faces", "edges", "Edges", "vertices", "hole", "cboreHole", "cskHole", "cutThruAll", "cutBlind", "tag",
     "workplaneFromTagged",
 })
 IGNORED = frozenset({"export", "exportStep", "exportStl", "exportSvg", "show_object", "toSvg", "toString"})
