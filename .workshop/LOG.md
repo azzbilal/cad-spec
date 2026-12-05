@@ -193,3 +193,16 @@ State file of the integrator loop. Untracked; not part of any PR.
   polygon sides): all fixed in e0b6f16, 8 mutations killed, full check list green.
 - 2026-12-04 Codex r2 on #54 (e0b6f16): 6 findings (2 P2, 4 P3: triangle contact, batching, internal joints,
   near-plane 3D points, slack cap, polygon seam) fixed in 248d909; PR #54 opened, body read back.
+- 2026-12-05 decisions D15 (#56 Codex r3 P2: ULP-gap refusal far out, closed as a known limit) and D16 (flag
+  tolerance band dropped: OCCT reports 1e-4 on every chamfered part). Image cad-spec-benchcad
+  sha256:99036240dcc3 rebuilt from main 26a2a71 (worktree, 1 heavy job). Step A rebuilt on main as
+  loop/twin-edges-v2 by cherry-pick (Bilal asked for a rebase; rule 6 forbids it; #46 precedent): a461c21,
+  89dbacc, 9ff12be. Codex r1 rows 1, 2, 4-8 fixed in b49c22c, each measured in OCCT first (probe_r1.py); advisor
+  probes found two more: a box notch joins the half cylinders (8 vs 9) and a boolean shares untouched edges with
+  its input (15 vs 27): both now refused. Mutation check 14 + 4. Full check list green.
+- 2026-12-05 Bilal confirmed the cherry-pick route and accepted the r1 refusals. Docker Desktop stopped (11.3 GB
+  free); Codex r2 on loop/twin-edges-v2 (b49c22c): 4 P2 + 2 P3, each measured in OCCT first (probe_r2.py), all
+  fixed: tangency hidden by facets refused (faces too), builders keep the unordered mark, stack fuse guards every
+  operand, Solid.cut/fuse results raw until clean(), findSolid compound keeps identities, classifier reads
+  selector= and None (6451087, a41629b, b3f7292, ee77073, bc5f134, 6c38d9a, docs 5d2b714). Mutation check: every
+  new test fails on b49c22c. No Codex r3 on these fixes.
