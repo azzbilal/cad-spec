@@ -91,7 +91,8 @@ piece for RL-environment and evaluation work.
 6. **Git.** One branch per task, never commit on `main`, never merge, rebase
    or force anything, never push to `main`. A loop may push its `loop/*`
    branches and open the pull request (ruling L0, 1 December 2026); Bilal
-   merges. Any other branch: Bilal pushes and opens the pull request. Leave
+   or autopilot\merge-gate.ps1 merges (merge commits only, never delete
+   branches). Any other branch: Bilal pushes and opens the pull request. Leave
    these untracked paths alone: `audit/scratch/run1-breps/`,
    `audit/scratch/run1-perturbations/`, `results/baselines.md`,
    `results/superseded/`.
