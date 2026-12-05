@@ -24,7 +24,7 @@ import asyncio
 import threading
 from collections import OrderedDict
 from collections.abc import Iterator
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 import verifiers.v1 as vf
 from pydantic import field_validator
@@ -169,12 +169,16 @@ class CadSpecTasksetConfig(vf.TasksetConfig):
 class CadSpecTaskset(vf.Taskset[CadSpecTask, CadSpecTasksetConfig]):
     """The cad-spec rows, in the order the v0 datasets use (tier, then spec)."""
 
-    def __init__(self, config: CadSpecTasksetConfig) -> None:
+    def __new__(cls, *args: Any, **kwargs: Any) -> Self:
         # Fail fast, as load_environment does: a scorer that cannot run must stop
         # the taskset from loading, not score every rollout 0 after the model ran.
-        # Raises ScorerUnavailableError with the cause.
-        require_cadquery()
-        super().__init__(config)
+        # Raises ScorerUnavailableError with the cause. In __new__, not __init__:
+        # verifiers 0.5 refuses a Taskset subclass that overrides __init__ (0.4
+        # allowed it). Only a construction passes the config; copy.copy (the
+        # views: take, include, shuffle) passes nothing and, as before, skips it.
+        if args or kwargs:
+            require_cadquery()
+        return super().__new__(cls)
 
     def load(self) -> Iterator[CadSpecTask]:
         from .environment import EVAL_SPECS, TRAIN_SPECS

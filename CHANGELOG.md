@@ -447,6 +447,27 @@ Scores are only comparable within one scorer version
   `continue-on-error` until a released CadQuery supports OCCT 8. Package pins
   do not change.
 
+## 0.6.1 (2026-12-05)
+
+Release `v0.6.1`. Package 0.6.1; the scorer is unchanged at 0.5.0, and 0.4.0
+stays selectable. No recorded verdict, reward or diagnostic changes. It makes
+the verifiers v1 taskset load under verifiers 0.5.0 as well as 0.4.1.
+
+### Release
+- Approved by the owner on 5 December 2026 as a package release on its own
+  (CLAUDE.md rule 5; `.workshop/DECISIONS.md` D18). verifiers 0.5.0, the
+  version a fresh install now gets, refuses a `Taskset` subclass that
+  overrides `__init__`: `import cad_spec.v1` failed with "CadSpecTaskset must
+  not override Taskset.__init__; implement load() instead".
+- Only `cad_spec/v1.py` changes: the fail-fast scorer check (`require_cadquery`)
+  moves from `CadSpecTaskset.__init__` to `__new__`. It still runs once per
+  construction and still raises `ScorerUnavailableError` before any rollout;
+  copies made by the taskset's views skip it, as before. Scoring, prompts and
+  task order are untouched.
+- Tests: `test_taskset_keeps_the_verifiers_05_contract` (no `__init__` of its
+  own, one check per construction, none for a view) and the keyword form in the
+  fail-fast test. CI gains a Linux lane on verifiers 0.4.1 next to the newest.
+
 ## 0.6.0 (2026-11-28)
 
 Release `v0.6.0`. Package 0.6.0; the scorer is unchanged at 0.5.0, and 0.4.0

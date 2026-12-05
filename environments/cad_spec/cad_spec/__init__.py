@@ -17,7 +17,7 @@ from __future__ import annotations
 from importlib.util import find_spec
 from typing import Any
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 
 _V1_EXPORTS = ("CadSpecHarness", "CadSpecTaskset")
 # Advertised only where verifiers.v1 can load (verifiers installed, fcntl
