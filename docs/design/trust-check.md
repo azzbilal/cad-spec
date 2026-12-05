@@ -1656,6 +1656,19 @@ until steps B and C.
   `edges(None)` is planar) and refuses `**kwargs`.
   Seen, not changed (on main already): `shim_coverage` admits `vertices(">Z")` while the twin refuses every
   `vertices` selector (a wasted replay, never a wrong answer).
+- Codex review r3 (5 December 2026; 2 P2, 1 P3; measured before the fix,
+  `../twin-chamfer-fillet-measure/probe_edges_r3-before.txt` and `-after.txt`). The tangency rule also covers
+  cylinders on non-parallel axes: they meet when the axis lines stand at most r1 + r2 apart, and perpendicular
+  d4 bores 3.999996 mm apart (a 4e-6 overlap the facets hide, workplanes clocked 0.17578125 degrees) give OCCT
+  a spline edge, 19 edges against the twin's 18 at every level; refused in the same band, answered and equal
+  to OCCT when 2e-6 or 0.5 mm clear. `faces()` of unordered shapes keeps the mark (`val()` of the top faces
+  of boxes built on selected edges picked (0, -5, 5.5), OCCT (-5, 0, 5.5)). `union()` cleans on its fast
+  paths (a raw solid on the stack or passed to it comes out with 6 faces and 12 edges, as CadQuery's
+  `clean=True`); the raw input stays raw.
+  Seen, not changed (on main already, a wrong answer): `val()` of several faces on an ordered stack is not
+  refused although `first()` is (CadQuery's face order is not reproduced): on a plate drilled twice,
+  `faces("|Z").val()` is the top face in OCCT and the bottom face in the twin. Refusing it would cut `faces()`
+  coverage on main: for Bilal.
 
 ## Appendix: raw probe output (copied before the probes were deleted)
 

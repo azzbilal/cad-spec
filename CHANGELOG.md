@@ -24,6 +24,9 @@ Scores are only comparable within one scorer version
   edges). Fixed: shapes built one per selected edge keep the unordered mark; `add(a).add(b).union()` gets the
   coaxial and half-cylinder guards of `a.union(b)`; `findSolid()`'s compound keeps its solids' identities (no
   longer refused with one of them); `shim_coverage` reads `selector=` and None.
+- Codex review r3 of step A: the tangency refusal also covers cylinders on non-parallel axes (perpendicular
+  bores 4e-6 into each other: OCCT keeps a spline edge); `faces()` of unordered shapes keeps the mark;
+  `union()` cleans a raw solid on its fast paths, as CadQuery does.
 
 ### Twin coverage: cylinder, polygon, polyline, lineTo (`scripts/`; no package or scorer change; nothing run on BenchCAD)
 - `cq_shim` now mirrors `Workplane.cylinder`, `polygon`, `polyline` and `lineTo`, the commonest shim
