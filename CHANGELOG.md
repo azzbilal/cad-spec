@@ -5,6 +5,29 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### Twin edges and edge selectors, step A of chamfer and fillet (`scripts/`; no package or scorer change)
+- `cq_shim` now has `edges(selector)` and `Solid.Edges()`: segments between plane faces, full circles where
+  a plane crosses a cylinder, and OCCT's seam on full cylinder faces (where its construction puts it);
+  refused once a boolean met two coaxial cylinders of one radius, where OCCT's seam is not predictable.
+  Selectors `>A`, `<A`, `|A`, `#A` and `"S1 or S2"`; `shim_coverage` accepts "or" for `edges`. Chamfer
+  and fillet stay refused (steps B and C). The two halves of a circle `extrude(both=True)` stay two faces,
+  as in OCCT, until a later boolean touches them (then their faces are refused). Design note: measurements
+  and Bilal's answers appended. Trust-check section 9.15.
+- Codex review r1 of step A: per-circle seam direction, per-face seam conflicts, coaxial rule skips operands
+  standing apart, edge identity by source shape and geometry (no doubled edges), unordered mark kept through
+  `add()`, `workplaneFromTagged()` and `copyWorkplane()`, selector arms split on any whitespace, `Solid.Edges`
+  classified as planar. New refusals: half-cylinder faces after a later touching boolean, coincident edges of
+  two shapes on one stack.
+- Codex review r2 of step A. New refusals, also for `faces()` (on main already): a cylinder face within two
+  facet depths of tangency with another cylinder or a plane parallel to its axis (OCCT splits faces and edges
+  there), and faces or edges of a `Solid.cut`/`Solid.fuse` result before `clean()` (OCCT keeps imprinted
+  edges). Fixed: shapes built one per selected edge keep the unordered mark; `add(a).add(b).union()` gets the
+  coaxial and half-cylinder guards of `a.union(b)`; `findSolid()`'s compound keeps its solids' identities (no
+  longer refused with one of them); `shim_coverage` reads `selector=` and None.
+- Codex review r3 of step A: the tangency refusal also covers cylinders on non-parallel axes (perpendicular
+  bores 4e-6 into each other: OCCT keeps a spline edge); `faces()` of unordered shapes keeps the mark;
+  `union()` cleans a raw solid on its fast paths, as CadQuery does.
+
 ### Twin coverage: cylinder, polygon, polyline, lineTo (`scripts/`; no package or scorer change; nothing run on BenchCAD)
 - `cq_shim` now mirrors `Workplane.cylinder`, `polygon`, `polyline` and `lineTo`, the commonest shim
   refusals of the BenchCAD walk after chamfer and fillet (299, 42, 116 and 87 of the first 2,000

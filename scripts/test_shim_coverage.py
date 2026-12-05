@@ -70,6 +70,50 @@ def test_classify() -> None:
           s.classify(SELECTOR_OBJECT, api))
     tier, why = s.classify(COMPOUND_SELECTOR, api)
     check("compound selector string refused", tier == "refused" and "faces with a non-axis selector" in why, why)
+    # Twin step A: edges() takes "S1 or S2"; faces() still does not; "and" stays refused for both.
+    for code, want in (('result = cq.Workplane().box(2, 2, 2).edges(">Z or <Z")', "planar selectors"),
+                       ('result = cq.Workplane().box(2, 2, 2).faces(">Z or <Z")', "refused"),
+                       ('result = cq.Workplane().box(2, 2, 2).edges(">Z and |X")', "refused"),
+                       ('result = cq.Workplane().box(2, 2, 2).edges("+Z")', "refused")):
+        check(f"classifier: {code}", s.classify(code, api)[0] == want, s.classify(code, api))
+    # Codex r1 of loop/twin-edges. P3 (Solid.Edges): the direct call is a planar selection, not refused.
+    tier, why = s.classify("result = cq.Workplane().box(2, 2, 2).val().Edges()", api)
+    check("Solid.Edges() is planar (Codex r1 P3)", tier == "planar selectors" and why == ["Edges"], (tier, why))
+    # P3 (grammar): one table, the classifier and the twin agree on each string (accept = the twin selects; the
+    # box(2, 4, 6) counts are by hand: 4 top edges, 4 bottom, 8 for both).
+    import cq_shim
+
+    for sel, n in ((">Z\tor\t<Z", 8), (">Z or <Z", 8), (" >Z\t or  <Z\t", 8), ("> Z", 4), ("|Z\tor\t>Z", 8),
+                   ("+Z", None), ("Z", None), (">Z or +Z", None), (">Z or Z", None), (">Zor<Z", None),
+                   (">Z and <Z", None)):
+        code = f"result = cq.Workplane().box(2, 4, 6).edges({sel!r})"
+        static = s.classify(code, api)[0] == "planar selectors"
+        cq_shim.set_level(64)
+        ns: dict[str, Any] = {"cq": cq_shim}
+        try:
+            exec(code, ns)
+            got: int | None = ns["result"].size()
+        except cq_shim.NotSupported:
+            got = None
+        check(f"selector {sel!r}: classifier and twin agree, {n} edges", static == (n is not None) and got == n,
+              (static, got))
+    # Codex r2 of loop/twin-edges-v2: the selector given as `selector=` or as None follows the same table (box(2, 4, 6)
+    # by hand: 4 top edges, 12 edges, 6 faces); `**kwargs` may hide a selector: refused statically.
+    for call, n in (("edges(selector='>Z')", 4), ("edges(selector='>Z or <Z')", 8), ("edges(selector='+Z')", None),
+                    ("edges(None)", 12), ("edges(selector=None)", 12), ("faces(None)", 6),
+                    ("faces(selector='>Z')", 1), ("faces(selector='>Z or <Z')", None)):
+        code = f"result = cq.Workplane().box(2, 4, 6).{call}"
+        static = s.classify(code, api)[0] == "planar selectors"
+        cq_shim.set_level(64)
+        ns = {"cq": cq_shim}
+        try:
+            exec(code, ns)
+            got = ns["result"].size()
+        except cq_shim.NotSupported:
+            got = None
+        check(f"{call}: classifier and twin agree, {n}", static == (n is not None) and got == n, (static, got))
+    check("**kwargs in edges() refused statically",
+          s.classify("k = {}\nresult = cq.Workplane().box(2, 2, 2).edges(**k)", api)[0] == "refused")
     check("OCP import refused", s.classify(OCP_IMPORT, api) == ("refused", ["imports OCP.BRepPrimAPI"]),
           s.classify(OCP_IMPORT, api))
     check("syntax error refused", s.classify("result = (", api) == ("refused", ["does not parse"]))
