@@ -1075,7 +1075,8 @@ def _refuse_hidden_tangency(faces: list[Face]) -> None:
     holes and bosses smaller, so a true overlap up to two facet depths can look like a clear gap (P27: a
     one-sided bias, refused, never folded into a tolerance). Clearance `g` is read on the analytic surfaces:
     d - (r1 + r2) and |r1 - r2| - d for two cylinders, the axis-to-plane distance minus r for a plane; refused
-    when -(2 depth + REFUSE_GAP) <= g <= REFUSE_GAP and the two faces' boxes come that close."""
+    when -(2 depth + REFUSE_GAP) <= g <= REFUSE_GAP and the two faces' boxes come that close. Cylinders on
+    non-parallel axes: d - (r1 + r2), d the distance between the axis lines (Codex r3)."""
     depth = _facet_depth()
     band = 2.0 * depth + REFUSE_GAP
     cyl = [f for f in faces if f.kind == "cylinder"]
@@ -1090,7 +1091,15 @@ def _refuse_hidden_tangency(faces: list[Face]) -> None:
                     continue
                 gaps = [abs(float(n @ c) - offset) - r]
             else:
-                if float(np.linalg.norm(np.cross(axis, b.surface[1]))) > 1e-9:
+                cross = np.cross(axis, b.surface[1])
+                if float(np.linalg.norm(cross)) > 1e-9:
+                    # Non-parallel axes: the infinite cylinders meet when the axis lines stand at most r1 + r2
+                    # apart (Codex r3: perpendicular d4 bores 3.999996 apart, clocked, OCCT 19 edges with a
+                    # spline, the twin 18 at every level).
+                    d = abs(float((b.surface[2] - c) @ cross)) / float(np.linalg.norm(cross))
+                    if -band <= d - (r + b.surface[3]) <= REFUSE_GAP:
+                        raise NotSupported("a cylinder face that may touch another face tangentially (the mesh's "
+                                           "facets can hide where OCCT splits faces and edges)")
                     continue
                 w = b.surface[2] - c
                 d = float(np.linalg.norm(w - axis * (w @ axis)))
@@ -1639,7 +1648,7 @@ class Workplane:
         SELECTIONS.append(f"faces({selector!r}): " + ";".join(
             f"{f.kind}@" + ",".join(f"{(round(float(c), 3) + 0.0) or 0.0:.3f}" for c in f.centre[:3])
             for f in faces))
-        return self.newObject(faces)
+        return self.newObject(_like(src.objects, faces))  # Codex r3: faces of unordered shapes stay unordered
 
     def vertices(self, selector: Any = None, tag: Any = None) -> Workplane:
         if selector is not None:
@@ -2045,7 +2054,7 @@ class Workplane:
             r = new[0]._fuse(*new[1:])
         else:
             r = new[0]
-        return self.newObject([r])
+        return self.newObject([r.clean()])  # clean=True on every path, the fast ones too (Codex r3)
 
     def cut(self, toCut: Any, clean: bool = True, tol: Any = None) -> Workplane:  # noqa: N803
         if clean is not True or tol:

@@ -929,6 +929,37 @@ def test_r2_row5_findsolid_identity() -> None:
         check(f"r2 row 5: findSolid {label}: {want} edges", res.edges().size() == want, res.edges().size())
 
 
+def test_r3_codex_rows() -> None:
+    # Codex r3 row 1: perpendicular d4 bores in a 20 mm cube whose axes stand 3.999996 mm apart (a true overlap of
+    # 4e-6 the facets hide, workplanes clocked 0.17578125 degrees) give OCCT a spline edge (19 edges): refused. Clear
+    # by 2e-6 or 0.5: by hand, cube 6 faces and 12 edges, each through bore 1 face and 3 edges: 8 and 18.
+    cube = "cq.Workplane().box(20, 20, 20).faces('>Z').workplane().transformed(rotate=(0, 0, 0.17578125)).hole(4)"
+    def bores(y: str) -> str:
+        return (f"{cube}.cut(cq.Workplane('YZ', origin=(-10, 0, 0)).center({y}, 0)"
+                ".transformed(rotate=(0, 0, 0.17578125)).circle(2).extrude(20))")
+    for query in (".faces()", ".edges()"):
+        refused("result = " + bores("3.999996") + query, "tangentially", "perpendicular bores" + query)
+    for y in ("4.000002", "4.5"):
+        res, _ = run("result = " + bores(y))
+        got = (res.faces().size(), res.edges().size())
+        check(f"r3 row 1: perpendicular bores, axes {y} apart: 8 faces, 18 edges", got == (8, 18), got)
+    # Row 2: faces() of shapes built one per selected edge keeps the unordered mark (OCCT's first top face at
+    # (-5, 0, 5.5), the twin's at (0, -5, 5.5)): val() refused, the count (4) answered.
+    boxes = "cq.Workplane().box(10, 10, 10).edges('>Z').box(1, 1, 1, combine=False).faces('>Z')"
+    refused("result = " + boxes + ".val()", "positional pick", "faces of unordered boxes")
+    res, _ = run("result = " + boxes)
+    check("r3 row 2: 4 top faces", res.size() == 4, res.size())
+    # Row 3: union() cleans on its fast paths too (CadQuery's clean=True): a raw cut on the stack, or passed to
+    # union(), comes out clean, 6 faces and 12 edges as a cube; the raw input itself stays raw.
+    raw = "cq.Workplane().box(10, 10, 10).val().cut(cq.Workplane().center(6, 0).box(2, 2, 2).val())"
+    for label, code in (("add(raw).union()", "cq.Workplane().add(" + raw + ").union()"),
+                        ("union(raw)", "cq.Workplane().union(" + raw + ")")):
+        res, _ = run("result = " + code)
+        got = (res.faces().size(), res.edges().size())
+        check(f"r3 row 3: {label}: 6 faces, 12 edges", got == (6, 12), got)
+    refused("s = " + raw + "; cq.Workplane().add(s).union(); result = s.Faces()", "without clean()", "input stays raw")
+
+
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
@@ -938,7 +969,7 @@ def main() -> int:
               test_r1_row2_seam_per_circle, test_r1_row1_half_cylinders, test_r1_row6_separated_coaxial,
               test_r1_row4_edge_identity, test_r1_row5_unordered_copies, test_r2_row1_hidden_tangency,
               test_r2_row2_unordered_through_builders, test_r2_row3_stack_union_guards, test_r2_row4_raw_booleans,
-              test_r2_row5_findsolid_identity):
+              test_r2_row5_findsolid_identity, test_r3_codex_rows):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run
