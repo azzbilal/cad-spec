@@ -785,11 +785,12 @@ def test_edges() -> None:
         refused("result = " + box + ".edges('>Z')" + pick, "positional pick", pick)
     refused("result = " + box + ".faces('>Z').edges().last()", "positional pick", "faces(>Z).edges().last()")
     refused("result = " + box + ".val().Edges()[0]", "positional pick", "Solid.Edges()[0]")
-    refused("result = " + box + ".edges('>Z').item(0)", "Workplane.item")
+    # item() is mirrored since PR #60 (merged in with main): on several edges it refuses like any other pick.
+    refused("result = " + box + ".edges('>Z').item(0)", "positional pick", "item(0)")
     # A selection of exactly one edge answers: the box's top edge at x = +10 runs along Y, midpoint (10, 0, 3).
     one, _ = run("result = " + box + ".edges('>Z').edges('>X')")
     for how, edge in (("val()", one.val()), ("first()", one.first().val()), ("last()", one.last().val()),
-                      ("vals()[0]", one.vals()[0])):
+                      ("vals()[0]", one.vals()[0]), ("item(0)", one.item(0).val())):
         got = tuple(float(c) for c in edge.Center().v)
         check(f"one edge answered by {how}: midpoint (10, 0, 3)", edge.geomType() == "LINE" and near(
             got, (10.0, 0.0, 3.0), 1e-12), (edge.geomType(), got))

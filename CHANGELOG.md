@@ -30,8 +30,9 @@ Scores are only comparable within one scorer version
 - Edge picks follow D19 ("never a wrong number: refuse, even at a coverage cost", ruled by Bilal on
   5 December 2026): new tests show that `val()`, `first()`, `last()`, an index, a slice or `pop()` on a
   selection of several edges (also through `faces().edges()`, a second selector and `Solid.Edges()`) is
-  refused and `item()` is unsupported, while a selection of one edge is answered. No code change: the
-  unordered mark already refused them.
+  refused, while a selection of one edge is answered. No code change: the unordered mark already refused
+  them. Since main (PR #60) was merged into this branch, `item()` is mirrored: refused on several edges,
+  answered on one.
 - Codex review r4 of step A: `workplane()` at a point on a stack whose parent holds several unordered faces
   is answered when they are all planar with one normal (OCCT gives the same plane whichever comes first) and
   stays refused otherwise. Known limit (D21): perpendicular bores that cannot meet within their drilled depth
