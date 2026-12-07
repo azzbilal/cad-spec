@@ -1062,6 +1062,11 @@ def test_add_keeps_vals_live() -> None:
             else:
                 for pick in ("w.first()", "w.vals()[0]", "before[0]", "before.copy()[0]", "before.pop()"):
                     refused(code + f"result = {pick}", "positional pick", f"{case}: {pick}")
+    # A stack list the program replaced with a plain list cannot carry the unordered mark: adding the
+    # two-edge selection to it is refused, never answered unguarded (review of L1-10).
+    refused("w = cq.Workplane().box(20, 20, 6)\nw.objects = list(w.objects)\n"
+            "w.add(cq.Workplane().box(20, 20, 6).edges('>Z').edges('|X'))\nresult = w",
+            "replaced stack list", "add() of two edges")
 
 
 def main() -> int:
