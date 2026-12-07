@@ -17,6 +17,10 @@ Scores are only comparable within one scorer version
 - Codex r1: the chamfer region check is now two one-sided checks (the region must be all material; slabs past
   both faces and both ends must hold none), so missing and excess material cannot cancel; a bore's check
   ring circumscribes its circle; small chamfers and offset parts are no longer refused by an artefact.
+- Codex r2: the exterior slabs start 1e-7 mm off the faces and must hold no material at all (an allowance that
+  grew with the slab's area passed a small boss beside a 2000 mm edge); refused also: straight edges shorter
+  than 1e-4 mm (OCCT fails at 1e-5), chamfer lengths and part coordinates over 1e6 mm (d = 1e154 overflowed
+  the check), and a NaN in either check.
 
 ### Twin edges and edge selectors, step A of chamfer and fillet (`scripts/`; no package or scorer change)
 - `cq_shim` now has `edges(selector)` and `Solid.Edges()`: segments between plane faces, full circles where

@@ -1698,11 +1698,13 @@ carry it. `shim_coverage` puts a chamfer with one positional argument in the pla
   2026). Region: the square s, t in [0, S], S = 2 d + 1e-4 + band, along the whole edge (for a rim, the ring of
   that section, its far side at radius (r + S) / cos(pi / n) for a bore so that its polygon reaches the circle
   r + S between vertices) must be all material: at most CHAMFER_SLACK (1e-11 relative, numerical slack of the
-  intersection volume) short of S^2 L or of the ring's own volume. Exterior: slabs `band` thick on the far side
-  of both faces and past both ends (for a rim, rings across the cylinder and above the plane) must hold no
-  material: at most CHAMFER_SKIN (1e-13) times the part's largest coordinate as a mean thickness over half the
-  slab's surface (3e-10 mm at 3000 mm; a box turned 30 degrees leaves 1e-16 mm slivers on shared planes). The
-  two are not added, so missing material at one end cannot cancel excess at the other (Codex r1 row 1, a
+  intersection volume) short of S^2 L or of the ring's own volume. Exterior: slabs from CHAMFER_GAP (1e-7 mm)
+  to `band` off the far side of both faces and past both ends (for a rim, rings across the cylinder and above
+  the plane) must hold no material at all. The gap keeps them off the solid's planes (a box turned 30 degrees
+  left 1e-16 mm slivers on shared planes); it lies under the 4e-7 mm resolution floor (D8). Codex r2 row 1
+  (amended 7 December 2026): the earlier allowance, a mean thickness of 1e-13 times the largest coordinate
+  over half a slab's surface, grew with the slab's area and passed a 0.3 mm boss beside a 2000 mm edge (OCCT
+  StdFail_NotDone) and a 45 degree end at x = 6e6. The two are not added, so missing material at one end cannot cancel excess at the other (Codex r1 row 1, a
   trapezoid the twin answered 0.17 mm3 off). The faces of the region tool lie on the solid's planes (measured
   to 3e-13 relative from d = 0.1, 5e-11 at d = 1e-3; a single banded tool reaching past the end faces dropped a slab
   S^2 band there, which refused small chamfers and offset parts, Codex r1 row 3). `band` is two facet depths
@@ -1719,7 +1721,11 @@ carry it. `shim_coverage` puts a chamfer with one positional argument in the pla
 - Also refused: faces not at 90 degrees (normals' dot product above 1e-12; the region check alone would
   refuse anything above about 2e-11 rad); a corner where three chamfered edges meet (OCCT adds a corner
   triangle, d^3 / 12 more per corner); a seam; a rim that is not one meshed n-gon; a boss rim with S + band
-  not below r; two lengths, a length at most 1e-6 mm, a compound, a raw `Solid.cut`/`fuse` result, edges of
+  not below r; two lengths, a length at most 1e-6 mm or over 1e6 mm, a part with a coordinate over 1e6 mm
+  (where rounding nears the gap; d = 1e154 overflowed the region volume to inf, Codex r2 rows 1 and 3, and
+  both checks are written to refuse a NaN); a straight edge shorter than 1e-4 mm (OCCT fails at 1e-5 and is
+  exact from 1.5e-5; the twin is 5e-7 relative low at 1.5e-5 and 2e-5, `probe_c2.py`, Codex r2 row 2;
+  known limit D23); a compound, a raw `Solid.cut`/`fuse` result, edges of
   another shape; and `faces()` or `edges()` of a solid with a chamfered rim (OCCT makes a cone face, which
   the twin does not model; its facets are tagged "cone"). An empty selection raises CadQuery's ValueError.
 - Measured in OCCT 7.9.3 on 7 December 2026 (`../twin-chamfer-fillet-measure/measure_b.py`, output beside

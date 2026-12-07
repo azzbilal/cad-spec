@@ -887,6 +887,8 @@ class Solid(Shape):
         from the solid in one boolean."""
         if not d > REFUSE_GAP:
             raise NotSupported("a chamfer length at most 1e-6 mm (OCCT fails on a length of 0)")
+        if not d <= CHAMFER_REACH:
+            raise NotSupported("a chamfer length over 1e6 mm")
         self._refuse_raw("chamfer")
         if len(self.parts) != 1 or self.part_origins is not None:
             raise NotSupported("a chamfer of a compound")
@@ -894,6 +896,8 @@ class Solid(Shape):
             raise NotSupported("a chamfer of edges that are not the solid's own")
         m3 = _mf()
         m = self.parts[0]
+        if not max(abs(float(v)) for v in m.bounding_box()) <= CHAMFER_REACH:
+            raise NotSupported("a chamfer of a part with a coordinate over 1e6 mm")
         tools = _chamfer_tools(m, edges, d)
         r = m - (tools[0] if len(tools) == 1 else m3.Manifold.batch_boolean(tools, m3.OpType.Add))
         if len(_weld_groups(r)) != 1:
@@ -1286,10 +1290,17 @@ def _edge_key(kind: str, centre: np.ndarray, direction: np.ndarray, size: float)
 # 5e-11 at d = 1e-3 (answered only as its sign was favourable) and 3e-13 from d = 0.1 (DECISIONS D22). A
 # single tool reaching past the end faces dropped a slab S^2 band there (Codex r1 row 3): not used.
 CHAMFER_SLACK = 1e-11
-# Exterior tools share the solid's planes only to rounding on a turned or offset part (a box turned 30 degrees: 1e-16
-# mm slivers, probe_c1 dbg_c3.py): material in one is refused from a mean thickness over half its surface of
-# CHAMFER_SKIN times the part's largest coordinate (3e-10 mm at 3000 mm, far below the 1e-6 mm feature floor).
-CHAMFER_SKIN = 1e-13
+# Exterior tools start CHAMFER_GAP off the solid's faces, so they share no plane with it (a shared plane left 1e-16 mm
+# rounding slivers on a turned part, probe_c1 dbg_c3.py) and any material in one is an obstruction: none is allowed.
+# A mean-thickness allowance grew with the slab's area and passed a 0.3 mm boss beside a 2000 mm edge (Codex r2
+# row 1, probe_c2.py). 1e-7 mm: under the 4e-7 mm resolution floor (D8), 900 times the rounding at CHAMFER_REACH.
+CHAMFER_GAP = 1e-7
+# Largest chamfer length and part coordinate: beyond it rounding (1.1e-16 of a coordinate) nears CHAMFER_GAP and the
+# region volume S^2 L can overflow (d = 1e154 gave inf - inf, Codex r2 rows 1 and 3).
+CHAMFER_REACH = 1e6
+# Shortest straight edge: OCCT 7.9.3 fails (StdFail_NotDone) at 1e-5 mm and is exact from 1.5e-5 (d = 1e-5 to 3);
+# the twin is 5e-7 relative low at 1.5e-5 and 2e-5 (Codex r2 row 2, probe_c2.py). Five times 2e-5.
+CHAMFER_EDGE = 1e-4
 # Narrowest strip two chamfers may leave on one face. OCCT 7.9.3 fails (StdFail_NotDone) at 1e-6 and 1e-5 mm and
 # is exact from 2e-5 mm (d = 0.1, 1, 3; blind check of loop/twin-chamfer, measure_b2.py): five times that.
 CHAMFER_STRIP = 1e-4
@@ -1372,33 +1383,36 @@ def _chamfer_tools(m: Any, edges: list[SolidEdge], d: float) -> list[Any]:
     The check, per edge, on the solid before any removal: the region, the square s, t in [0, S], S = 2 d +
     CHAMFER_STRIP + band, along the whole edge (a ring of that section for a rim, its far side circumscribing the
     circle of radius r + S for a bore), must be all material (volume S^2 L, or the ring's own volume), and the
-    exterior tools, slabs `band` thick on the far side of both faces and past both ends (rings across the cylinder
-    and above the plane for a rim), must hold none (CHAMFER_SLACK, CHAMFER_SKIN). That refuses a
+    exterior tools, slabs from CHAMFER_GAP to `band` off the far side of both faces and past both ends (rings across
+    the cylinder and above the plane for a rim), must hold no material at all (CHAMFER_SLACK). That refuses a
     concave edge or end, an end face not square to the edge, an adjacent face narrower than S (d not below half
     its width, so removals of two edges of one face never meet), a hole or step within S of the edge,
     and an edge on an earlier chamfer's mitre. `band` is two facet depths plus REFUSE_GAP: an inscribed facet hides
     a true intrusion up to one depth (P27, refused rather than folded into a slack). A square, not the triangle, so
     a shortfall of x costs x S L and not x^2 / 2."""
     band = 2.0 * _facet_depth() + REFUSE_GAP
-    skin = CHAMFER_SKIN * max(1.0, max(abs(float(v)) for v in m.bounding_box()))
+    g = CHAMFER_GAP
     big = d + band
     cut_line = [(-band, -band), (big, -band), (-band, big)]
     cut_rim = [(band, band), (-big, band), (band, -big)]
     side = 2.0 * d + CHAMFER_STRIP + band
     square = [(0.0, 0.0), (side, 0.0), (side, side), (0.0, side)]
     banded = [(-band, -band), (side, -band), (side, side), (-band, side)]
-    beside = [[(-band, -band), (0.0, -band), (0.0, side), (-band, side)],
-              [(0.0, -band), (side, -band), (side, 0.0), (0.0, 0.0)]]
+    beside = [[(-band, -band), (-g, -band), (-g, side), (-band, side)],
+              [(0.0, -band), (side, -band), (side, -g), (0.0, -g)]]
     tools = []
     for e in edges:
         if e.ends is not None and e.normals is not None:
             if abs(float(e.normals[0] @ e.normals[1])) > 1e-12:
                 raise NotSupported("a chamfer edge whose faces do not meet at 90 degrees")
             length = float(np.linalg.norm(e.ends[1] - e.ends[0]))
+            if not length >= CHAMFER_EDGE:
+                raise NotSupported("a chamfer edge shorter than 1e-4 mm (OCCT fails at 1e-5 mm)")
             inner = side * side * length
             region = _swept(_span_sections(e, square, 0.0, length), closed=False)
             outside = [_swept(_span_sections(e, c, 0.0, length), closed=False) for c in beside]
-            outside += [_swept(_span_sections(e, banded, t, t + band), closed=False) for t in (-band, length)]
+            outside += [_swept(_span_sections(e, banded, t0, t1), closed=False)
+                        for t0, t1 in ((-band, -g), (length + g, length + band))]
             n1, n2 = e.normals
             a = e.ends[0]
             ids = [_new_face_id(("plane", n2, a + band * n2)),
@@ -1416,8 +1430,8 @@ def _chamfer_tools(m: Any, edges: list[SolidEdge], d: float) -> list[Any]:
             far = (e.radius + side) / math.cos(math.pi / len(e.rim)) - e.radius if e.sigma < 0 else side
             region = _swept(_rim_sections(e, [(0.0, 0.0), (-far, 0.0), (-far, -side), (0.0, -side)]), closed=True)
             inner = region.volume()
-            outside = [_swept(_rim_sections(e, [(0.0, -side), (band, -side), (band, band), (0.0, band)]), closed=True),
-                       _swept(_rim_sections(e, [(-far, 0.0), (0.0, 0.0), (0.0, band), (-far, band)]), closed=True)]
+            outside = [_swept(_rim_sections(e, [(g, -side), (band, -side), (band, band), (g, band)]), closed=True),
+                       _swept(_rim_sections(e, [(-far, g), (0.0, g), (0.0, band), (-far, band)]), closed=True)]
             cone = _new_face_id(("cone",))
             tool = _swept(_rim_sections(e, cut_rim), closed=True, ids=[cone] * 3)
             _MAX_R[0] = max(_MAX_R[0], e.radius + d)  # the cone's n-gon spans radii r to r + d
@@ -1426,11 +1440,11 @@ def _chamfer_tools(m: Any, edges: list[SolidEdge], d: float) -> list[Any]:
         else:
             raise NotSupported("a chamfer of this edge")
         # One-sided (a tool cannot hold more than its volume, nor less than nothing): missing material in the region,
-        # then material in each exterior tool, against a skin over its surface (Codex r1 row 1: one volume let the two
-        # cancel).
-        if inner - (m ^ region).volume() > CHAMFER_SLACK * inner:
+        # then any material in an exterior tool (Codex r1 row 1: one volume let the two cancel). Written to refuse
+        # unless the bound holds, so a NaN or an overflow refuses (Codex r2 row 3).
+        if not inner - (m ^ region).volume() <= CHAMFER_SLACK * inner:
             raise NotSupported(CHAMFER_REFUSAL)
-        if any((m ^ t).volume() > skin * t.surface_area() / 2 for t in outside):
+        if not all((m ^ t).volume() <= 0.0 for t in outside):
             raise NotSupported(CHAMFER_REFUSAL)
         tools.append(tool)
     ends = [p for e in edges if e.ends is not None for p in e.ends]
