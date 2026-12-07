@@ -1084,18 +1084,19 @@ def test_chamfer() -> None:
     res, _ = run(f"result = {box}.edges('>Z').chamfer(1).edges('<Z').chamfer(1)")
     check("top loop then bottom loop", close(volume(res), 1440 - 2 * (32 - 4 / 3), 1e-12), volume(res))
     refused(f"result = {box}.edges('>Z').chamfer(1).edges('|Z').chamfer(0.5)", "chamfer region", "chain")
-    # Face width: on a plain box (no circle, facet depth 0) the limit is h = 2 d + 1e-6 for the four |X edges of
-    # a 12 x h section: at the limit and above it answered, below it refused.
+    # Face width: on a plain box (no circle, facet depth 0) the limit is h = 2 d + 1e-4 + 1e-6 for the four |X
+    # edges of a 12 x h section (OCCT fails on a strip of 1e-5 mm, exact from 2e-5 mm and at both answered rows,
+    # measure_b2.py): at the limit and above it answered, below it refused.
     d = 1.0
     for delta, ok in ((0.0, True), (1e-6, True), (-0.5e-6, False)):
-        h = 2 * d + 1e-6 + delta
+        h = 2 * d + 1e-4 + 1e-6 + delta
         code = f"result = cq.Workplane('XY').box(20, 12, {h!r}).edges('|X').chamfer({d})"
         if ok:
             res, _ = run(code)
             want = 20 * 12 * h - 4 * 20 * d * d / 2
-            check(f"face width h = 2d + 1e-6 {delta:+g}", close(volume(res), want, 1e-12), (volume(res), want))
+            check(f"face width h = 2d + 1e-4 + 1e-6 {delta:+g}", close(volume(res), want, 1e-12), (volume(res), want))
         else:
-            refused(code, "chamfer region", f"face width h = 2d + 1e-6 {delta:+g}")
+            refused(code, "chamfer region", f"face width h = 2d + 1e-4 + 1e-6 {delta:+g}")
     # Dihedral angle: a rectangle answered, the same with one side turned 1e-9 rad refused.
     for tilt, ok in ((0.0, True), (1e-8, False)):
         code = (f"result = cq.Workplane('XY').polyline([(0, 0), (10, 0), ({10 + tilt!r}, 10), (0, 10)]).close()"
@@ -1110,6 +1111,8 @@ def test_chamfer() -> None:
     refused("result = cq.Workplane('XY').polyline([(0, 0), (20, 0), (20, 6), (8, 6), (8, 12), (0, 12)]).close()"
             ".extrude(6).edges('|Z').chamfer(1)", "chamfer region", "concave edge of an L")
     refused(f"result = {box}.edges('>Z').chamfer(1, 2)", "two lengths")
+    # Edges of another solid on the stack (OCCT: Standard_NoSuchObject; blind check F2).
+    refused(f"a = {box}; b = {box}; result = b.newObject(a.edges('>Z').vals()).chamfer(1)", "not the solid's own")
     refused(f"result = {box}.edges('>Z').chamfer(0)", "length")
     try:
         run(f"result = {box}.faces('>Z').edges('|Z').chamfer(1)")

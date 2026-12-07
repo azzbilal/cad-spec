@@ -9,7 +9,7 @@ Scores are only comparable within one scorer version
 - `cq_shim` now has `Workplane.chamfer(length)`: straight 90 degree edges between plane faces (a triangular
   prism removed, exact at every level) and rims where a plane crosses a cylinder (a ring on the rim's n-gon);
   mitre corners as the union of two removals (measured equal to OCCT). Per edge, a square region of side
-  2 d + band beside the edge must be all material, which refuses concave edges, narrow faces, nearby features
+  2 d + 1e-4 + band beside the edge must be all material (OCCT fails on a narrower strip between two chamfers), which refuses concave edges, narrow faces, nearby features
   and chains. Also refused: three chamfered edges at a corner, seams, angles other than 90 degrees, two
   lengths, and faces or edges after a rim chamfer (a cone face). `shim_coverage` puts a chamfer of one
   positional length in the planar tier. Bore mouth and post-chamfer counts measured in OCCT first (design

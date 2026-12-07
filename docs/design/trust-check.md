@@ -1694,13 +1694,15 @@ carry it. `shim_coverage` puts a chamfer with one positional argument in the pla
   hole). All removals of one call are cut in one boolean; where two chamfered edges meet at a box corner the
   union is OCCT's mitre (measured 4 December 2026). Each tool reaches `band` beyond the faces, so none of its
   faces is coplanar with the solid's.
-- Check, per edge, on the solid before any removal: the square s, t in [0, S], S = 2 d + band, along the whole
+- Check, per edge, on the solid before any removal: the square s, t in [0, S], S = 2 d + 1e-4 + band, along the whole
   edge (the ring of that section for a rim), grown by `band` outward through both faces and past both ends,
   must hold exactly the material of the square: volume S^2 L, or the inner ring's own volume, within
   CHAMFER_SLACK (1e-11 relative, numerical slack of the intersection volume). `band` is two facet depths plus
   1e-6 mm (P27: an inscribed facet hides a true intrusion up to one depth; refused, not folded into a slack).
-  This refuses a concave edge, rim or end, an end face not square to the edge, an adjacent face narrower than
-  S (d not below half its width, so removals of two edges of one face never meet), a hole or step within S,
+  This refuses a concave edge, rim or end, an end face tilted by more than about band / S (a smaller tilt nets
+  out in the volume; OCCT gives the same volume there, blind check F6), an adjacent face narrower than S (two
+  removals on one face leave a strip of at least 1e-4 mm: OCCT 7.9.3 fails on strips of 1e-6 and 1e-5 mm and
+  is exact from 2e-5 mm, `measure_b2.py`, blind check F1), a hole or step within S,
   and an edge ending on an earlier chamfer's mitre (chains). A square, not the triangle: a face short by x
   costs x S L, not x^2 / 2 (a triangle check answers a face 0.5e-6 mm too narrow; the square refuses it).
 - Also refused: faces not at 90 degrees (normals' dot product above 1e-12; the region check alone would
@@ -1715,9 +1717,9 @@ carry it. `shim_coverage` puts a chamfer with one positional argument in the pla
   pi d^2 (r + d/3) to 2.3e-13 mm3 at d = 0.5 and 1 (12 faces with one CONE, 25 edges).
 - Tests (`test_chamfer`, hand volumes, each failing on main): the `>Z` loop at d = 0.5, 1, 2, through
   `faces(">Z")`, on a box turned 30 degrees, and twice (top then bottom loop); four parallel edges; the face
-  width triplet h = 2 d + 1e-6 (+0 and +1e-6 answered, -0.5e-6 refused); 90 degrees against 90 + 1e-9 rad;
+  width triplet h = 2 d + 1e-4 + 1e-6 (+0 and +1e-6 answered, -0.5e-6 refused); 90 degrees against 90 + 1e-9 rad;
   bore mouth and boss rim at n = 64 and 256, k_n (r d^2 +/- d^3 / 3); a hole 0.5 mm from the edge refused at
-  d = 0.5 and answered at d = 0.2; a boss foot (concave rim); the refusals above. Mutation check: dropping
+  d = 0.5 and answered at d = 0.2; a boss foot (concave rim); edges of another solid; the refusals above. Mutation check: dropping
   the square, halving S, the band, the region check, the three-edge count or the 90 degree rule, or flipping
   the rim's material side, each fails a test.
 

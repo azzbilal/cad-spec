@@ -1282,8 +1282,11 @@ def _edge_key(kind: str, centre: np.ndarray, direction: np.ndarray, size: float)
 # Numerical slack of the chamfer region check: the volume of (solid ^ check tool) against the closed-form volume
 # of the region, relative. Manifold's intersection volumes carry about 1e-14 relative noise at part scale.
 CHAMFER_SLACK = 1e-11
+# Narrowest strip two chamfers may leave on one face. OCCT 7.9.3 fails (StdFail_NotDone) at 1e-6 and 1e-5 mm and
+# is exact from 2e-5 mm (d = 0.1, 1, 3; blind check of loop/twin-chamfer, measure_b2.py): five times that.
+CHAMFER_STRIP = 1e-4
 CHAMFER_REFUSAL = ("a chamfer region that is not all material or meets another face (a concave edge or end, an "
-                   "end face not square to the edge, a face narrower than 2 d + 1e-6 plus two facet depths, a "
+                   "end face not square to the edge, a face narrower than 2 d + 1e-4 + 1e-6 plus two facet depths, a "
                    "nearby feature, an earlier chamfer)")
 
 
@@ -1351,7 +1354,8 @@ def _chamfer_tools(m: Any, edges: list[SolidEdge], d: float) -> list[Any]:
     OCCT's mitre (measured 4 December 2026, 1.7e-16 relative); three at one corner are refused (OCCT adds a corner
     triangle). Each tool reaches `band` beyond the solid's faces so no face of it is coplanar with one of the solid.
 
-    The check, per edge, on the solid before any removal: the square s, t in [0, S], S = 2 d + band, along the
+    The check, per edge, on the solid before any removal: the square s, t in [0, S], S = 2 d + CHAMFER_STRIP +
+    band, along the
     whole edge (a ring of that section for a rim), grown by `band` outward through both faces and both ends, must
     hold exactly the material of the square (volume S^2 L, or the ring's own volume), within CHAMFER_SLACK. That
     refuses a concave edge or end, an end face not square to the edge, an adjacent face narrower than S (d not
@@ -1363,7 +1367,7 @@ def _chamfer_tools(m: Any, edges: list[SolidEdge], d: float) -> list[Any]:
     big = d + band
     cut_line = [(-band, -band), (big, -band), (-band, big)]
     cut_rim = [(band, band), (-big, band), (band, -big)]
-    side = 2.0 * d + band
+    side = 2.0 * d + CHAMFER_STRIP + band
     check_line = [(-band, -band), (side, -band), (side, side), (-band, side)]
     check_rim = [(band, band), (-side, band), (-side, -side), (band, -side)]
     inner_rim = [(0.0, 0.0), (-side, 0.0), (-side, -side), (0.0, -side)]
