@@ -1298,6 +1298,21 @@ def test_chamfer_codex_r4() -> None:
     check("r4 row 1: x = 1e5 answered", close(got, 0.01 ** 2 * 2000 - 4 * d * d / 2 * 2000, 1e-12), got)
     got = volume(run(slot.format(1e5))[0])
     check("r4 row 1: 1e5 mm slot answered", close(got, 1440 - 80 - d * d / 2 * 20, 1e-12), got)
+    # The bound on both sides: largest coordinate 1.99e5 (tolerance 1.99e-7) answered, 2.01e5 refused
+    # (probe_c4_edge.py: OCCT agrees on the hand value at 1.89e5 and 1.99e5 for d = 1.1e-6 to 1e-3).
+    got = volume(run(far.format(1.98e5, d))[0])
+    check("r4 row 1: largest coordinate 1.99e5 answered", close(got, 0.01 ** 2 * 2000 - 4 * d * d / 2 * 2000, 1e-12),
+          got)
+    refused(far.format(2.0e5, d), "boolean tolerance", "r4 row 1: largest coordinate 2.01e5")
+    # Row 2, known limit (D25): on a cylinder r10, hole(2) then edges('>Z').chamfer(0.2) is answered at n = 256
+    # and 512 on the n-gon hand value (boss ring d^2 (R - d/3), bore ring d^2 (r + d/3)) and refused at 1024,
+    # where the drill cap survives (5 faces, the bore rim's normal -Z; probe_c4_normal.py). OCCT answers.
+    drill = "result = cq.Workplane().cylinder(10, 10).faces('>Z').workplane().hole(2).edges('>Z').chamfer(0.2)"
+    for n in (256, 512):
+        want = 10 * (area_n(10, n) - area_n(1, n)) - 0.04 * ((10 - 0.2 / 3) + (1 + 0.2 / 3)) * area_n(1, n)
+        got = volume(run(drill, n)[0])
+        check(f"r4 row 2: drill chamfer answered at n={n}", close(got, want, 1e-12), (got, want))
+    refused(drill, "chamfer region", "r4 row 2: drill chamfer at n=1024 (known limit D25)", 1024)
     # Row 3: a bore's cutter and inner exterior ring reached `band` toward the axis; a 2000 mm cylinder meshed
     # first makes band 0.301 at n = 256, past the axis of a d0.2 bore, which was refused where OCCT answers
     # (15999.6648968, circle). The padding toward the axis is now at most r / 2. Hand value on the n-gon: the
