@@ -1231,6 +1231,46 @@ def test_chamfer_codex_r2() -> None:
                 f"r2 row 3: d = {d}")
 
 
+def test_chamfer_codex_r3() -> None:
+    """Codex r3 on PR #61, each case measured in OCCT first (probe_c3.py, 7 December 2026)."""
+    # Row 1: a relative allowance on the region's missing material passed a 1e-3 mm pocket at the bevel line of a
+    # 1 mm chamfer (it removes 5e-10 mm3, the allowance was 8e-10): OCCT StdFail_NotDone, the twin answered.
+    pocket = ("p = cq.Workplane().box({0}, {1}, {2}).translate((0, {3}, {4})); "
+              "result = cq.Workplane().box(20, 12, 6).cut(p).faces('>Z').edges('>Y').chamfer(1)")
+    a = 1e-3
+    for n in (64, 256, 1024):
+        refused(pocket.format(a, a, a / 2, 5.0, 3.0 - a / 4), "chamfer region", f"r3 row 1: top face pocket, n={n}",
+                n)
+        refused(pocket.format(a, a / 2, a, 6.0 - a / 4, 2.0), "chamfer region", f"r3 row 1: side face pocket, n={n}",
+                n)
+    # Past the region (y 3.5, S = 2.0001 from the edge at y 6): answered, OCCT 1429.9999999995 = 1430 - a^3 / 2.
+    res, _ = run(pocket.format(a, a, a / 2, 3.5, 3.0 - a / 4))
+    check("r3 row 1: pocket past the region answered", close(volume(res), 1430 - a ** 3 / 2, 1e-12), volume(res))
+    # A pocket in a bore wall at the bevel line breaks the cylinder face, refused before the chamfer check (OCCT
+    # StdFail_NotDone too, for a = 1e-3 to 1e-2).
+    refused("p = cq.Workplane().box(0.0025, 0.001, 0.001).translate((4.99925, 0, 4)); "
+            "result = cq.Workplane().box(40, 40, 10).faces('>Z').workplane().hole(10).cut(p).edges('>Z').chamfer(1)",
+            "full circle", "r3 row 1: bore wall pocket")
+    # Row 2: turned boxes were refused where OCCT answers: the region shared the solid's planes and its rounding
+    # slivers passed the allowance. Hand value: four prisms of d^2 / 2 less four corner pyramids of d^3 / 3.
+    turned = ("result = cq.Workplane().transformed(rotate=(0, 0, {})).box(20, 12, 6).translate({})"
+              ".edges('>Z').chamfer({})")
+    for theta, off, d, tol in ((30, (0, 0, 0), 1e-5, 1e-12), (45, (0, 0, 0), 1e-5, 1e-12),
+                               (45, (1000, 1000, 1000), 0.01, 1e-12), (30, (1e5, 1e5, 1e5), 0.01, 1e-11),
+                               (45, (1e5, 1e5, 1e5), 0.01, 1e-11)):
+        want = 1440 - (32 * d * d - 4 / 3 * d ** 3)
+        try:
+            got = volume(run(turned.format(theta, off, d))[0])
+        except cq.NotSupported as exc:
+            got = str(exc)[:40]
+        check(f"r3 row 2: box turned {theta} at {off}, d = {d}", isinstance(got, float) and close(got, want, tol),
+              (got, want))
+    # Row 3: an integer too large for a float raised OverflowError before the 1e6 mm cap.
+    for d in ("10 ** 400", "-(10 ** 400)"):
+        refused(f"result = cq.Workplane().box(20, 12, 6).edges('>Z').chamfer({d})", "chamfer length",
+                f"r3 row 3: d = {d}")
+
+
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
@@ -1242,7 +1282,7 @@ def main() -> int:
               test_r1_row4_edge_identity, test_r1_row5_unordered_copies, test_r2_row1_hidden_tangency,
               test_r2_row2_unordered_through_builders, test_r2_row3_stack_union_guards, test_r2_row4_raw_booleans,
               test_r2_row5_findsolid_identity, test_r3_codex_rows, test_chamfer, test_chamfer_codex_r1,
-              test_chamfer_codex_r2):
+              test_chamfer_codex_r2, test_chamfer_codex_r3):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run
