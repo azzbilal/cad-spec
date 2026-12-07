@@ -247,3 +247,9 @@ State file of the integrator loop. Untracked; not part of any PR.
   fails). Row 2 (P2): region faces on the solid's planes refused turned boxes OCCT answers. Row 3 (P3): 10 ** 400
   OverflowError. Tests c5a5b6a, fix 5267f7f (region inset 1e-7 mm, no missing material; CHAMFER_SLACK gone; cap
   before float()). D24; D22 superseded (its 5 cases answered). Codex r4 owed: lane 2 lock until 19:32Z.
+- 2026-12-07 Lane 1 autopilot L1-06, Codex r4 on #61 (b43f355): 3 rows, measured first (probe_c4*.py). Row 1
+  (P2): a 1.1e-6 mm chamfer at x = 989000 was wrong by 4.85e-6 mm3 (Manifold tolerance 9.9e-7). Row 2 (P2): drill
+  cap at n = 1024 refuses hole(2) + chamfer(0.2), answered at 256 and 512. Row 3 (P3): bore padding folded through
+  the axis. Tests 422ae36, fix db8418a (refused over a 2e-7 mm boolean tolerance; padding at most r / 2), docs
+  00efaac, bound and drill rows fc1036b. D25 (row 2 a known limit). No r5 (fix small). Open findings 0; #61
+  merge waits on Bilal's base merge (conflict in test_cq_shim.py).
