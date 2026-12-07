@@ -215,3 +215,8 @@ State file of the integrator loop. Untracked; not part of any PR.
   45cc40a) changes CLAUDE.md rule 6 to let the merge gate merge; label needs-bilal; Codex r1 1 P2 refused (gate
   does not check a loop/* head branch), for Bilal. Bilal merges #59 by hand.
 - 2026-12-07 Lane 1 autopilot L1-02: this LOG commit gives #57 a CI run created after #58's merge.
+- 2026-12-07 Lane 1 autopilot L1-05 on #57: D19 edge-pick tests (f5796a5, no code change needed; mutation check
+  kills both marks). Codex r4 on bc8195e..f5796a5: row 1 (P2, workplane at a point on unordered faces of one
+  normal refused, OCCT (0, 0, 1)) fixed in 582c74c; row 2 (P3, bores that cannot meet within depth refused,
+  OCCT 9 / 18) known limit D21. D20: r2 row 3 and r3 row 1 refusals kept (autopilot, Bilal to review).
+  Conflict with main unchanged (5 + 1 hunks); merge waits on Bilal.
