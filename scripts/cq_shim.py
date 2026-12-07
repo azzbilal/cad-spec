@@ -1474,13 +1474,15 @@ class Workplane:
         return rv
 
     def add(self, obj: Any) -> Workplane:
-        """Appends to this stack. An unordered selection (`_Unordered`) makes the stack unordered: a positional
-        pick among several stays refused after add() (Codex r1 of loop/twin-edges)."""
+        """Appends to this stack, in place (CadQuery's `vals()` is the stack list itself). An unordered selection
+        of several (`_Unordered`) makes the stack unordered: a positional pick stays refused after add() (Codex
+        r1 of loop/twin-edges). A selection of one is not ambiguous and leaves the list in place (Codex review
+        of the main merge: `before = w.vals()` kept 1 entry where CadQuery 2.8 has 2)."""
         if isinstance(obj, Workplane):
             self._merge_tags(obj)
             obj = obj.objects
         if isinstance(obj, list):
-            if isinstance(obj, _Unordered) and not isinstance(self.objects, _Unordered):
+            if isinstance(obj, _Unordered) and len(obj) > 1 and not isinstance(self.objects, _Unordered):
                 self.objects = _Unordered(self.objects, kind=obj.kind)
             self.objects.extend(obj)
         else:

@@ -794,6 +794,14 @@ def test_edges() -> None:
         got = tuple(float(c) for c in edge.Center().v)
         check(f"one edge answered by {how}: midpoint (10, 0, 3)", edge.geomType() == "LINE" and near(
             got, (10.0, 0.0, 3.0), 1e-12), (edge.geomType(), got))
+    # Codex review of the main merge (P2): add() of a one-edge selection extends the stack in place, as
+    # CadQuery 2.8 does (vals() is the stack list itself), so a reference taken before stays live: 2 entries.
+    # Nothing is ambiguous, so the stack stays ordered and first() answers the box.
+    (w, before), _ = run("w = cq.Workplane().box(20, 20, 6)\nbefore = w.vals()\n"
+                         "w.add(cq.Workplane().box(20, 20, 6).edges('>Z').edges('>X'))\nresult = (w, before)")
+    check("add() of one edge keeps vals() live: 2 entries", len(before) == 2 and before is w.objects, len(before))
+    check("add() of one edge keeps the stack ordered: first() is the box",
+          isinstance(w.first().val(), cq.Solid), type(w.first().val()).__name__)
 
     # The selection signature is the same at every level (analytic centres, sorted).
     sigs = []

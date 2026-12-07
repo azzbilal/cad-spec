@@ -33,6 +33,9 @@ Scores are only comparable within one scorer version
   refused, while a selection of one edge is answered. No code change: the unordered mark already refused
   them. Since main (PR #60) was merged into this branch, `item()` is mirrored: refused on several edges,
   answered on one.
+- Codex review of the main merge: `add()` of a one-entry selection extends the stack in place again, as
+  CadQuery does (a `vals()` reference taken before kept 1 entry where CadQuery has 2), and leaves an
+  ordered stack ordered.
 - Codex review r4 of step A: `workplane()` at a point on a stack whose parent holds several unordered faces
   is answered when they are all planar with one normal (OCCT gives the same plane whichever comes first) and
   stays refused otherwise. Known limit (D21): perpendicular bores that cannot meet within their drilled depth
