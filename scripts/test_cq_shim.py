@@ -1278,6 +1278,41 @@ def test_chamfer_codex_r3() -> None:
                 f"r3 row 3: d = {d}")
 
 
+def test_chamfer_codex_r4() -> None:
+    """Codex r4 on PR #61, each case measured in OCCT first (probe_c4.py, 7 December 2026)."""
+    # Row 1: Manifold merges within its tolerance, 1e-12 of the largest coordinate of any operand that built the
+    # solid (9.9e-7 mm at x = 989000). A 1.1e-6 mm chamfer then removed 1000 times its volume: 0.19999514636 where
+    # OCCT and the hand value 0.01^2 x 2000 - 4 x d^2 / 2 x 2000 give 0.19999999516. Refused, also on a 20 mm part
+    # that only a 1.9e6 mm slot cutter made far (tolerance 9.5e-7, 1359.99996615 where OCCT has 1359.99999999999).
+    far = "result = cq.Workplane().box(2000, 0.01, 0.01).translate(({}, 0, 0)).edges('|X').chamfer({})"
+    for n in (64, 256, 1024):
+        refused(far.format(989000.0, 1.1e-6), "boolean tolerance", f"r4 row 1: x = 989000, n={n}", n)
+    slot = ("s = cq.Workplane().box({}, 4, 1).translate((0, -4, -2.5)); "
+            "result = cq.Workplane().box(20, 12, 6).cut(s).faces('>Z').edges('>Y').chamfer(1.1e-6)")
+    refused(slot.format(1.9e6), "boolean tolerance", "r4 row 1: part cut by a 1.9e6 mm slot")
+    # Below the bound (tolerance 1e-7 at x = 1e5, 5e-8 for a 1e5 mm slot): answered on the hand value.
+    d = 1.1e-6
+    got = volume(run(far.format(1e5, d))[0])
+    check("r4 row 1: x = 1e5 answered", close(got, 0.01 ** 2 * 2000 - 4 * d * d / 2 * 2000, 1e-12), got)
+    got = volume(run(slot.format(1e5))[0])
+    check("r4 row 1: 1e5 mm slot answered", close(got, 1440 - 80 - d * d / 2 * 20, 1e-12), got)
+    # Row 3: a bore's cutter and inner exterior ring reached `band` toward the axis; a 2000 mm cylinder meshed
+    # first makes band 0.301 at n = 256, past the axis of a d0.2 bore, which was refused where OCCT answers
+    # (15999.6648968, circle). The padding toward the axis is now at most r / 2. Hand value on the n-gon: the
+    # bore 10 x area_n(r), the ring d^2 (r + d / 3) x area_n(1).
+    bore = ("{}w = cq.Workplane().box(40, 40, 10).faces('>Z').workplane().hole({}); "
+            "result = w.newObject([e for e in w.edges('>Z').vals() if e.geomType() == 'CIRCLE']).chamfer(0.2)")
+    for r in (0.1, 0.2):
+        for big in ("", "cq.Workplane().cylinder(10, 2000); "):
+            want = 16000 - 10 * area_n(r) - 0.2 ** 2 * (r + 0.2 / 3) * area_n(1.0)
+            try:
+                got = volume(run(bore.format(big, 2 * r))[0])
+            except cq.NotSupported as exc:
+                got = str(exc)[:40]
+            check(f"r4 row 3: bore r = {r}, {'after' if big else 'without'} a 2000 mm cylinder",
+                  isinstance(got, float) and close(got, want, 1e-12), (got, want))
+
+
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
@@ -1289,7 +1324,7 @@ def main() -> int:
               test_r1_row4_edge_identity, test_r1_row5_unordered_copies, test_r2_row1_hidden_tangency,
               test_r2_row2_unordered_through_builders, test_r2_row3_stack_union_guards, test_r2_row4_raw_booleans,
               test_r2_row5_findsolid_identity, test_r3_codex_rows, test_chamfer, test_chamfer_codex_r1,
-              test_chamfer_codex_r2, test_chamfer_codex_r3):
+              test_chamfer_codex_r2, test_chamfer_codex_r3, test_chamfer_codex_r4):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run
