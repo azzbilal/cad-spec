@@ -1694,17 +1694,26 @@ carry it. `shim_coverage` puts a chamfer with one positional argument in the pla
   hole). All removals of one call are cut in one boolean; where two chamfered edges meet at a box corner the
   union is OCCT's mitre (measured 4 December 2026). Each tool reaches `band` beyond the faces, so none of its
   faces is coplanar with the solid's.
-- Check, per edge, on the solid before any removal: the square s, t in [0, S], S = 2 d + 1e-4 + band, along the whole
-  edge (the ring of that section for a rim), grown by `band` outward through both faces and past both ends,
-  must hold exactly the material of the square: volume S^2 L, or the inner ring's own volume, within
-  CHAMFER_SLACK (1e-11 relative, numerical slack of the intersection volume). `band` is two facet depths plus
-  1e-6 mm (P27: an inscribed facet hides a true intrusion up to one depth; refused, not folded into a slack).
-  This refuses a concave edge, rim or end, an end face tilted by more than about band / S (a smaller tilt nets
-  out in the volume; OCCT gives the same volume there, blind check F6), an adjacent face narrower than S (two
-  removals on one face leave a strip of at least 1e-4 mm: OCCT 7.9.3 fails on strips of 1e-6 and 1e-5 mm and
-  is exact from 2e-5 mm, `measure_b2.py`, blind check F1), a hole or step within S,
-  and an edge ending on an earlier chamfer's mitre (chains). A square, not the triangle: a face short by x
-  costs x S L, not x^2 / 2 (a triangle check answers a face 0.5e-6 mm too narrow; the square refuses it).
+- Check, per edge, on the solid before any removal, in two one-sided parts (Codex r1 on PR #61, 7 December
+  2026). Region: the square s, t in [0, S], S = 2 d + 1e-4 + band, along the whole edge (for a rim, the ring of
+  that section, its far side at radius (r + S) / cos(pi / n) for a bore so that its polygon reaches the circle
+  r + S between vertices) must be all material: at most CHAMFER_SLACK (1e-11 relative, numerical slack of the
+  intersection volume) short of S^2 L or of the ring's own volume. Exterior: slabs `band` thick on the far side
+  of both faces and past both ends (for a rim, rings across the cylinder and above the plane) must hold no
+  material: at most CHAMFER_SKIN (1e-13) times the part's largest coordinate as a mean thickness over half the
+  slab's surface (3e-10 mm at 3000 mm; a box turned 30 degrees leaves 1e-16 mm slivers on shared planes). The
+  two are not added, so missing material at one end cannot cancel excess at the other (Codex r1 row 1, a
+  trapezoid the twin answered 0.17 mm3 off). The faces of the region tool lie on the solid's planes (measured
+  clean to 1e-13 relative from d = 1e-3; a single banded tool reaching past the end faces dropped a slab
+  S^2 band there, which refused small chamfers and offset parts, Codex r1 row 3). `band` is two facet depths
+  plus 1e-6 mm (P27: an inscribed facet hides a true intrusion up to one depth; refused, not folded into a
+  slack). This refuses a concave edge, rim or end, an end face tilted either way, an adjacent face narrower
+  than S (two removals on one face leave a strip of at least 1e-4 mm: OCCT 7.9.3 fails on strips of 1e-6 and
+  1e-5 mm and is exact from 2e-5 mm, `measure_b2.py`, blind check F1), a hole or step within S (two bore
+  cones that touch: OCCT StdFail_NotDone, Codex r1 row 2), and an edge ending on an earlier chamfer's mitre
+  (chains). A square, not the triangle: a face short by x costs x S L, not x^2 / 2 (a triangle check answers
+  a face 0.5e-6 mm too narrow; the square refuses it). Known limit (DECISIONS D22): on parts of metre size the
+  region check refuses some chamfers under 1e-4 mm (2000 mm box: d = 1e-4 at the origin, 3e-5 at 1000 mm).
 - Also refused: faces not at 90 degrees (normals' dot product above 1e-12; the region check alone would
   refuse anything above about 2e-11 rad); a corner where three chamfered edges meet (OCCT adds a corner
   triangle, d^3 / 12 more per corner); a seam; a rim that is not one meshed n-gon; a boss rim with S + band
@@ -1721,7 +1730,12 @@ carry it. `shim_coverage` puts a chamfer with one positional argument in the pla
   bore mouth and boss rim at n = 64 and 256, k_n (r d^2 +/- d^3 / 3); a hole 0.5 mm from the edge refused at
   d = 0.5 and answered at d = 0.2; a boss foot (concave rim); edges of another solid; the refusals above. Mutation check: dropping
   the square, halving S, the band, the region check, the three-edge count or the 90 degree rule, or flipping
-  the rim's material side, each fails a test.
+  the rim's material side, each fails a test. `test_chamfer_codex_r1` (each failing on 3cd2210): the
+  trapezoid of row 1 at n = 64, 256, 1024; 45 degree ends on a 2000 mm edge and at d = 1e-5; two d4 bores
+  44 and 44 + 1e-5 mm apart at d = 20 refused at n = 64, 256, 1024, 44.01 answered on its hand value; the box at
+  d = 1e-5 and 3e-5 and the 220 mm box at (1000, 1000, 1000), d = 0.1, on their hand values (OCCT agrees,
+  `probe_c1*.py`). Rim grid after the fix: bore mouths and boss rims, sizes x0.1 to x100, offsets 0 and 1000,
+  n = 64, 256, 1024, d = 0.01 r to 0.4 r, 72 cases on the hand value to 1e-12.
 
 ## Appendix: raw probe output (copied before the probes were deleted)
 

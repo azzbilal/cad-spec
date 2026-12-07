@@ -14,6 +14,9 @@ Scores are only comparable within one scorer version
   lengths, and faces or edges after a rim chamfer (a cone face). `shim_coverage` puts a chamfer of one
   positional length in the planar tier. Bore mouth and post-chamfer counts measured in OCCT first (design
   note appendix). Trust-check section 9.16.
+- Codex r1: the chamfer region check is now two one-sided checks (the region must be all material; slabs past
+  both faces and both ends must hold none), so missing and excess material cannot cancel; a bore's check
+  ring circumscribes its circle; small chamfers and offset parts are no longer refused by an artefact.
 
 ### Twin edges and edge selectors, step A of chamfer and fillet (`scripts/`; no package or scorer change)
 - `cq_shim` now has `edges(selector)` and `Solid.Edges()`: segments between plane faces, full circles where
