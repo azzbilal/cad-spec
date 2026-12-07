@@ -965,6 +965,18 @@ def test_r3_codex_rows() -> None:
     refused("result = " + boxes + ".val()", "positional pick", "faces of unordered boxes")
     res, _ = run("result = " + boxes)
     check("r3 row 2: 4 top faces", res.size() == 4, res.size())
+    # Codex r4 row 1: a workplane at a point takes only the parent face's normal. The four top faces share the
+    # normal +Z, so any order gives one plane: stack plane origin (0, 0, 0) moved 1 along +Z, xDir +X (the z
+    # axis crossed with +Z vanishes); offset=(1, 2, 0) moves the origin to (1, 2, 1). The |Z faces of the same
+    # boxes have normals +Z and -Z: the plane depends on OCCT's first face (its -Z, measured), still refused.
+    for move, want in (("", (0.0, 0.0, 1.0)), ("offset=(1, 2, 0)", (1.0, 2.0, 1.0))):
+        res, _ = run("result = " + boxes + f".transformed({move}).workplane(offset=1)")
+        p = res.plane
+        check(f"r4 row 1: workplane on 4 top faces, transformed({move}): origin {want}, z +Z, x +X",
+              near(p.origin, want, 1e-12) and near(p.zDir, (0, 0, 1), 1e-12) and near(p.xDir, (1, 0, 0), 1e-12),
+              (p.origin, p.zDir, p.xDir))
+    refused("result = " + boxes.replace("'>Z'", "'|Z'") + ".transformed().workplane(offset=1)",
+            "positional pick", "r4 row 1: faces of two normals")
     # Row 3: union() cleans on its fast paths too (CadQuery's clean=True): a raw cut on the stack, or passed to
     # union(), comes out clean, 6 faces and 12 edges as a cube; the raw input itself stays raw.
     raw = "cq.Workplane().box(10, 10, 10).val().cut(cq.Workplane().center(6, 0).box(2, 2, 2).val())"

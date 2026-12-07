@@ -1669,6 +1669,15 @@ until steps B and C.
   refused although `first()` is (CadQuery's face order is not reproduced): on a plate drilled twice,
   `faces("|Z").val()` is the top face in OCCT and the bottom face in the twin. Refusing it would cut `faces()`
   coverage on main: for Bilal.
+- Codex review r4 (7 December 2026, on b02abe2, 5ca2b72 and the D19 edge-pick tests; 1 P2, 1 P3; both
+  measured in CadQuery 2.8 / OCCT 7.9.3 first). A workplane at a point takes only the parent face's normal:
+  of several unordered faces, all planar with one normal (the four top faces of boxes built on selected edges,
+  then `transformed().workplane(offset=1)`), any one gives the plane OCCT gives (origin (0, 0, 1), normal +Z),
+  so it is answered; faces of two normals (`|Z`: OCCT took the -Z face) stay refused (D19). Known limit (D21):
+  the non-parallel tangency band tests the infinite axes and bounding boxes, so bores that cannot meet within
+  their drilled depth (the r3 cube with the cross cut shortened to 9 mm: OCCT 9 faces, 18 edges) are refused.
+  Every single pick on a selection of several edges is refused (D19), tested through `faces().edges()`, a
+  second selector and `Solid.Edges()`; a selection of one edge is answered.
 
 ## Appendix: raw probe output (copied before the probes were deleted)
 

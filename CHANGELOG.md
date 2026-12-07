@@ -32,6 +32,10 @@ Scores are only comparable within one scorer version
   selection of several edges (also through `faces().edges()`, a second selector and `Solid.Edges()`) is
   refused and `item()` is unsupported, while a selection of one edge is answered. No code change: the
   unordered mark already refused them.
+- Codex review r4 of step A: `workplane()` at a point on a stack whose parent holds several unordered faces
+  is answered when they are all planar with one normal (OCCT gives the same plane whichever comes first) and
+  stays refused otherwise. Known limit (D21): perpendicular bores that cannot meet within their drilled depth
+  are still refused by the tangency band.
 
 ### Twin coverage: cylinder, polygon, polyline, lineTo (`scripts/`; no package or scorer change; nothing run on BenchCAD)
 - `cq_shim` now mirrors `Workplane.cylinder`, `polygon`, `polyline` and `lineTo`, the commonest shim

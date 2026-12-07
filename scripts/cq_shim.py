@@ -714,6 +714,19 @@ class _Unordered(list):  # type: ignore[type-arg]
         return _Unordered(self)
 
 
+def _parent_face(objs: list[Any]) -> Any:
+    """CadQuery's `parent.val()` in workplane() at a point: only its normal is used. Among several unordered
+    objects any one gives the same normal when all are plane faces with one normal (Codex r4 of
+    loop/twin-edges-v2: the four top faces of boxes built per edge), so the first is taken; otherwise the pick
+    stays refused (D19). An empty stack gives None (the stack's own plane, as `val()`'s Vector)."""
+    items = list(objs)  # iteration is order free; indexing an unordered list refuses
+    if isinstance(objs, _Unordered) and len(items) > 1 and all(
+            isinstance(o, Face) and o.kind == "plane"
+            and float(np.max(np.abs(o.normal - items[0].normal))) <= 1e-12 for o in items):
+        return items[0]
+    return objs[0] if items else None
+
+
 def _like(src: list[Any], out: list[Any]) -> list[Any]:
     """`out`, built one item per item of `src` in its order, keeps `src`'s unordered mark (Codex r2 of
     loop/twin-edges-v2: `edges('>Z').box(1, 1, 1, combine=False).first()` picked another edge's box)."""
@@ -1607,7 +1620,7 @@ class Workplane:
                 xd = xdir(normal)
             elif isinstance(obj, (Shape, Vector)):
                 center = obj.Center().v.copy()
-                pv = self.parent.val() if self.parent else None
+                pv = _parent_face(self.parent.objects) if self.parent else None
                 if isinstance(pv, Face):
                     if pv.kind != "plane":
                         raise NotSupported("workplane on a curved face")
