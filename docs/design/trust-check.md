@@ -1684,7 +1684,8 @@ until steps B and C.
   argument was the selection Workplane or its list. Both parents of #57's main merge left that
   reference at one entry. The twin now gives three through the same list and refuses indexing,
   slicing and `pop()` through the retained reference under D19. Selecting the single +X edge gives
-  two entries, with the box still accessible as the first entry.
+  two entries, with the box still accessible as the first entry. A stack list the program replaced
+  with a plain list cannot carry the mark, so adding several unordered entries to it is refused.
 
 ## Appendix: raw probe output (copied before the probes were deleted)
 
