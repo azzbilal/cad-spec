@@ -1758,6 +1758,26 @@ carry it. `shim_coverage` puts a chamfer with one positional argument in the pla
   (the 1e6 mm cap is now compared before `float()`, which raised OverflowError). After the fix every probe row
   (`probe_c2.py`, `probe_c3.py`, 62 twin answers) is on OCCT's value to 1e-9 or refused, and none answers where
   OCCT fails (`cmp_probe.py`).
+- Codex r4 (7 December 2026, `probe_c4.py`, outputs beside it). Row 1: Manifold merges within its tolerance,
+  1e-12 of the largest coordinate of any operand that built the solid, and a solid keeps the largest tolerance
+  of its operands (a 20 mm part cut by a 1.9e6 mm slot: 9.5e-7 mm). A 1.1e-6 mm chamfer of a 2000 x 0.01 x
+  0.01 box at x = 989000 (tolerance 9.9e-7) gave 0.19999514636 at every level where OCCT and the hand value give
+  0.19999999516, a stable wrong number; right at 2.2 tolerances (x = 5e5). A chamfer is now refused on a solid
+  whose tolerance is over CHAMFER_TOLERANCE = 2e-7 mm, a fifth of the 1e-6 mm length floor (in effect parts and
+  their building tools within 2e5 mm of the origin; D25). Row 3: a bore's cutter and inner exterior ring
+  reached `band` toward the axis, `band` comes from the largest circle of the run (0.301 at n = 256 after a
+  2000 mm cylinder), and the rings folded through the axis of a d0.2 bore (refused there; at r = 0.2 the
+  folded mesh happened to give the right volume). The padding toward a bore's axis is now min(band, r / 2), the
+  bevel line kept at q + z = -d. Row 2 is a known limit (D25): on a cylinder of radius 10, `hole(2)` then
+  `edges(">Z").chamfer(0.2)` is answered at n = 256 and 512 on the hand value (removal 1.38216: outer ring
+  1.24813 plus bore ring 0.13403) and refused at n = 1024, where the drill's cap coplanar with the top face
+  survives in the mesh. A refusal, never a wrong number. `test_chamfer_codex_r4` (each failing on b43f355):
+  the 989000 box refused at n = 64, 256, 1024 and the 1.9e6 slot part refused; x = 1e5 and a 1e5 mm slot
+  answered on the hand value to 1e-12; bores r = 0.1 and 0.2 with and without a 2000 mm cylinder first on the
+  n-gon hand value 16000 - 10 area_n(r) - d^2 (r + d/3) area_n(1). The r2 row at x = 9e5 is refused by the
+  tolerance bound first; a row at x = 1.5e5 keeps the region check covered. After the fix no probe row answers
+  where OCCT fails (far 48 answered, 24 refused; slot 4 answered, 2 refused), and the bore answers are
+  unchanged except the refused case, now on its hand value.
 
 ## Appendix: raw probe output (copied before the probes were deleted)
 

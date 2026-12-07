@@ -25,6 +25,10 @@ Scores are only comparable within one scorer version
   relative allowance passed a 1e-3 mm pocket at the bevel line and refused turned boxes OCCT answers; the
   sub-1e-4 mm chamfers of D22 are now answered on their hand values); `chamfer(10 ** 400)` is refused instead
   of raising OverflowError.
+- Codex r4: a chamfer is refused on a solid whose Manifold tolerance is over 2e-7 mm (a coordinate of it or of
+  a tool that built it beyond about 2e5 mm; a 1.1e-6 mm chamfer at x = 989000 gave a wrong volume); a bore's
+  cutter and check ring reach at most r / 2 toward the axis (a large circle earlier in the run folded them
+  through it).
 
 ### Twin edges and edge selectors, step A of chamfer and fillet (`scripts/`; no package or scorer change)
 - `cq_shim` now has `edges(selector)` and `Solid.Edges()`: segments between plane faces, full circles where
