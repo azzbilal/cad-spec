@@ -242,3 +242,8 @@ State file of the integrator loop. Untracked; not part of any PR.
   d = 1e154 overflowed to inf. Tests 95ee390, fix a978def (slabs 1e-7 mm off the faces hold nothing; caps 1e6 mm;
   edges under 1e-4 refused; refuse-unless comparisons). D23. Codex r3 owed: lane 2 lock until 18:57Z. #61 now
   CONFLICTING with main (test_cq_shim.py, after #62): Bilal's call.
+- 2026-12-07 Lane 1 autopilot L1-06, Codex r3 on #61 (299ac3d), under heavy.lock 13:05Z: 3 rows, measured first
+  (probe_c3.py). Row 1 (P2): the region's 1e-11 relative allowance passed a 1e-3 mm pocket at the bevel line (OCCT
+  fails). Row 2 (P2): region faces on the solid's planes refused turned boxes OCCT answers. Row 3 (P3): 10 ** 400
+  OverflowError. Tests c5a5b6a, fix 5267f7f (region inset 1e-7 mm, no missing material; CHAMFER_SLACK gone; cap
+  before float()). D24; D22 superseded (its 5 cases answered). Codex r4 owed: lane 2 lock until 19:32Z.
