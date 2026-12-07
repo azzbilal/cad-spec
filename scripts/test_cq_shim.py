@@ -171,9 +171,9 @@ def test_refusals() -> None:
     check("a refusal is recorded even if caught by a bare except", bool(cq.REFUSED), cq.REFUSED)
 
 
-def refused(code: str, what: str, case: str = "") -> None:
+def refused(code: str, what: str, case: str = "", n: int = N) -> None:
     try:
-        run(code)
+        run(code, n)
         check(f"refused: {what} {case}", False, "no refusal")
     except cq.NotSupported as exc:
         check(f"refusal names the reason: {what} {case}", what in str(exc), str(exc))
@@ -1148,6 +1148,48 @@ def test_chamfer() -> None:
     check("hole clear of the edge chamfer, both chamfered", close(volume(res), want, 1e-12), (volume(res), want))
 
 
+def test_chamfer_codex_r1() -> None:
+    """Codex r1 on PR #61, each case measured in OCCT first (probe_c1.py, probe_c1b.py, 7 December 2026)."""
+    # Row 1: missing material at one end and excess at the other cancelled in one volume. The trapezoid
+    # (0, 0), (3, 0), (6, 3), (3h, 3): OCCT 38.83332 and 7 faces, the twin answered 38.99999.
+    s_ = 2.000101
+    h = (2e-6 * s_ - 1e-12) / s_ ** 2
+    trap = "result = cq.Workplane().polyline([(0, 0), ({}, 0), ({}, 3), ({!r}, 3)]).close().extrude(3)"
+    for n in (64, 256, 1024):
+        refused(trap.format(3, 6, 3 * h) + ".faces('>Z').edges('<Y').chamfer(1)", "chamfer region",
+                f"r1 row 1: ends that cancel, n={n}", n)
+    # Ends not square to the edge, at the scales where a volume slack would hide them (OCCT answers both with
+    # another shape: 17013.33 and 40.5 mm3, 7 faces).
+    refused(trap.format(2000, 2003, 0) + ".faces('>Z').edges('<Y').chamfer(1)", "chamfer region",
+            "45 degree end on a 2000 mm edge")
+    refused(trap.format(3, 6, 0) + ".faces('>Z').edges('<Y').chamfer(1e-5)", "chamfer region",
+            "45 degree end, d = 1e-5")
+    # Row 2: two d4 bores 44 apart on a line pi / 1024 off X, d = 20: the cones touch (OCCT StdFail_NotDone);
+    # the check ring's polygon must reach the circle r + 2 d + 1e-4 between its vertices. 44.01 apart: answered,
+    # 220 x 140 x 60 less two bores of depth 60 less the >Z loop (perimeter 720) less two bore mouths.
+    a = math.pi / 1024
+    plate = ("result = cq.Workplane().box(220, 140, 60).faces('>Z').workplane()"
+             ".pushPoints([({0!r}, {1!r}), ({2!r}, {3!r})]).hole(4).edges('>Z').chamfer(20)")
+    for sep, n in ((44.0, 64), (44.0, 256), (44.0, 1024), (44.0 + 1e-5, 256)):
+        c, s = math.cos(a) * sep / 2, math.sin(a) * sep / 2
+        refused(plate.format(-c, -s, c, s), "chamfer region", f"r1 row 2: bore cones {sep} apart, n={n}", n)
+    c, s = math.cos(a) * 44.01 / 2, math.sin(a) * 44.01 / 2
+    res, _ = run(plate.format(-c, -s, c, s))
+    d = 20.0
+    want = 220 * 140 * 60 - 2 * k_n() * 4 * 60 - (360 * d * d - 4 / 3 * d ** 3) - 2 * k_n() * (2 * d * d + d ** 3 / 3)
+    check("r1 row 2: bores 44.01 apart answered", close(volume(res), want, 1e-12), (volume(res), want))
+    # Row 3: small chamfers and parts far from the origin were refused by an artefact of the check (a slab
+    # S^2 band dropped where the check crossed an end face). OCCT agrees with the hand value on each.
+    for d in (1e-5, 3e-5):
+        res, _ = run(f"result = cq.Workplane().box(20, 12, 6).edges('>Z').chamfer({d!r})")
+        want = 1440 - (32 * d * d - 4 / 3 * d ** 3)
+        check(f"r1 row 3: box >Z chamfer d={d}", close(volume(res), want, 1e-12), (volume(res), want))
+    d = 0.1
+    res, _ = run("result = cq.Workplane().box(220, 140, 60).translate((1000, 1000, 1000)).edges('>Z').chamfer(0.1)")
+    want = 220 * 140 * 60 - (360 * d * d - 4 / 3 * d ** 3)
+    check("r1 row 3: 220 box at (1000, 1000, 1000), d = 0.1", close(volume(res), want, 1e-12), (volume(res), want))
+
+
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
@@ -1158,7 +1200,7 @@ def main() -> int:
               test_r1_row2_seam_per_circle, test_r1_row1_half_cylinders, test_r1_row6_separated_coaxial,
               test_r1_row4_edge_identity, test_r1_row5_unordered_copies, test_r2_row1_hidden_tangency,
               test_r2_row2_unordered_through_builders, test_r2_row3_stack_union_guards, test_r2_row4_raw_booleans,
-              test_r2_row5_findsolid_identity, test_r3_codex_rows, test_chamfer):
+              test_r2_row5_findsolid_identity, test_r3_codex_rows, test_chamfer, test_chamfer_codex_r1):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run
