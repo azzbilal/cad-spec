@@ -37,6 +37,16 @@ Scores are only comparable within one scorer version
   stays refused otherwise. Known limit (D21): perpendicular bores that cannot meet within their drilled depth
   are still refused by the tangency band.
 
+### Twin positional picks (`scripts/`; no package or scorer change; nothing run on BenchCAD)
+- `cq_shim` refuses positional picks from unordered multi-face selections, including `val()`,
+  `first()`, `last()` and indexing. Single-face picks remain available. This records D19,
+  "never a wrong number: refuse, even at a coverage cost" (ruled by Bilal, 5 December 2026).
+  Example: a plate drilled twice, `faces("|Z").val()` returned the bottom face (z = -3 mm) where
+  CadQuery returns the top face (z = +3 mm); it is now refused.
+- `Workplane.item(i)` and `Workplane[i]` (index, slice or sequence) are now mirrored, with the same
+  refusal on an unordered selection of several. Still open (trust-check.md 9.12): a pick made through
+  iteration (`list(...)[0]`, unpacking, `next(iter(...))`) is not refused.
+
 ### Twin coverage: cylinder, polygon, polyline, lineTo (`scripts/`; no package or scorer change; nothing run on BenchCAD)
 - `cq_shim` now mirrors `Workplane.cylinder`, `polygon`, `polyline` and `lineTo`, the commonest shim
   refusals of the BenchCAD walk after chamfer and fillet (299, 42, 116 and 87 of the first 2,000
@@ -478,6 +488,27 @@ Scores are only comparable within one scorer version
   really installed, then runs the kernel defect suite only. It uses
   `continue-on-error` until a released CadQuery supports OCCT 8. Package pins
   do not change.
+
+## 0.6.1 (2026-12-05)
+
+Release `v0.6.1`. Package 0.6.1; the scorer is unchanged at 0.5.0, and 0.4.0
+stays selectable. No recorded verdict, reward or diagnostic changes. It makes
+the verifiers v1 taskset load under verifiers 0.5.0 as well as 0.4.1.
+
+### Release
+- Approved by the owner on 5 December 2026 as a package release on its own
+  (CLAUDE.md rule 5; `.workshop/DECISIONS.md` D18). verifiers 0.5.0, the
+  version a fresh install now gets, refuses a `Taskset` subclass that
+  overrides `__init__`: `import cad_spec.v1` failed with "CadSpecTaskset must
+  not override Taskset.__init__; implement load() instead".
+- Only `cad_spec/v1.py` changes: the fail-fast scorer check (`require_cadquery`)
+  moves from `CadSpecTaskset.__init__` to `__new__`. It still runs once per
+  construction and still raises `ScorerUnavailableError` before any rollout;
+  copies made by the taskset's views skip it, as before. Scoring, prompts and
+  task order are untouched.
+- Tests: `test_taskset_keeps_the_verifiers_05_contract` (no `__init__` of its
+  own, one check per construction, none for a view) and the keyword form in the
+  fail-fast test. CI gains a Linux lane on verifiers 0.4.1 next to the newest.
 
 ## 0.6.0 (2026-11-28)
 

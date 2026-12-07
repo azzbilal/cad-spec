@@ -260,6 +260,60 @@ def test_unordered_positional_picks() -> None:
     check("ordered stack: first() is box A", close(result.val().Center().x, 0.0), result.val().Center().x)
 
 
+DRILLED_PLATE = (
+    'p = cq.Workplane("XY").box(80, 60, 6)\n'
+    'p = p.faces(">Z").workplane().pushPoints([(-17, -10)]).hole(4)\n'
+    'p = p.faces(">Z").workplane().pushPoints([(13, 9)]).hole(6)\n'
+)
+
+
+def test_unordered_face_picks() -> None:
+    # CadQuery 2.8.0 / OCCT 7.9.3 selects the top face first. The centered 6 mm plate
+    # puts it at z = +6 / 2 = 3 mm. Both bores are through, so neither changes that Z.
+    occt_z = 3.0
+    selection = DRILLED_PLATE + 'f = p.faces("|Z")\n'
+    try:
+        result, _ = run(selection + "result = f.val().Center().z")
+        check("twice-drilled plate: val() must refuse", False, f"returned z={result:g}; OCCT z={occt_z:g} mm")
+    except cq.NotSupported as exc:
+        check("val() names the order mismatch", "order is not reproduced" in str(exc), str(exc))
+
+    for expr in ("f.first()", "f.last()", "f.item(-1)", "f.vals()[0]", "f.objects[-1]",
+                 "f.vals().copy()[0]", "f.vals().pop()", "p.val().Faces()[0]",
+                 "cq.Workplane().add(f).val()", "p.copyWorkplane(f).val()",
+                 'f.tag("caps").workplaneFromTagged("caps").val()', "f.faces().val()",
+                 "f[0]", "f[-1]", "f[:1]", "f[[0]]"):
+        try:
+            refused(selection + f"result = {expr}", "order is not reproduced", expr)
+        except TypeError as exc:
+            check(f"{expr} uses the shim refusal path", False, str(exc))
+
+    faces, _ = run(selection + "result = f")
+    zs = sorted(face.Center().z for face in faces.vals())
+    check("twice-drilled plate: both plate faces available", len(zs) == 2 and
+          all(close(z, expected) for z, expected in zip(zs, (-3.0, 3.0), strict=True)), zs)
+
+
+def test_ordered_face_and_edge_picks() -> None:
+    for expr in ("f.val()", "f.first().val()", "f.last().val()", "f.item(0).val()",
+                 "f[0].val()", "f.vals()[0]"):
+        try:
+            result, _ = run(DRILLED_PLATE + f'f = p.faces(">Z")\nresult = {expr}.Center().z')
+            check(f"single top face: {expr}", close(result, 3.0), result)
+        except (cq.NotSupported, TypeError) as exc:
+            check(f"single top face: {expr}", False, str(exc))
+
+    # A sketch's edges follow the input points. Their midpoints are (6, 0, 0) and (12, 3, 0).
+    sketch = "w = cq.Workplane().polyline([(0, 0), (12, 0), (12, 6)])\n"
+    result, _ = run(sketch + "result = (w.val().Center().x, w.last().val().Center().y)")
+    check("ordered sketch edges can be picked", result == (6.0, 3.0), result)
+    # Every index form picks edge 2, (12, 0) to (12, 6): one object, centre (12, 3, 0).
+    for expr in ("w.item(1)", "w[1]", "w[1:]", "w[[1]]"):
+        result, _ = run(sketch + f"r = {expr}\nresult = (r.size(), r.val().Center().x, r.val().Center().y)")
+        check(f"ordered sketch edges: {expr} is edge 2", result == (1, 12.0, 3.0), result)
+    refused(DRILLED_PLATE + 'result = p.edges("|Z").val()', "edges", "kernel edge selection")
+
+
 def test_vertices_far_from_origin() -> None:
     """Vertex deduplication is an absolute distance (1e-9 mm), so translating a sketch cannot merge
     distinct corners: an 8 x 8 construction rectangle centred at (1e6, 1e6) has four vertices."""
@@ -992,6 +1046,7 @@ def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
               test_unfused_stacks, test_overlap_hidden_by_facets, test_unordered_positional_picks,
+              test_unordered_face_picks, test_ordered_face_and_edge_picks,
               test_vertices_far_from_origin, test_exact_profile_coordinates, test_face_contact_weld,
               test_cylinder, test_polygon, test_line_outlines, test_edges,
               test_r1_row2_seam_per_circle, test_r1_row1_half_cylinders, test_r1_row6_separated_coaxial,

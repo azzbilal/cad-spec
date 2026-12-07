@@ -28,6 +28,7 @@ from __future__ import annotations
 import itertools
 import math
 import re
+from collections.abc import Iterable
 from typing import Any, ClassVar
 
 import numpy as np
@@ -694,24 +695,31 @@ def _separate_union(parts: list[Any], what: str) -> Any:
 
 
 class _Unordered(list):  # type: ignore[type-arg]
-    """Solids of a boolean result: OCCT decides their order and the shim does not reproduce it, so a
-    positional pick among several is refused (Codex review of PR #47): indexing, slicing and `pop`, and
-    `copy` keeps the mark. Iterating, counting and summing are order free and stay allowed, so a pick made
-    through iteration (unpacking, `next(iter(...))`, a loop with `break`, `list(...)[0]`) is not refused
-    (trust-check.md 9.12, open)."""
+    """Topology collections in engine-specific order.
+
+    Indexing, slicing and `pop` refuse positional access among several entries. Copies preserve the
+    guard. Bulk iteration supports order-independent operations such as summing. Picks through iteration
+    or conversion to an ordinary list bypass the guard (trust-check.md 9.12).
+    """
+
+    def __init__(self, values: Iterable[Any], *, kind: str = "solids") -> None:
+        super().__init__(values)
+        self.kind = kind
+
+    def _refuse_pick(self) -> None:
+        if len(self) > 1:
+            raise NotSupported(f"positional pick among unordered {self.kind} (OCCT's order is not reproduced)")
 
     def __getitem__(self, i: Any) -> Any:
-        if len(self) > 1:
-            raise NotSupported("positional pick among unordered solids or edges (OCCT's order is not reproduced)")
+        self._refuse_pick()
         return super().__getitem__(i)
 
     def pop(self, i: Any = -1) -> Any:
-        if len(self) > 1:
-            raise NotSupported("positional pick among unordered solids or edges (OCCT's order is not reproduced)")
+        self._refuse_pick()
         return super().pop(i)
 
     def copy(self) -> _Unordered:
-        return _Unordered(self)
+        return _Unordered(self, kind=self.kind)
 
 
 def _parent_face(objs: list[Any]) -> Any:
@@ -730,7 +738,7 @@ def _parent_face(objs: list[Any]) -> Any:
 def _like(src: list[Any], out: list[Any]) -> list[Any]:
     """`out`, built one item per item of `src` in its order, keeps `src`'s unordered mark (Codex r2 of
     loop/twin-edges-v2: `edges('>Z').box(1, 1, 1, combine=False).first()` picked another edge's box)."""
-    return _Unordered(out) if isinstance(src, _Unordered) and len(out) > 1 else out
+    return _Unordered(out, kind="items") if isinstance(src, _Unordered) and len(out) > 1 else out
 
 
 class Shape:
@@ -802,11 +810,11 @@ class Solid(Shape):
 
     def Faces(self) -> list[Face]:  # noqa: N802
         self._refuse_raw("faces")
-        return self._by_part("faces", _faces_of)
+        return _Unordered(self._by_part("faces", _faces_of), kind="faces")
 
     def Edges(self) -> list[SolidEdge]:  # noqa: N802
         self._refuse_raw("edges")
-        return _Unordered(self._by_part("edges", _edges_of))
+        return _Unordered(self._by_part("edges", _edges_of), kind="edges")
 
     def Solids(self) -> list[Solid]:  # noqa: N802
         out = []
@@ -1421,7 +1429,7 @@ class Workplane:
         ns = Workplane.__new__(Workplane)
         ns.plane = self.plane.copy()
         ns.parent = self
-        ns.objects = _Unordered(objs) if isinstance(objs, _Unordered) else list(objs)
+        ns.objects = objs.copy() if isinstance(objs, _Unordered) else list(objs)
         ns.ctx = self.ctx
         return ns
 
@@ -1444,6 +1452,19 @@ class Workplane:
             raise NotSupported("last() of several faces (CadQuery's face order is not reproduced)")
         return self.newObject(self.objects[-1:])
 
+    def item(self, i: int) -> Workplane:
+        return self.newObject([self.objects[i]])
+
+    def __getitem__(self, index: Any) -> Workplane:
+        if isinstance(index, slice):
+            return self.newObject(self.objects[index])
+        if isinstance(index, Iterable):
+            return self.newObject(self.objects[i] for i in index)
+        return self.item(index)
+
+    # Keep Python from treating indexing as Workplane iteration.
+    __iter__ = None
+
     def end(self, n: int = 1) -> Workplane:
         rv: Workplane = self
         for _ in range(n):
@@ -1453,14 +1474,17 @@ class Workplane:
         return rv
 
     def add(self, obj: Any) -> Workplane:
-        """Appends to this stack. An unordered selection of several (`_Unordered`) makes the stack unordered: a
-        positional pick stays refused after add() (Codex r1 of loop/twin-edges)."""
-        new = obj.objects if isinstance(obj, Workplane) else obj if isinstance(obj, list) else [obj]
-        if isinstance(new, _Unordered) and len(new) > 1 and not isinstance(self.objects, _Unordered):
-            self.objects = _Unordered(self.objects)
-        self.objects.extend(new)
+        """Appends to this stack. An unordered selection (`_Unordered`) makes the stack unordered: a positional
+        pick among several stays refused after add() (Codex r1 of loop/twin-edges)."""
         if isinstance(obj, Workplane):
             self._merge_tags(obj)
+            obj = obj.objects
+        if isinstance(obj, list):
+            if isinstance(obj, _Unordered) and not isinstance(self.objects, _Unordered):
+                self.objects = _Unordered(self.objects, kind=obj.kind)
+            self.objects.extend(obj)
+        else:
+            self.objects.append(obj)
         return self
 
     def tag(self, name: str) -> Workplane:
@@ -1661,7 +1685,7 @@ class Workplane:
         SELECTIONS.append(f"faces({selector!r}): " + ";".join(
             f"{f.kind}@" + ",".join(f"{(round(float(c), 3) + 0.0) or 0.0:.3f}" for c in f.centre[:3])
             for f in faces))
-        return self.newObject(_like(src.objects, faces))  # Codex r3: faces of unordered shapes stay unordered
+        return self.newObject(_Unordered(faces, kind="faces") if len(faces) > 1 else faces)
 
     def vertices(self, selector: Any = None, tag: Any = None) -> Workplane:
         if selector is not None:
@@ -1718,7 +1742,7 @@ class Workplane:
         SELECTIONS.append(f"edges({selector!r}): " + ";".join(sorted(
             f"{e.kind}@" + ",".join(f"{(round(float(c), 3) + 0.0) or 0.0:.3f}" for c in e.centre[:3])
             for e in edges)))
-        return self.newObject(_Unordered(edges))
+        return self.newObject(_Unordered(edges, kind="edges"))
 
     # -- 2D ---------------------------------------------------------------------
     def _wires(self, loop: Loop, construction: bool) -> Workplane:
@@ -2042,7 +2066,8 @@ class Workplane:
         if any(not isinstance(o, Solid) for o in self.objects):
             raise NotSupported("translate of a selection that is not solids")
         moved = [o.translate(vec) for o in self.objects]
-        return self.newObject(_Unordered(moved) if isinstance(self.objects, _Unordered) else moved)
+        return self.newObject(_Unordered(moved, kind=self.objects.kind) if isinstance(self.objects, _Unordered)
+                              else moved)
 
     def union(self, toUnion: Any = None, clean: bool = True, glue: bool = False, tol: Any = None) -> Workplane:  # noqa: N803
         if clean is not True or glue or tol:
