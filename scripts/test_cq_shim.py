@@ -1195,6 +1195,42 @@ def test_chamfer_codex_r1() -> None:
     check("r1 row 3: 220 box at (1000, 1000, 1000), d = 0.1", close(volume(res), want, 1e-12), (volume(res), want))
 
 
+def test_chamfer_codex_r2() -> None:
+    """Codex r2 on PR #61, each case measured in OCCT first (probe_c2.py, 7 December 2026)."""
+    # Row 1: a mean-thickness allowance over a whole exterior slab grows with the slab's area, so a small
+    # obstruction on a long edge passed. A 0.3 x 0.6 x 1.15 boss on the +Y face of a 2000 mm box, reaching from
+    # inside the chamfer (z 2.65) to below it (z 1.5): OCCT StdFail_NotDone, the twin answered 141989.437.
+    for a in (0.3, 0.05):
+        refused(f"boss = cq.Workplane().box({a}, {2 * a}, 1.15).translate((0, 6, 2.075)); "
+                "result = cq.Workplane().box(2000, 12, 6).union(boss).edges('>Z').chamfer(1)",
+                "chamfer region", f"r2 row 1: {a} mm boss beside a 2000 mm edge")
+    # The 45 degree end of r1 row 1 far from the origin: OCCT 38.8333 at every offset, the twin answered 38.99999
+    # at 6e6. Refused by the check at 9e5, by the coordinate cap past 1e6 mm.
+    trap = ("result = cq.Workplane().polyline([({0}, 0), ({0} + 3, 0), ({0} + 6, 3), ({0}, 3)]).close().extrude(3)"
+            ".faces('>Z').edges('<Y').chamfer(1)")
+    refused(trap.format(9e5), "chamfer region", "r2 row 1: 45 degree end at x = 9e5")
+    refused(trap.format(6e6), "over 1e6", "r2 row 1: 45 degree end at x = 6e6")
+    refused("result = cq.Workplane().box(20, 12, 6).translate((2e6, 0, 0)).edges('>Z').chamfer(1)", "over 1e6",
+            "box at x = 2e6")
+    res, _ = run("result = cq.Workplane().box(20, 12, 6).translate((1e5, 0, 0)).edges('>Z').chamfer(1)")
+    want = 1440 - (32 - 4 / 3)  # four prisms of d^2 / 2 less four corner pyramids of d^3 / 3
+    check("box at x = 1e5 answered", close(volume(res), want, 1e-12), (volume(res), want))
+    # Row 2: a straight edge too short for OCCT. box(20, 12, h).edges('|Z').chamfer(d): OCCT fails at h = 1e-5,
+    # is exact from 1.5e-5 (d = 1e-5 to 3); the twin is off by 5e-7 relative at 1.5e-5 and 2e-5. Refused below
+    # 1e-4 mm; at and above it the hand value 240 h - 4 (d^2 / 2) h.
+    for h in (1e-5, 2e-5, 9e-5):
+        refused(f"result = cq.Workplane().box(20, 12, {h!r}).edges('|Z').chamfer(1)", "shorter than",
+                f"r2 row 2: |Z edges of length {h}")
+    for h in (1e-4, 1.1e-4):
+        res, _ = run(f"result = cq.Workplane().box(20, 12, {h!r}).edges('|Z').chamfer(1)")
+        want = 238 * h
+        check(f"r2 row 2: |Z edges of length {h} answered", close(volume(res), want, 1e-12), (volume(res), want))
+    # Row 3: an extreme length overflowed the region volume to inf and inf > inf passed (OCCT StdFail_NotDone).
+    for d in ("1e154", "1e400", "1e400 - 1e400", "1e6 + 1"):
+        refused(f"result = cq.Workplane().box(20, 12, 6).edges('>Z').chamfer({d})", "chamfer length",
+                f"r2 row 3: d = {d}")
+
+
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
@@ -1205,7 +1241,8 @@ def main() -> int:
               test_r1_row2_seam_per_circle, test_r1_row1_half_cylinders, test_r1_row6_separated_coaxial,
               test_r1_row4_edge_identity, test_r1_row5_unordered_copies, test_r2_row1_hidden_tangency,
               test_r2_row2_unordered_through_builders, test_r2_row3_stack_union_guards, test_r2_row4_raw_booleans,
-              test_r2_row5_findsolid_identity, test_r3_codex_rows, test_chamfer, test_chamfer_codex_r1):
+              test_r2_row5_findsolid_identity, test_r3_codex_rows, test_chamfer, test_chamfer_codex_r1,
+              test_chamfer_codex_r2):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run
