@@ -1051,6 +1051,95 @@ def test_r3_codex_rows() -> None:
     refused("s = " + raw + "; cq.Workplane().add(s).union(); result = s.Faces()", "without clean()", "input stays raw")
 
 
+def k_n(n: int = N) -> float:
+    """Area of the inscribed n-gon of unit circumradius: A_n(r) = k_n r^2 (k_n tends to pi)."""
+    return 0.5 * n * math.sin(2 * math.pi / n)
+
+
+def test_chamfer() -> None:
+    """Step B of docs/design/twin-chamfer-fillet.md: chamfer of one length d. Truth by hand (P31): one 90 degree
+    edge of length L removes L d^2 / 2; the >Z loop of the 20 x 12 x 6 box removes 32 d^2 - (4/3) d^3 (mitre
+    corners, the union of the two edge removals, measured equal to OCCT on 4 December 2026); at level n a bore
+    mouth of radius r removes k_n (r d^2 + d^3 / 3) and a boss rim k_n (r d^2 - d^3 / 3), the integral over the
+    depth z of the n-gon annulus between radius r and r +/- (d - z) (pi in place of k_n in OCCT, measured 4 and 7
+    December 2026). Faces and edges after the >Z chamfer: 10 and 20 (by hand, OCCT the same)."""
+    box = 'cq.Workplane("XY").box(20, 12, 6)'
+    for d in (0.5, 1.0, 2.0):
+        res, log = run(f"result = {box}.edges('>Z').chamfer({d})")
+        want = 1440 - (32 * d * d - 4 / 3 * d ** 3)
+        check(f"chamfer >Z loop d={d}", close(volume(res), want, 1e-12), (volume(res), want))
+        check(f"chamfer d={d}: no logged call (OCCT's chamfer is no _bool_op)", log == [], log)
+    res, _ = run(f"result = {box}.edges('>Z').chamfer(1)")
+    got = (res.faces().size(), res.edges().size())
+    check("chamfer >Z: 10 faces and 20 edges", got == (10, 20), got)
+    res, _ = run(f"result = {box}.faces('>Z').chamfer(1)")
+    check("faces('>Z').chamfer takes the face's four edges", close(volume(res), 1440 - (32 - 4 / 3), 1e-12),
+          volume(res))
+    res, _ = run(f"result = {box}.edges('|X').chamfer(1)")
+    check("four parallel edges, no shared vertex: 4 x 20 x 1 / 2", close(volume(res), 1400.0, 1e-12), volume(res))
+    res, _ = run('result = cq.Workplane("XY").transformed(rotate=(0, 0, 30)).box(20, 12, 6).edges(">Z").chamfer(1)')
+    check("a box turned 30 degrees about Z", close(volume(res), 1440 - (32 - 4 / 3), 1e-12), volume(res))
+    # Chains: a second chamfer with no vertex on the first one's faces is answered; one whose edges end on the
+    # mitre corners (the |Z edges after the >Z loop) is refused.
+    res, _ = run(f"result = {box}.edges('>Z').chamfer(1).edges('<Z').chamfer(1)")
+    check("top loop then bottom loop", close(volume(res), 1440 - 2 * (32 - 4 / 3), 1e-12), volume(res))
+    refused(f"result = {box}.edges('>Z').chamfer(1).edges('|Z').chamfer(0.5)", "chamfer region", "chain")
+    # Face width: on a plain box (no circle, facet depth 0) the limit is h = 2 d + 1e-6 for the four |X edges of
+    # a 12 x h section: at the limit and above it answered, below it refused.
+    d = 1.0
+    for delta, ok in ((0.0, True), (1e-6, True), (-0.5e-6, False)):
+        h = 2 * d + 1e-6 + delta
+        code = f"result = cq.Workplane('XY').box(20, 12, {h!r}).edges('|X').chamfer({d})"
+        if ok:
+            res, _ = run(code)
+            want = 20 * 12 * h - 4 * 20 * d * d / 2
+            check(f"face width h = 2d + 1e-6 {delta:+g}", close(volume(res), want, 1e-12), (volume(res), want))
+        else:
+            refused(code, "chamfer region", f"face width h = 2d + 1e-6 {delta:+g}")
+    # Dihedral angle: a rectangle answered, the same with one side turned 1e-9 rad refused.
+    for tilt, ok in ((0.0, True), (1e-8, False)):
+        code = (f"result = cq.Workplane('XY').polyline([(0, 0), (10, 0), ({10 + tilt!r}, 10), (0, 10)]).close()"
+                ".extrude(6).edges('|Z').chamfer(1)")
+        if ok:
+            res, _ = run(code)
+            check("rectangle prism |Z chamfer: 600 - 4 x 6 / 2", close(volume(res), 588.0, 1e-12), volume(res))
+        else:
+            refused(code, "90 degrees", "dihedral 90 + 1e-9 rad")
+    refused(f"result = {box}.edges().chamfer(1)", "three chamfered edges", "every edge")
+    refused(f"result = {box}.edges('>Z or |Z').chamfer(1)", "three chamfered edges", "loop and verticals")
+    refused("result = cq.Workplane('XY').polyline([(0, 0), (20, 0), (20, 6), (8, 6), (8, 12), (0, 12)]).close()"
+            ".extrude(6).edges('|Z').chamfer(1)", "chamfer region", "concave edge of an L")
+    refused(f"result = {box}.edges('>Z').chamfer(1, 2)", "two lengths")
+    refused(f"result = {box}.edges('>Z').chamfer(0)", "length")
+    try:
+        run(f"result = {box}.faces('>Z').edges('|Z').chamfer(1)")
+        check("empty edge selection raises ValueError", False, "no error")
+    except ValueError as exc:
+        check("empty edge selection: CadQuery's message", "requires that edges be selected" in str(exc), str(exc))
+    # Circles. Bore mouth: the box with a d4 through hole, edges(">Z") = the four top lines and the mouth.
+    holed = f"{box}.faces('>Z').workplane().hole(4)"
+    for d in (0.5, 1.0):
+        for n in (64, 256):
+            res, _ = run(f"result = {holed}.edges('>Z').chamfer({d})", n)
+            want = 1440 - 6 * k_n(n) * 4 - (32 * d * d - 4 / 3 * d ** 3) - k_n(n) * (2 * d * d + d ** 3 / 3)
+            check(f"bore mouth chamfer d={d} n={n}", close(volume(res), want, 1e-12), (volume(res), want))
+    for n in (64, 256):
+        res, _ = run("result = cq.Workplane().cylinder(8, 5).edges('>Z').chamfer(1)", n)
+        want = k_n(n) * 25 * 8 - k_n(n) * (5 - 1 / 3)
+        check(f"boss rim chamfer n={n}", close(volume(res), want, 1e-12), (volume(res), want))
+    refused("result = cq.Workplane().cylinder(8, 5).edges('>Z').chamfer(1).faces()", "cone")
+    refused("result = cq.Workplane().cylinder(8, 5).edges('|Z').chamfer(1)", "seam")
+    refused("result = cq.Workplane().cylinder(8, 5).edges('>Z').chamfer(2.5)", "chamfer region", "boss d = r / 2")
+    # A hole near the edge: a d2 hole centred 1.5 from the right face comes within 0.5 of it. d = 0.5
+    # needs 2d + band = 1 + band of material from the edge: the hole is in the way (refused); d = 0.2 is clear.
+    near = f"{box}.faces('>Z').workplane().center(8.5, 0).hole(2)"
+    refused(f"result = {near}.edges('>Z').chamfer(0.5)", "chamfer region", "hole within 2d of the edge")
+    res, _ = run(f"result = {near}.edges('>Z').chamfer(0.2)")
+    d = 0.2
+    want = 1440 - 6 * k_n() - (32 * d * d - 4 / 3 * d ** 3) - k_n() * (d * d + d ** 3 / 3)
+    check("hole clear of the edge chamfer, both chamfered", close(volume(res), want, 1e-12), (volume(res), want))
+
+
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
@@ -1061,7 +1150,7 @@ def main() -> int:
               test_r1_row2_seam_per_circle, test_r1_row1_half_cylinders, test_r1_row6_separated_coaxial,
               test_r1_row4_edge_identity, test_r1_row5_unordered_copies, test_r2_row1_hidden_tangency,
               test_r2_row2_unordered_through_builders, test_r2_row3_stack_union_guards, test_r2_row4_raw_booleans,
-              test_r2_row5_findsolid_identity, test_r3_codex_rows):
+              test_r2_row5_findsolid_identity, test_r3_codex_rows, test_chamfer):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run
