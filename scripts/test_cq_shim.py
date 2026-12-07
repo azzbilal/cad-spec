@@ -1252,7 +1252,8 @@ def test_chamfer_codex_r3() -> None:
             "result = cq.Workplane().box(40, 40, 10).faces('>Z').workplane().hole(10).cut(p).edges('>Z').chamfer(1)",
             "full circle", "r3 row 1: bore wall pocket")
     # Row 2: turned boxes were refused where OCCT answers: the region shared the solid's planes and its rounding
-    # slivers passed the allowance. Hand value: four prisms of d^2 / 2 less four corner pyramids of d^3 / 3.
+    # slivers passed the allowance. Hand value: four prisms of d^2 / 2 less four corner pyramids of d^3 / 3
+    # (1e-11 relative at 1e5 mm, where coordinates round at 1.5e-11 mm and OCCT itself is 2e-12 off).
     turned = ("result = cq.Workplane().transformed(rotate=(0, 0, {})).box(20, 12, 6).translate({})"
               ".edges('>Z').chamfer({})")
     for theta, off, d, tol in ((30, (0, 0, 0), 1e-5, 1e-12), (45, (0, 0, 0), 1e-5, 1e-12),

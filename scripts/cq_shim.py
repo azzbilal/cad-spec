@@ -1283,17 +1283,12 @@ def _edge_key(kind: str, centre: np.ndarray, direction: np.ndarray, size: float)
 # Chamfer (step B of docs/design/twin-chamfer-fillet.md; trust-check 9.16)
 # --------------------------------------------------------------------------
 
-# Numerical slack of the chamfer region check, one-sided and relative: material missing from the region against
-# its closed-form volume. Measured on boxes of 2 to 2000 mm, at the origin and at (1000, 1000, 1000), d = 1e-5
-# to 1 (probe_c1_band.py, 7 December 2026): the region tool, whose faces lie on the solid's planes, misses at
-# most 9e-10 relative at d up to 1e-4 (5 of 42 box chamfers of 220 and 2000 mm refused, probe_c1_d22.py),
-# 5e-11 at d = 1e-3 (answered only as its sign was favourable) and 3e-13 from d = 0.1 (DECISIONS D22). A
-# single tool reaching past the end faces dropped a slab S^2 band there (Codex r1 row 3): not used.
-CHAMFER_SLACK = 1e-11
-# Exterior tools start CHAMFER_GAP off the solid's faces, so they share no plane with it (a shared plane left 1e-16 mm
-# rounding slivers on a turned part, probe_c1 dbg_c3.py) and any material in one is an obstruction: none is allowed.
-# A mean-thickness allowance grew with the slab's area and passed a 0.3 mm boss beside a 2000 mm edge (Codex r2
-# row 1, probe_c2.py). 1e-7 mm: under the 4e-7 mm resolution floor (D8), 900 times the rounding at CHAMFER_REACH.
+# Every check tool starts CHAMFER_GAP inside or outside the solid's faces, so it shares no plane with it (a shared
+# plane left 1e-16 mm rounding slivers on a turned part, probe_c1 dbg_c3.py), and no material may be missing from the
+# region nor present in an exterior tool: no allowance. An allowance grew with the tool and passed a 0.3 mm boss
+# beside a 2000 mm edge (exterior, Codex r2 row 1, probe_c2.py) and a 1e-3 mm pocket at the bevel line (region,
+# relative 1e-11, Codex r3 row 1, probe_c3.py), and the region's shared planes refused turned boxes OCCT answers
+# (Codex r3 row 2). 1e-7 mm: under the 4e-7 mm resolution floor (D8), 900 times the rounding at CHAMFER_REACH.
 CHAMFER_GAP = 1e-7
 # Largest chamfer length and part coordinate: beyond it rounding (1.1e-16 of a coordinate) nears CHAMFER_GAP and the
 # region volume S^2 L can overflow (d = 1e154 gave inf - inf, Codex r2 rows 1 and 3).
@@ -1380,23 +1375,22 @@ def _chamfer_tools(m: Any, edges: list[SolidEdge], d: float) -> list[Any]:
     OCCT's mitre (measured 4 December 2026, 1.7e-16 relative); three at one corner are refused (OCCT adds a corner
     triangle). Each tool reaches `band` beyond the solid's faces so no face of it is coplanar with one of the solid.
 
-    The check, per edge, on the solid before any removal: the region, the square s, t in [0, S], S = 2 d +
-    CHAMFER_STRIP + band, along the whole edge (a ring of that section for a rim, its far side circumscribing the
-    circle of radius r + S for a bore), must be all material (volume S^2 L, or the ring's own volume), and the
-    exterior tools, slabs from CHAMFER_GAP to `band` off the far side of both faces and past both ends (rings across
-    the cylinder and above the plane for a rim), must hold no material at all (CHAMFER_SLACK). That refuses a
-    concave edge or end, an end face not square to the edge, an adjacent face narrower than S (d not below half
-    its width, so removals of two edges of one face never meet), a hole or step within S of the edge,
-    and an edge on an earlier chamfer's mitre. `band` is two facet depths plus REFUSE_GAP: an inscribed facet hides
-    a true intrusion up to one depth (P27, refused rather than folded into a slack). A square, not the triangle, so
-    a shortfall of x costs x S L and not x^2 / 2."""
+    The check, per edge, on the solid before any removal (g = CHAMFER_GAP): the region, the square s, t in
+    [g, S], S = 2 d + CHAMFER_STRIP + band, from g to L - g along the edge (a ring of that section for a rim, its
+    far side circumscribing the circle of radius r + S for a bore), must be all material, and the exterior tools,
+    slabs from g to `band` off the far side of both faces and past both ends (rings across the cylinder and above
+    the plane for a rim), must hold none; no allowance either way. That refuses a concave edge or end, an end face
+    not square to the edge, an adjacent face narrower than S (d not below half its width, so removals of two edges
+    of one face never meet), a hole, pocket or step within S of the edge, and an edge on an earlier chamfer's
+    mitre. `band` is two facet depths plus REFUSE_GAP: an inscribed facet hides a true intrusion up to one depth
+    (P27, refused rather than folded into a slack)."""
     band = 2.0 * _facet_depth() + REFUSE_GAP
     g = CHAMFER_GAP
     big = d + band
     cut_line = [(-band, -band), (big, -band), (-band, big)]
     cut_rim = [(band, band), (-big, band), (band, -big)]
     side = 2.0 * d + CHAMFER_STRIP + band
-    square = [(0.0, 0.0), (side, 0.0), (side, side), (0.0, side)]
+    square = [(g, g), (side, g), (side, side), (g, side)]
     banded = [(-band, -band), (side, -band), (side, side), (-band, side)]
     beside = [[(-band, -band), (-g, -band), (-g, side), (-band, side)],
               [(0.0, -band), (side, -band), (side, -g), (0.0, -g)]]
@@ -1408,8 +1402,7 @@ def _chamfer_tools(m: Any, edges: list[SolidEdge], d: float) -> list[Any]:
             length = float(np.linalg.norm(e.ends[1] - e.ends[0]))
             if not length >= CHAMFER_EDGE:
                 raise NotSupported("a chamfer edge shorter than 1e-4 mm (OCCT fails at 1e-5 mm)")
-            inner = side * side * length
-            region = _swept(_span_sections(e, square, 0.0, length), closed=False)
+            region = _swept(_span_sections(e, square, g, length - g), closed=False)
             outside = [_swept(_span_sections(e, c, 0.0, length), closed=False) for c in beside]
             outside += [_swept(_span_sections(e, banded, t0, t1), closed=False)
                         for t0, t1 in ((-band, -g), (length + g, length + band))]
@@ -1428,8 +1421,7 @@ def _chamfer_tools(m: Any, edges: list[SolidEdge], d: float) -> list[Any]:
             # The far side of the region, at radius r + far (a bore) or r - far (a boss). A bore's polygon must
             # reach the circle r + side between its vertices: (r + far) cos(pi / n) >= r + side (Codex r1 row 2).
             far = (e.radius + side) / math.cos(math.pi / len(e.rim)) - e.radius if e.sigma < 0 else side
-            region = _swept(_rim_sections(e, [(0.0, 0.0), (-far, 0.0), (-far, -side), (0.0, -side)]), closed=True)
-            inner = region.volume()
+            region = _swept(_rim_sections(e, [(-g, -g), (-far, -g), (-far, -side), (-g, -side)]), closed=True)
             outside = [_swept(_rim_sections(e, [(g, -side), (band, -side), (band, band), (g, band)]), closed=True),
                        _swept(_rim_sections(e, [(-far, g), (0.0, g), (0.0, band), (-far, band)]), closed=True)]
             cone = _new_face_id(("cone",))
@@ -1439,10 +1431,9 @@ def _chamfer_tools(m: Any, edges: list[SolidEdge], d: float) -> list[Any]:
             raise NotSupported("a chamfer of a cylinder's seam (not measured)")
         else:
             raise NotSupported("a chamfer of this edge")
-        # One-sided (a tool cannot hold more than its volume, nor less than nothing): missing material in the region,
-        # then any material in an exterior tool (Codex r1 row 1: one volume let the two cancel). Written to refuse
-        # unless the bound holds and the region volume is finite, so a NaN or an overflow refuses (Codex r2 row 3).
-        if not (math.isfinite(inner) and inner - (m ^ region).volume() <= CHAMFER_SLACK * inner):
+        # Missing material in the region, then any material in an exterior tool, each on its own (Codex r1 row 1: one
+        # volume let the two cancel). Written to refuse unless the bound holds, so a NaN refuses (Codex r2 row 3).
+        if not (region - m).volume() <= 0.0:
             raise NotSupported(CHAMFER_REFUSAL)
         if not all((m ^ t).volume() <= 0.0 for t in outside):
             raise NotSupported(CHAMFER_REFUSAL)
@@ -2287,6 +2278,8 @@ class Workplane:
         edges = self.edges().vals()
         if len(edges) < 1:
             raise ValueError("Chamfer requires that edges be selected")
+        if not -CHAMFER_REACH <= length <= CHAMFER_REACH:  # before float(): 10 ** 400 overflows it (Codex r3 row 3)
+            raise NotSupported("a chamfer length over 1e6 mm")
         return self.newObject([solid._chamfer(float(length), edges)])
 
     def hole(self, diameter: float, depth: Any = None, clean: bool = True) -> Workplane:

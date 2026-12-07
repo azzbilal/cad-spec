@@ -21,6 +21,10 @@ Scores are only comparable within one scorer version
   grew with the slab's area passed a small boss beside a 2000 mm edge); refused also: straight edges shorter
   than 1e-4 mm (OCCT fails at 1e-5), chamfer lengths and part coordinates over 1e6 mm (d = 1e154 overflowed
   the check), and a NaN in either check.
+- Codex r3: the region check also starts 1e-7 mm inside the faces and ends and allows no missing material (a
+  relative allowance passed a 1e-3 mm pocket at the bevel line and refused turned boxes OCCT answers; the
+  sub-1e-4 mm chamfers of D22 are now answered on their hand values); `chamfer(10 ** 400)` is refused instead
+  of raising OverflowError.
 
 ### Twin edges and edge selectors, step A of chamfer and fillet (`scripts/`; no package or scorer change)
 - `cq_shim` now has `edges(selector)` and `Solid.Edges()`: segments between plane faces, full circles where
