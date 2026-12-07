@@ -125,3 +125,8 @@ Guard: none (active trap).
 Cause: heredoc Python, `python -c` and long one-liners in Git Bash look like droppers to Bitdefender; a blocked step can fail silently (Bilal, 3 December 2026).
 Fix: never pass code inline; save it as a script in the repo or the scratchpad, run the file, and check each step's output for a block.
 Guard: none (active trap).
+
+## L-025 [twin, check, slack] A mean-thickness allowance over a whole tool hides a local obstruction
+Cause: the chamfer exterior check allowed material up to a thickness times the slab's area, so a 0.3 mm boss beside a 2000 mm edge passed at the origin (Codex r2 on #61, 7 December 2026).
+Fix: keep check tools off the solid's planes by a gap far above rounding and allow no material; probe a small feature on a long part, not only translations.
+Guard: test_chamfer_codex_r2 in scripts/test_cq_shim.py.

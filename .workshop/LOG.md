@@ -236,3 +236,9 @@ State file of the integrator loop. Untracked; not part of any PR.
   cones answered, OCCT StdFail_NotDone); P2 small chamfers refused (the banded tool dropped a slab S^2 band at end
   faces). Tests 3915bd5, fix c306bd2 (region on the solid's planes + exterior slabs, one-sided; ring circumscribes;
   _swept orientation about the centroid; CHAMFER_SKIN), docs b07140c. D22 known limit. Codex r2 not run: lane 2 lock.
+- 2026-12-07 Lane 1 autopilot L1-06, Codex r2 on #61 (b421d27): 3 rows, measured first (probe_c2.py). Row 1 (P2, 45
+  degree end at 6e6 answered) was wider: the exterior allowance grew with slab area, a 0.3 mm boss beside a 2000 mm
+  edge passed at the origin (OCCT fails). Row 2 (P2): edges under 1.5e-5 mm fail in OCCT, twin answered. Row 3 (P3):
+  d = 1e154 overflowed to inf. Tests 95ee390, fix a978def (slabs 1e-7 mm off the faces hold nothing; caps 1e6 mm;
+  edges under 1e-4 refused; refuse-unless comparisons). D23. Codex r3 owed: lane 2 lock until 18:57Z. #61 now
+  CONFLICTING with main (test_cq_shim.py, after #62): Bilal's call.
