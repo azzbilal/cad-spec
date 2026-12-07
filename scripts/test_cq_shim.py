@@ -1251,6 +1251,12 @@ def test_chamfer_codex_r3() -> None:
     refused("p = cq.Workplane().box(0.0025, 0.001, 0.001).translate((4.99925, 0, 4)); "
             "result = cq.Workplane().box(40, 40, 10).faces('>Z').workplane().hole(10).cut(p).edges('>Z').chamfer(1)",
             "full circle", "r3 row 1: bore wall pocket")
+    # The rim region sees a channel the old allowance hid: 3e-5 x 3e-5 mm from the bottom face to z 3.5 at r 6.9,
+    # inside S of the d10 bore mouth (chamfer 1) but clear of the cone; 299ac3d answered it. OCCT answers it too
+    # (15119.18000910909): refused all the same, a known limit (D24).
+    refused("p = cq.Workplane().box(3e-5, 3e-5, 8.5).translate((6.9, 0, -0.75)); "
+            "result = cq.Workplane().box(40, 40, 10).faces('>Z').workplane().hole(10).cut(p).edges('>Z').chamfer(1)",
+            "chamfer region", "r3 row 1: channel inside the rim region")
     # Row 2: turned boxes were refused where OCCT answers: the region shared the solid's planes and its rounding
     # slivers passed the allowance. Hand value: four prisms of d^2 / 2 less four corner pyramids of d^3 / 3
     # (1e-11 relative at 1e5 mm, where coordinates round at 1.5e-11 mm and OCCT itself is 2e-12 off).

@@ -1718,14 +1718,14 @@ carry it. `shim_coverage` puts a chamfer with one positional argument in the pla
   OCCT 7.9.3 fails on strips of 1e-6 and 1e-5 mm and is exact from 2e-5 mm, `measure_b2.py`, blind check F1),
   a hole, pocket or step within S (two bore cones that touch: OCCT StdFail_NotDone, Codex r1 row 2), and an
   edge ending on an earlier chamfer's mitre (chains). Known limit: a feature inside S but clear of the chamfer
-  is refused where OCCT answers (a 1e-3 mm pocket 2 mm from the edge of a 1 mm chamfer, `probe_c3.py`). A
-  rim obstruction is refused before this check (a pocket in a bore or boss wall breaks the rim's full circle or
-  meets the tangency rule: 24 cases of a = 1e-5 to 1e-2 at three offsets, all refused; OCCT fails from
+  is refused where OCCT answers (a 1e-3 mm pocket 2 mm from the edge of a 1 mm chamfer, `probe_c3.py`; a
+  3e-5 mm channel from the bottom face ending inside S of a bore mouth, which the old allowance passed,
+  `probe_c3b.py`). A pocket cut into a bore or boss wall is refused before this check (it breaks the rim's
+  full circle or meets the tangency rule: 24 cases of a = 1e-5 to 1e-2 at three offsets; OCCT fails from
   a = 1e-3 and answers the smaller ones). `_swept` takes its orientation
   about the centroid: about the origin a slab 1e-6 mm thick at 1000 mm came out inverted and missed a 45 degree
   end.
-- Also refused: faces not at 90 degrees (normals' dot product above 1e-12; the region check alone would
-  refuse anything above about 2e-11 rad); a corner where three chamfered edges meet (OCCT adds a corner
+- Also refused: faces not at 90 degrees (normals' dot product above 1e-12); a corner where three chamfered edges meet (OCCT adds a corner
   triangle, d^3 / 12 more per corner); a seam; a rim that is not one meshed n-gon; a boss rim with S + band
   not below r; two lengths, a length at most 1e-6 mm or over 1e6 mm, a part with a coordinate over 1e6 mm
   (where rounding nears the gap; d = 1e154 overflowed the region volume to inf, Codex r2 rows 1 and 3, and
@@ -1742,8 +1742,8 @@ carry it. `shim_coverage` puts a chamfer with one positional argument in the pla
   `faces(">Z")`, on a box turned 30 degrees, and twice (top then bottom loop); four parallel edges; the face
   width triplet h = 2 d + 1e-4 + 1e-6 (+0 and +1e-6 answered, -0.5e-6 refused); 90 degrees against 90 + 1e-9 rad;
   bore mouth and boss rim at n = 64 and 256, k_n (r d^2 +/- d^3 / 3); a hole 0.5 mm from the edge refused at
-  d = 0.5 and answered at d = 0.2; a boss foot (concave rim); edges of another solid; the refusals above. Mutation check: dropping
-  the square, halving S, the band, the region check, the three-edge count or the 90 degree rule, or flipping
+  d = 0.5 and answered at d = 0.2; a boss foot (concave rim); edges of another solid; the refusals above. Mutation check (run at 3cd2210,
+  before the r1 to r3 reworks; not rerun since): dropping the square, halving S, the band, the region check, the three-edge count or the 90 degree rule, or flipping
   the rim's material side, each fails a test. `test_chamfer_codex_r1` (each failing on 3cd2210): the
   trapezoid of row 1 at n = 64, 256, 1024; 45 degree ends on a 2000 mm edge and at d = 1e-5; two d4 bores
   44 and 44 + 1e-5 mm apart at d = 20 refused at n = 64, 256, 1024, 44.01 answered on its hand value; the box at
@@ -1751,7 +1751,8 @@ carry it. `shim_coverage` puts a chamfer with one positional argument in the pla
   `probe_c1*.py`). Rim grid after the fix: bore mouths and boss rims, sizes x0.1 to x100, offsets 0 and 1000,
   n = 64, 256, 1024, d = 0.01 r to 0.4 r, 72 cases on the hand value to 1e-12. `test_chamfer_codex_r3` (each
   failing on 299ac3d): the 1e-3 mm pocket at the bevel line on the top and the side face refused at n = 64, 256,
-  1024, the same pocket past the region answered on 1430 - a^3 / 2; a bore wall pocket refused; boxes turned 30
+  1024, the same pocket past the region answered on 1430 - a^3 / 2; a bore wall pocket and a 3e-5 mm channel inside the rim region
+  refused (299ac3d answered the channel; OCCT answers it, D24); boxes turned 30
   and 45 degrees at the origin, (1000, 1000, 1000) and (1e5, 1e5, 1e5) on 1440 - (32 d^2 - 4/3 d^3) (1e-11
   relative at 1e5 mm, where OCCT itself is 2e-12 off); `chamfer(10 ** 400)` and `chamfer(-(10 ** 400))` refused
   (the 1e6 mm cap is now compared before `float()`, which raised OverflowError). After the fix every probe row
