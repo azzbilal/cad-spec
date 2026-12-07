@@ -307,6 +307,10 @@ def test_ordered_face_and_edge_picks() -> None:
     sketch = "w = cq.Workplane().polyline([(0, 0), (12, 0), (12, 6)])\n"
     result, _ = run(sketch + "result = (w.val().Center().x, w.last().val().Center().y)")
     check("ordered sketch edges can be picked", result == (6.0, 3.0), result)
+    # Every index form picks edge 2, (12, 0) to (12, 6): one object, centre (12, 3, 0).
+    for expr in ("w.item(1)", "w[1]", "w[1:]", "w[[1]]"):
+        result, _ = run(sketch + f"r = {expr}\nresult = (r.size(), r.val().Center().x, r.val().Center().y)")
+        check(f"ordered sketch edges: {expr} is edge 2", result == (1, 12.0, 3.0), result)
     refused(DRILLED_PLATE + 'result = p.edges("|Z").val()', "edges", "kernel edge selection")
 
 
