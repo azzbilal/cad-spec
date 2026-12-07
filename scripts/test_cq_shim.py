@@ -1205,10 +1205,12 @@ def test_chamfer_codex_r2() -> None:
                 "result = cq.Workplane().box(2000, 12, 6).union(boss).edges('>Z').chamfer(1)",
                 "chamfer region", f"r2 row 1: {a} mm boss beside a 2000 mm edge")
     # The 45 degree end of r1 row 1 far from the origin: OCCT 38.8333 at every offset, the twin answered 38.99999
-    # at 6e6. Refused by the check at 9e5, by the coordinate cap past 1e6 mm.
+    # at 6e6. Refused by the check at 1.5e5 (9e5 until Codex r4 row 1, now refused first by the tolerance bound),
+    # by the coordinate cap past 1e6 mm.
     trap = ("result = cq.Workplane().polyline([({0}, 0), ({0} + 3, 0), ({0} + 6, 3), ({0}, 3)]).close().extrude(3)"
             ".faces('>Z').edges('<Y').chamfer(1)")
-    refused(trap.format(9e5), "chamfer region", "r2 row 1: 45 degree end at x = 9e5")
+    refused(trap.format(1.5e5), "chamfer region", "r2 row 1: 45 degree end at x = 1.5e5")
+    refused(trap.format(9e5), "boolean tolerance", "r2 row 1: 45 degree end at x = 9e5")
     refused(trap.format(6e6), "over 1e6", "r2 row 1: 45 degree end at x = 6e6")
     refused("result = cq.Workplane().box(20, 12, 6).translate((2e6, 0, 0)).edges('>Z').chamfer(1)", "over 1e6",
             "box at x = 2e6")

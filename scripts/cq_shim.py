@@ -898,6 +898,9 @@ class Solid(Shape):
         m = self.parts[0]
         if not max(abs(float(v)) for v in m.bounding_box()) <= CHAMFER_REACH:
             raise NotSupported("a chamfer of a part with a coordinate over 1e6 mm")
+        if not m.get_tolerance() <= CHAMFER_TOLERANCE:
+            raise NotSupported("a chamfer of a solid whose boolean tolerance is over 2e-7 mm (a coordinate of it, or "
+                               "of a tool that built it, over 2e5 mm)")
         tools = _chamfer_tools(m, edges, d)
         r = m - (tools[0] if len(tools) == 1 else m3.Manifold.batch_boolean(tools, m3.OpType.Add))
         if len(_weld_groups(r)) != 1:
@@ -1293,6 +1296,11 @@ CHAMFER_GAP = 1e-7
 # Largest chamfer length and part coordinate: beyond it rounding (1.1e-16 of a coordinate) nears CHAMFER_GAP and the
 # region volume S^2 L can overflow (d = 1e154 gave inf - inf, Codex r2 rows 1 and 3).
 CHAMFER_REACH = 1e6
+# Largest Manifold tolerance of the solid to chamfer. Manifold merges within it, 1e-12 of the largest coordinate of
+# any operand that built the solid (9.9e-7 mm at x = 989000; 9.5e-7 on a 20 mm part cut by a 1.9e6 mm slot), and
+# a 1.1e-6 mm chamfer then removed 1000 times its volume (Codex r4 row 1, probe_c4.py; right at 2.2 tolerances).
+# A fifth of the 1e-6 mm length floor (REFUSE_GAP), so every chamfer is at least five tolerances.
+CHAMFER_TOLERANCE = 2e-7
 # Shortest straight edge: OCCT 7.9.3 fails (StdFail_NotDone) at 1e-5 mm and is exact from 1.5e-5 (d = 1e-5 to 3);
 # the twin is 5e-7 relative low at 1.5e-5 and 2e-5 (Codex r2 row 2, probe_c2.py). Five times 2e-5.
 CHAMFER_EDGE = 1e-4
@@ -1388,7 +1396,6 @@ def _chamfer_tools(m: Any, edges: list[SolidEdge], d: float) -> list[Any]:
     g = CHAMFER_GAP
     big = d + band
     cut_line = [(-band, -band), (big, -band), (-band, big)]
-    cut_rim = [(band, band), (-big, band), (band, -big)]
     side = 2.0 * d + CHAMFER_STRIP + band
     square = [(g, g), (side, g), (side, side), (g, side)]
     banded = [(-band, -band), (side, -band), (side, side), (-band, side)]
@@ -1421,11 +1428,18 @@ def _chamfer_tools(m: Any, edges: list[SolidEdge], d: float) -> list[Any]:
             # The far side of the region, at radius r + far (a bore) or r - far (a boss). A bore's polygon must
             # reach the circle r + side between its vertices: (r + far) cos(pi / n) >= r + side (Codex r1 row 2).
             far = (e.radius + side) / math.cos(math.pi / len(e.rim)) - e.radius if e.sigma < 0 else side
+            # Toward a bore's axis the padding is at most r / 2: `band` comes from the largest circle of the run
+            # and could fold the rings through the axis (Codex r4 row 3). Any q > 0 clears the rim's own n-gon.
+            pad = min(band, e.radius / 2.0) if e.sigma < 0 else band
+            if not pad > g:
+                raise NotSupported(CHAMFER_REFUSAL)
             region = _swept(_rim_sections(e, [(-g, -g), (-far, -g), (-far, -side), (-g, -side)]), closed=True)
-            outside = [_swept(_rim_sections(e, [(g, -side), (band, -side), (band, band), (g, band)]), closed=True),
+            outside = [_swept(_rim_sections(e, [(g, -side), (pad, -side), (pad, band), (g, band)]), closed=True),
                        _swept(_rim_sections(e, [(-far, g), (0.0, g), (0.0, band), (-far, band)]), closed=True)]
             cone = _new_face_id(("cone",))
-            tool = _swept(_rim_sections(e, cut_rim), closed=True, ids=[cone] * 3)
+            # The bevel line q + z = -d through (-big, band) and (pad, -d - pad), as before with pad = band.
+            tool = _swept(_rim_sections(e, [(pad, band), (-big, band), (pad, -d - pad)]), closed=True,
+                          ids=[cone] * 3)
             _MAX_R[0] = max(_MAX_R[0], e.radius + d)  # the cone's n-gon spans radii r to r + d
         elif e.seam:
             raise NotSupported("a chamfer of a cylinder's seam (not measured)")
