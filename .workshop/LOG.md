@@ -231,3 +231,8 @@ State file of the integrator loop. Untracked; not part of any PR.
   >Z loop (measure_b.py). Blind check F1 (P1): OCCT fails on a 1e-6..1e-5 mm strip between two chamfers that
   the twin answered (two of its own triplet rows): CHAMFER_STRIP 1e-4, 3cd2210 (measure_b2.py). Codex r1 not
   run: heavy.lock held by lane 2's Codex build.
+- 2026-12-07 Lane 1 autopilot L1-06, Codex r1 on #61: 3 rows, each measured in OCCT first (probe_c1*.py). P1 missing
+  and excess material cancelled in one volume (twin 38.99999, OCCT 38.83332); P2 bore check ring inscribed (touching
+  cones answered, OCCT StdFail_NotDone); P2 small chamfers refused (the banded tool dropped a slab S^2 band at end
+  faces). Tests 3915bd5, fix c306bd2 (region on the solid's planes + exterior slabs, one-sided; ring circumscribes;
+  _swept orientation about the centroid; CHAMFER_SKIN), docs b07140c. D22 known limit. Codex r2 not run: lane 2 lock.
