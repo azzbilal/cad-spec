@@ -45,11 +45,13 @@ CORE = frozenset({
     "makeCylinder", "findSolid", "solids", "end", "first", "last", "item", "size",
 })
 PLANAR = frozenset({
-    "faces", "edges", "vertices", "hole", "cboreHole", "cskHole", "cutThruAll", "cutBlind", "tag",
+    "faces", "edges", "Edges", "vertices", "hole", "cboreHole", "cskHole", "cutThruAll", "cutBlind", "tag",
     "workplaneFromTagged",
 })
 IGNORED = frozenset({"export", "exportStep", "exportStl", "exportSvg", "show_object", "toSvg", "toString"})
 SIMPLE_SELECTOR = re.compile(r"^\s*[<>|#+-]?\s*[XYZ]\s*$")
+# edges() takes >A, <A, |A, #A and "S1 or S2 ..." of them (cq_shim._select_edges, twin step A).
+EDGE_SELECTOR = re.compile(r"^\s*[<>|#]\s*[XYZ](\s+or\s+[<>|#]\s*[XYZ])*\s*$")
 SELECTING = ("faces", "edges", "vertices")
 TIERS = ("core", "planar selectors", "refused")
 
@@ -68,6 +70,18 @@ def code_of(completion: str) -> str:
     """The first fenced code block of a completion, or the completion itself."""
     m = re.search(r"```(?:python|py)?[ \t]*\n(.*?)```", completion, re.S)
     return m.group(1) if m else completion
+
+
+def _axis_selector(call: ast.Call, grammar: re.Pattern[str]) -> bool:
+    """True when a selecting call has no selector, a literal None, or a literal string of `grammar`, given by
+    position or as `selector=` (Codex r2 of loop/twin-edges-v2); `**kwargs` may hide one, so it is not."""
+    if any(k.arg is None for k in call.keywords):
+        return False
+    sel = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "selector"), None)
+    if sel is None:
+        return True
+    return isinstance(sel, ast.Constant) and (sel.value is None or (isinstance(sel.value, str)
+                                                                    and bool(grammar.match(sel.value))))
 
 
 def classify(code: str, api: frozenset[str]) -> tuple[str, list[str]]:
@@ -90,9 +104,7 @@ def classify(code: str, api: frozenset[str]) -> tuple[str, list[str]]:
         if name in CORE:
             continue
         if name in PLANAR:
-            if name in SELECTING and node.args and not (
-                    isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)
-                    and SIMPLE_SELECTOR.match(node.args[0].value)):
+            if name in SELECTING and not _axis_selector(node, EDGE_SELECTOR if name == "edges" else SIMPLE_SELECTOR):
                 refused.append(f"{name} with a non-axis selector")
             else:
                 planar.append(name)

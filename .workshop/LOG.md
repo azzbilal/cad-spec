@@ -193,3 +193,36 @@ State file of the integrator loop. Untracked; not part of any PR.
   polygon sides): all fixed in e0b6f16, 8 mutations killed, full check list green.
 - 2026-12-04 Codex r2 on #54 (e0b6f16): 6 findings (2 P2, 4 P3: triangle contact, batching, internal joints,
   near-plane 3D points, slack cap, polygon seam) fixed in 248d909; PR #54 opened, body read back.
+- 2026-12-05 decisions D15 (#56 Codex r3 P2: ULP-gap refusal far out, closed as a known limit) and D16 (flag
+  tolerance band dropped: OCCT reports 1e-4 on every chamfered part). Image cad-spec-benchcad
+  sha256:99036240dcc3 rebuilt from main 26a2a71 (worktree, 1 heavy job). Step A rebuilt on main as
+  loop/twin-edges-v2 by cherry-pick (Bilal asked for a rebase; rule 6 forbids it; #46 precedent): a461c21,
+  89dbacc, 9ff12be. Codex r1 rows 1, 2, 4-8 fixed in b49c22c, each measured in OCCT first (probe_r1.py); advisor
+  probes found two more: a box notch joins the half cylinders (8 vs 9) and a boolean shares untouched edges with
+  its input (15 vs 27): both now refused. Mutation check 14 + 4. Full check list green.
+- 2026-12-05 Bilal confirmed the cherry-pick route and accepted the r1 refusals. Docker Desktop stopped (11.3 GB
+  free); Codex r2 on loop/twin-edges-v2 (b49c22c): 4 P2 + 2 P3, each measured in OCCT first (probe_r2.py), all
+  fixed: tangency hidden by facets refused (faces too), builders keep the unordered mark, stack fuse guards every
+  operand, Solid.cut/fuse results raw until clean(), findSolid compound keeps identities, classifier reads
+  selector= and None (6451087, a41629b, b3f7292, ee77073, bc5f134, 6c38d9a, docs 5d2b714). Mutation check: every
+  new test fails on b49c22c. No Codex r3 on these fixes.
+- 2026-12-05 D17 (r2 refusals accepted, they narrow faces() on main) and D18 (verifiers 0.5.0 as package 0.6.1).
+  Codex r3 on #57: 3 findings (non-parallel bores tangency, faces() unordered mark, union() fast-path clean),
+  measured in OCCT first, fixed in b02abe2, docs 5ca2b72. PR #58 (loop/verifiers-05, 2c44e38): CadSpecTaskset
+  check moved to __new__, CI lane on verifiers 0.4.1; Codex: no finding. Seen, for Bilal: faces().val() of
+  several faces is not refused (plate drilled twice: OCCT top, twin bottom).
+- 2026-12-05 #58 merged at 8e6c998 (package 0.6.1, verifiers 0.5). Lane 1 autopilot L1-01: PR #59 (loop/merge-rule,
+  45cc40a) changes CLAUDE.md rule 6 to let the merge gate merge; label needs-bilal; Codex r1 1 P2 refused (gate
+  does not check a loop/* head branch), for Bilal. Bilal merges #59 by hand.
+- 2026-12-07 Lane 1 autopilot L1-02: this LOG commit gives #57 a CI run created after #58's merge.
+- 2026-12-07 Lane 1 autopilot L1-05 on #57: D19 edge-pick tests (f5796a5, no code change needed; mutation check
+  kills both marks). Codex r4 on bc8195e..f5796a5: row 1 (P2, workplane at a point on unordered faces of one
+  normal refused, OCCT (0, 0, 1)) fixed in 582c74c; row 2 (P3, bores that cannot meet within depth refused,
+  OCCT 9 / 18) known limit D21. D20: r2 row 3 and r3 row 1 refusals kept (autopilot, Bilal to review).
+  Conflict with main unchanged (5 + 1 hunks); merge waits on Bilal.
+- 2026-12-07 Base merge on #57 (one-time exception to rule 6, authorized by Bilal): origin/main f77b138 merged
+  into loop/twin-edges-v2 as 6a81f21 per the #60 recipe (faces(): #60's side; r4 _parent_face kept; CHANGELOG
+  both). Local suite caught the #57 item() row (#60 mirrors item()): 66db82e. Codex on 6a81f21: P1 = same,
+  fixed 66db82e; P2 add() of a one-entry selection replaced the stack list (hunk 4 dropped #57's len > 1
+  guard): fixed 3491546. D20 and D21 approved by Bilal. Seen, for Bilal: add() of several unordered entries
+  still detaches an earlier vals() reference (both parents).

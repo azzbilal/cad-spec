@@ -96,3 +96,58 @@ is rebuilt after each merge, before any run.
 2. Whether the mitre-corner union (steps B and C) may be built if measurement 1 agrees, or should wait for
    your review of the measured numbers.
 3. Whether three-edge fillet corners (sphere patch) are worth a later step D, or stay refused.
+
+## Decisions and measurements, 4 December 2026 (appended; the text above is kept as proposed)
+
+Bilal's answers of 4 December 2026:
+
+1. Q1: go, in the order A, B, C, each on its own branch and pull request, with a blind check and a Codex review.
+2. Q2: if measurement 1 agrees within 1e-9 x volume, build the mitre-corner union without waiting for him; if
+   it disagrees, stop and report the numbers.
+3. Q3: three-edge fillet corners stay refused. No step D for now.
+
+The four measurements, OCCT 7.9.3 (CadQuery 2.8.0, OCP 7.9.3.1) on the host, own parts only, one job at a
+time. Scripts and outputs: `../twin-chamfer-fillet-measure/` beside the repository (`measure_cf.py`,
+`m1.json` to `m4.json`, `hand_m4.py`, `edges_occt.py`). Hand volumes, box 20 x 12 x 6 (1440):
+
+- Chamfer of the `>Z` loop, mitre corners as the union of the two edge removals: removed 32 d^2 - (4/3) d^3
+  (corner overlap: the integral of (d - w)^2 from 0 to d, d^3 / 3).
+- Fillet of the `>Z` loop, same union: removed 64 (1 - pi/4) r^2 - 4 (5/3 - pi/2) r^3 (corner overlap: the
+  integral of (r - sqrt(r^2 - c^2))^2 from 0 to r).
+- Cylinder r 5, h 8, `>Z` rim chamfer: removed pi d^2 (r - d/3) (Pappus).
+
+| # | Case | OCCT minus hand (relative) | Reading |
+|---|---|---|---|
+| 1 | `>Z` chamfer, d = 0.5, 1, 2 | 0, 0, +2.3e-13 mm3 (1.7e-16) | agrees: the mitre union is OCCT's chamfer |
+| 1 | `>Z` fillet, r = 0.5, 1, 2 | -3.6e-9, -1.5e-8, -1.3e-7 mm3 (at most 9.3e-11) | agrees within 1e-9 x volume; GProp eps 1e-12 moves it by at most 2.3e-13 |
+| 2 | `edges()` chamfer | 26 plane faces: OCCT adds a triangle at each three-edge corner and removes d^3 / 12 more per corner than the union (76 d^2 - 6 d^3): 1369.3333 against 1370 at d = 1 | three-edge chamfer corners stay refused |
+| 2 | `edges()` fillet | 6 planes, 12 cylinders, 8 sphere patches | three-edge fillet corners stay refused (Q3) |
+| 3 | cylinder rim chamfer, d = 0.5, 1, 2 | at most 1.1e-13 mm3 (2.0e-16) | agrees with the frustum formula |
+| 4 | `|Y and >X` chamfer 1, then `|Z and <X` fillet 1 (no shared vertex) | 0 | agrees |
+| 4 | `|Z` fillet 1, then `>Z` chamfer 0.5 (rim of lines and quarter arcs, tangent) | 0 | agrees (4 PLANE + 4 CONE chamfer faces) |
+| 4 | `>Z` chamfer 0.5, then `|Z` fillet 1 (fillet ends at a mitre corner) | -8.8e-7 mm3 (6.2e-10) | agrees within 1e-9 x volume, barely |
+| 4 | `|X` chamfer 1, then `|Z` fillet 1 (fillet ends on an inclined chamfer face) | -6.2e-5 mm3 (4.4e-8) | does not agree with the union-of-removals hand volume; cause not known (the hand model may be the wrong one) |
+| 4 | `|Z` fillet 1, then `|X` chamfer 1 | OCCT fails (StdFail_NotDone) | the program fails in OCCT; nothing to mirror |
+
+Measurement 1 agrees, so by Q2 steps B and C may build the mitre-corner union. Every chamfer OCCT built reports
+a maximum tolerance of 1.0e-4 mm while its volume is exact to 2e-13 mm3.
+
+Findings that change the steps:
+
+- **Seams (step A).** Every full cylinder face in OCCT has one seam, a LINE edge that `edges()` returns and
+  `|A`, `#A`, `>A`, `<A` can select. So a cylinder has 3 edges (2 circles and the seam), and a plate with
+  one through hole has 15, not 14 as written above. `cylinder(8, 5).edges("|Z")` gives the seam, and on
+  `cylinder(8, 5, direct=(1, 0, 0))` `edges(">Z")` gives only the seam (its centre at z = 5, the circles' at
+  z = 0). Where the seam lies depends on how the cylinder was made. It lies on the gp_Ax2 x direction of the
+  local construction axis, mapped by the workplane: `circle()` (extrude, cutThruAll) at local +X, `hole()`
+  (bore along local -Z) at local -X, `cylinder(direct=D)` at the gp_Ax2 x direction of D. Step A carries
+  the seam on the cylinder surface tag and refuses an edge query where it is unknown.
+- **CadQuery's direction selectors on edges.** `|A`, `#A` and `+A` test only LINE edges (by tangent);
+  circles never match them. `+A` and `-A` depend on the edge's orientation, which the twin does not
+  reproduce: refused.
+- **Chains (steps B and C).** A chamfer or fillet whose edge ends on a face made by an earlier chamfer or
+  fillet is refused until the measurement-4 disagreement is explained. Chained features with no shared
+  vertex, and a chamfer along a tangent loop of lines and full or quarter arcs, agree.
+- **Seams in a chamfer or fillet selection (steps B and C).** Unmeasured. `edges("|Z").fillet(r)` on a
+  holed plate selects the hole's seam too, so this limits the `|A` fillet gain on parts with holes until it
+  is measured.

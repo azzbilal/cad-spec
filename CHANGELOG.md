@@ -5,6 +5,42 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### Twin edges and edge selectors, step A of chamfer and fillet (`scripts/`; no package or scorer change)
+- `cq_shim` now has `edges(selector)` and `Solid.Edges()`: segments between plane faces, full circles where
+  a plane crosses a cylinder, and OCCT's seam on full cylinder faces (where its construction puts it);
+  refused once a boolean met two coaxial cylinders of one radius, where OCCT's seam is not predictable.
+  Selectors `>A`, `<A`, `|A`, `#A` and `"S1 or S2"`; `shim_coverage` accepts "or" for `edges`. Chamfer
+  and fillet stay refused (steps B and C). The two halves of a circle `extrude(both=True)` stay two faces,
+  as in OCCT, until a later boolean touches them (then their faces are refused). Design note: measurements
+  and Bilal's answers appended. Trust-check section 9.15.
+- Codex review r1 of step A: per-circle seam direction, per-face seam conflicts, coaxial rule skips operands
+  standing apart, edge identity by source shape and geometry (no doubled edges), unordered mark kept through
+  `add()`, `workplaneFromTagged()` and `copyWorkplane()`, selector arms split on any whitespace, `Solid.Edges`
+  classified as planar. New refusals: half-cylinder faces after a later touching boolean, coincident edges of
+  two shapes on one stack.
+- Codex review r2 of step A. New refusals, also for `faces()` (on main already): a cylinder face within two
+  facet depths of tangency with another cylinder or a plane parallel to its axis (OCCT splits faces and edges
+  there), and faces or edges of a `Solid.cut`/`Solid.fuse` result before `clean()` (OCCT keeps imprinted
+  edges). Fixed: shapes built one per selected edge keep the unordered mark; `add(a).add(b).union()` gets the
+  coaxial and half-cylinder guards of `a.union(b)`; `findSolid()`'s compound keeps its solids' identities (no
+  longer refused with one of them); `shim_coverage` reads `selector=` and None.
+- Codex review r3 of step A: the tangency refusal also covers cylinders on non-parallel axes (perpendicular
+  bores 4e-6 into each other: OCCT keeps a spline edge); `faces()` of unordered shapes keeps the mark;
+  `union()` cleans a raw solid on its fast paths, as CadQuery does.
+- Edge picks follow D19 ("never a wrong number: refuse, even at a coverage cost", ruled by Bilal on
+  5 December 2026): new tests show that `val()`, `first()`, `last()`, an index, a slice or `pop()` on a
+  selection of several edges (also through `faces().edges()`, a second selector and `Solid.Edges()`) is
+  refused, while a selection of one edge is answered. No code change: the unordered mark already refused
+  them. Since main (PR #60) was merged into this branch, `item()` is mirrored: refused on several edges,
+  answered on one.
+- Codex review of the main merge: `add()` of a one-entry selection extends the stack in place again, as
+  CadQuery does (a `vals()` reference taken before kept 1 entry where CadQuery has 2), and leaves an
+  ordered stack ordered.
+- Codex review r4 of step A: `workplane()` at a point on a stack whose parent holds several unordered faces
+  is answered when they are all planar with one normal (OCCT gives the same plane whichever comes first) and
+  stays refused otherwise. Known limit (D21): perpendicular bores that cannot meet within their drilled depth
+  are still refused by the tangency band.
+
 ### Twin positional picks (`scripts/`; no package or scorer change; nothing run on BenchCAD)
 - `cq_shim` refuses positional picks from unordered multi-face selections, including `val()`,
   `first()`, `last()` and indexing. Single-face picks remain available. This records D19,
