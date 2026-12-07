@@ -1441,8 +1441,8 @@ def _chamfer_tools(m: Any, edges: list[SolidEdge], d: float) -> list[Any]:
             raise NotSupported("a chamfer of this edge")
         # One-sided (a tool cannot hold more than its volume, nor less than nothing): missing material in the region,
         # then any material in an exterior tool (Codex r1 row 1: one volume let the two cancel). Written to refuse
-        # unless the bound holds, so a NaN or an overflow refuses (Codex r2 row 3).
-        if not inner - (m ^ region).volume() <= CHAMFER_SLACK * inner:
+        # unless the bound holds and the region volume is finite, so a NaN or an overflow refuses (Codex r2 row 3).
+        if not (math.isfinite(inner) and inner - (m ^ region).volume() <= CHAMFER_SLACK * inner):
             raise NotSupported(CHAMFER_REFUSAL)
         if not all((m ^ t).volume() <= 0.0 for t in outside):
             raise NotSupported(CHAMFER_REFUSAL)
