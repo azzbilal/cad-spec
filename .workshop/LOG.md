@@ -206,3 +206,12 @@ State file of the integrator loop. Untracked; not part of any PR.
   operand, Solid.cut/fuse results raw until clean(), findSolid compound keeps identities, classifier reads
   selector= and None (6451087, a41629b, b3f7292, ee77073, bc5f134, 6c38d9a, docs 5d2b714). Mutation check: every
   new test fails on b49c22c. No Codex r3 on these fixes.
+- 2026-12-05 D17 (r2 refusals accepted, they narrow faces() on main) and D18 (verifiers 0.5.0 as package 0.6.1).
+  Codex r3 on #57: 3 findings (non-parallel bores tangency, faces() unordered mark, union() fast-path clean),
+  measured in OCCT first, fixed in b02abe2, docs 5ca2b72. PR #58 (loop/verifiers-05, 2c44e38): CadSpecTaskset
+  check moved to __new__, CI lane on verifiers 0.4.1; Codex: no finding. Seen, for Bilal: faces().val() of
+  several faces is not refused (plate drilled twice: OCCT top, twin bottom).
+- 2026-12-05 #58 merged at 8e6c998 (package 0.6.1, verifiers 0.5). Lane 1 autopilot L1-01: PR #59 (loop/merge-rule,
+  45cc40a) changes CLAUDE.md rule 6 to let the merge gate merge; label needs-bilal; Codex r1 1 P2 refused (gate
+  does not check a loop/* head branch), for Bilal. Bilal merges #59 by hand.
+- 2026-12-07 Lane 1 autopilot L1-02: this LOG commit gives #57 a CI run created after #58's merge.
