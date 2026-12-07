@@ -724,6 +724,22 @@ def test_edges() -> None:
              ".workplane(offset=4).cylinder(4, 2, centered=(True, True, False))).edges()", "coaxial cylinders")):
         refused("result = " + code, what)
 
+    # D19 (ruled by Bilal, 5 December 2026; PR #60 for faces): never a wrong number. OCCT's edge order is not
+    # reproduced, so every single pick on a selection of several edges refuses, whichever way it is made.
+    for pick in (".val()", ".first()", ".last()", ".vals()[0]", ".vals()[-1]", ".vals()[1:]", ".vals().pop()",
+                 ".edges('#Z').first()"):
+        refused("result = " + box + ".edges('>Z')" + pick, "positional pick", pick)
+    refused("result = " + box + ".faces('>Z').edges().last()", "positional pick", "faces(>Z).edges().last()")
+    refused("result = " + box + ".val().Edges()[0]", "positional pick", "Solid.Edges()[0]")
+    refused("result = " + box + ".edges('>Z').item(0)", "Workplane.item")
+    # A selection of exactly one edge answers: the box's top edge at x = +10 runs along Y, midpoint (10, 0, 3).
+    one, _ = run("result = " + box + ".edges('>Z').edges('>X')")
+    for how, edge in (("val()", one.val()), ("first()", one.first().val()), ("last()", one.last().val()),
+                      ("vals()[0]", one.vals()[0])):
+        got = tuple(float(c) for c in edge.Center().v)
+        check(f"one edge answered by {how}: midpoint (10, 0, 3)", edge.geomType() == "LINE" and near(
+            got, (10.0, 0.0, 3.0), 1e-12), (edge.geomType(), got))
+
     # The selection signature is the same at every level (analytic centres, sorted).
     sigs = []
     for n in (64, 1024):

@@ -27,6 +27,11 @@ Scores are only comparable within one scorer version
 - Codex review r3 of step A: the tangency refusal also covers cylinders on non-parallel axes (perpendicular
   bores 4e-6 into each other: OCCT keeps a spline edge); `faces()` of unordered shapes keeps the mark;
   `union()` cleans a raw solid on its fast paths, as CadQuery does.
+- Edge picks follow D19 ("never a wrong number: refuse, even at a coverage cost", ruled by Bilal on
+  5 December 2026): new tests show that `val()`, `first()`, `last()`, an index, a slice or `pop()` on a
+  selection of several edges (also through `faces().edges()`, a second selector and `Solid.Edges()`) is
+  refused and `item()` is unsupported, while a selection of one edge is answered. No code change: the
+  unordered mark already refused them.
 
 ### Twin coverage: cylinder, polygon, polyline, lineTo (`scripts/`; no package or scorer change; nothing run on BenchCAD)
 - `cq_shim` now mirrors `Workplane.cylinder`, `polygon`, `polyline` and `lineTo`, the commonest shim
