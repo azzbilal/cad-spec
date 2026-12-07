@@ -151,3 +151,19 @@ Findings that change the steps:
 - **Seams in a chamfer or fillet selection (steps B and C).** Unmeasured. `edges("|Z").fillet(r)` on a
   holed plate selects the hole's seam too, so this limits the `|A` fillet gain on parts with holes until it
   is measured.
+
+## Step B measurements, 7 December 2026 (appended)
+
+Before step B answered them, two cases the 4 December measurements did not cover were measured in OCCT 7.9.3
+(CadQuery 2.8.0) on the host, own parts only (`../twin-chamfer-fillet-measure/measure_b.py`, output
+`measure_b-out.txt`):
+
+| Case | OCCT minus hand | Topology |
+|---|---|---|
+| box 20 x 12 x 6, `edges(">Z").chamfer(d)`, d = 0.5, 1, 2 | 0, 0, 2.3e-13 mm3 | 10 faces (PLANE), 20 edges (LINE) |
+| the box with a d4 through hole, `edges(">Z").chamfer(d)` (four lines and the bore mouth), d = 0.5, 1; hand 1440 - 24 pi - (32 d^2 - 4/3 d^3) - pi d^2 (2 + d/3) | 2.3e-13, 0 mm3 | 12 faces (10 PLANE, 1 CYLINDER, 1 CONE), 25 edges (22 LINE incl. 2 seams, 3 CIRCLE) |
+| the box, `faces(">Z").chamfer(1)` | 0 | 10 faces, 20 edges |
+
+So the bore mouth follows the Pappus ring pi d^2 (r + d/3), as the boss rim follows pi d^2 (r - d/3). The twin
+answers face and edge queries after straight chamfers (the same 10 and 20) and refuses them after a rim chamfer
+(the cone). Step B is built as trust-check section 9.16 describes.

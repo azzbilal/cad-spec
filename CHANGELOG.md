@@ -5,6 +5,16 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### Twin chamfer of one length, step B of chamfer and fillet (`scripts/`; no package or scorer change)
+- `cq_shim` now has `Workplane.chamfer(length)`: straight 90 degree edges between plane faces (a triangular
+  prism removed, exact at every level) and rims where a plane crosses a cylinder (a ring on the rim's n-gon);
+  mitre corners as the union of two removals (measured equal to OCCT). Per edge, a square region of side
+  2 d + band beside the edge must be all material, which refuses concave edges, narrow faces, nearby features
+  and chains. Also refused: three chamfered edges at a corner, seams, angles other than 90 degrees, two
+  lengths, and faces or edges after a rim chamfer (a cone face). `shim_coverage` puts a chamfer of one
+  positional length in the planar tier. Bore mouth and post-chamfer counts measured in OCCT first (design
+  note appendix). Trust-check section 9.16.
+
 ### Twin edges and edge selectors, step A of chamfer and fillet (`scripts/`; no package or scorer change)
 - `cq_shim` now has `edges(selector)` and `Solid.Edges()`: segments between plane faces, full circles where
   a plane crosses a cylinder, and OCCT's seam on full cylinder faces (where its construction puts it);

@@ -1679,6 +1679,48 @@ until steps B and C.
   Every single pick on a selection of several edges is refused (D19), tested through `faces().edges()`, a
   second selector and `Solid.Edges()`; a selection of one edge is answered.
 
+### 9.16 Twin chamfer of one length, step B of chamfer and fillet (7 December 2026)
+
+`Workplane.chamfer(length)` (`cq_shim.Solid._chamfer`, `_chamfer_tools`), step B of
+`docs/design/twin-chamfer-fillet.md`. As CadQuery 2.8: the edges on the stack (`edges()`, so
+`faces(sel).chamfer` takes every edge of the faces), of the solid `findSolid()` gives, no `clean()`. OCCT's
+chamfer is no `_bool_op`, so nothing is logged: the delivered volume and the next boolean's operand volumes
+carry it. `shim_coverage` puts a chamfer with one positional argument in the planar tier.
+
+- Removals. A straight edge between two plane faces at 90 degrees: the triangular prism of legs d along it,
+  from exact coordinates (the same at every level). A rim where a plane crosses a cylinder (a boss's top rim,
+  a bore's mouth): the ring of that section about the axis, built on the rim's own n-gon (every section is the
+  rim's polygon scaled about the axis, so the faces are planar and the volume extrapolates over levels like a
+  hole). All removals of one call are cut in one boolean; where two chamfered edges meet at a box corner the
+  union is OCCT's mitre (measured 4 December 2026). Each tool reaches `band` beyond the faces, so none of its
+  faces is coplanar with the solid's.
+- Check, per edge, on the solid before any removal: the square s, t in [0, S], S = 2 d + band, along the whole
+  edge (the ring of that section for a rim), grown by `band` outward through both faces and past both ends,
+  must hold exactly the material of the square: volume S^2 L, or the inner ring's own volume, within
+  CHAMFER_SLACK (1e-11 relative, numerical slack of the intersection volume). `band` is two facet depths plus
+  1e-6 mm (P27: an inscribed facet hides a true intrusion up to one depth; refused, not folded into a slack).
+  This refuses a concave edge, rim or end, an end face not square to the edge, an adjacent face narrower than
+  S (d not below half its width, so removals of two edges of one face never meet), a hole or step within S,
+  and an edge ending on an earlier chamfer's mitre (chains). A square, not the triangle: a face short by x
+  costs x S L, not x^2 / 2 (a triangle check answers a face 0.5e-6 mm too narrow; the square refuses it).
+- Also refused: faces not at 90 degrees (normals' dot product above 1e-12; the region check alone would
+  refuse anything above about 2e-11 rad); a corner where three chamfered edges meet (OCCT adds a corner
+  triangle, d^3 / 12 more per corner); a seam; a rim that is not one meshed n-gon; a boss rim with S + band
+  not below r; two lengths, a length at most 1e-6 mm, a compound, a raw `Solid.cut`/`fuse` result, edges of
+  another shape; and `faces()` or `edges()` of a solid with a chamfered rim (OCCT makes a cone face, which
+  the twin does not model; its facets are tagged "cone"). An empty selection raises CadQuery's ValueError.
+- Measured in OCCT 7.9.3 on 7 December 2026 (`../twin-chamfer-fillet-measure/measure_b.py`, output beside
+  it): the box `>Z` loop gives 10 faces and 20 edges (the twin the same); the box with a d4 through hole,
+  `edges(">Z").chamfer(d)` (four lines and the bore mouth), matches 1440 - 24 pi - (32 d^2 - 4/3 d^3) -
+  pi d^2 (r + d/3) to 2.3e-13 mm3 at d = 0.5 and 1 (12 faces with one CONE, 25 edges).
+- Tests (`test_chamfer`, hand volumes, each failing on main): the `>Z` loop at d = 0.5, 1, 2, through
+  `faces(">Z")`, on a box turned 30 degrees, and twice (top then bottom loop); four parallel edges; the face
+  width triplet h = 2 d + 1e-6 (+0 and +1e-6 answered, -0.5e-6 refused); 90 degrees against 90 + 1e-9 rad;
+  bore mouth and boss rim at n = 64 and 256, k_n (r d^2 +/- d^3 / 3); a hole 0.5 mm from the edge refused at
+  d = 0.5 and answered at d = 0.2; a boss foot (concave rim); the refusals above. Mutation check: dropping
+  the square, halving S, the band, the region check, the three-edge count or the 90 degree rule, or flipping
+  the rim's material side, each fails a test.
+
 ## Appendix: raw probe output (copied before the probes were deleted)
 
 Boolean probes (`probe_case.py`, one process per case; `done` from
