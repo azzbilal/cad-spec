@@ -5,6 +5,16 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### Twin positional picks (`scripts/`; no package or scorer change; nothing run on BenchCAD)
+- `cq_shim` refuses positional picks from unordered multi-face selections, including `val()`,
+  `first()`, `last()` and indexing. Single-face picks remain available. This records D19,
+  "never a wrong number: refuse, even at a coverage cost" (ruled by Bilal, 5 December 2026).
+  Example: a plate drilled twice, `faces("|Z").val()` returned the bottom face (z = -3 mm) where
+  CadQuery returns the top face (z = +3 mm); it is now refused.
+- `Workplane.item(i)` and `Workplane[i]` (index, slice or sequence) are now mirrored, with the same
+  refusal on an unordered selection of several. Still open (trust-check.md 9.12): a pick made through
+  iteration (`list(...)[0]`, unpacking, `next(iter(...))`) is not refused.
+
 ### Twin coverage: cylinder, polygon, polyline, lineTo (`scripts/`; no package or scorer change; nothing run on BenchCAD)
 - `cq_shim` now mirrors `Workplane.cylinder`, `polygon`, `polyline` and `lineTo`, the commonest shim
   refusals of the BenchCAD walk after chamfer and fillet (299, 42, 116 and 87 of the first 2,000
