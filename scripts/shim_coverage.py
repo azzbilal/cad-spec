@@ -8,10 +8,12 @@ calls it makes:
 - core: only calls a shim maps onto manifold3d directly (primitives, 2D outlines on a workplane, extrude,
   revolve, booleans, transforms, point lists);
 - planar selectors: core plus face, edge or vertex selection by a simple axis string (">Z", "<X", "|Z", "#Y"),
-  workplanes on the selected planar faces, holes and through or blind cuts, which a shim must emulate from
-  CadQuery's own semantics (face centres, projected origins, hole depth);
-- refused: any other CadQuery call (fillet, chamfer, shell, loft, sweep, splines, sketches, text, selector
-  objects, direct OCP use) or code that does not parse. A refusal means "no second engine", never a pass.
+  workplanes on the selected planar faces, holes and through or blind cuts, and a chamfer of one length (one
+  positional argument, twin step B), which a shim must emulate from CadQuery's own semantics (face centres,
+  projected origins, hole depth);
+- refused: any other CadQuery call (fillet, a chamfer with two lengths or a keyword, shell, loft, sweep,
+  splines, sketches, text, selector objects, direct OCP use) or code that does not parse. A refusal means
+  "no second engine", never a pass.
 
 A CadQuery call is an attribute call whose name is a public name of cq.Workplane, cq.Shape, cq.Solid,
 cq.Sketch or the cadquery module; other attribute calls (math.cos, list.append) are plain Python and ignored.
@@ -102,6 +104,12 @@ def classify(code: str, api: frozenset[str]) -> tuple[str, list[str]]:
         if name in IGNORED or name not in api:
             continue
         if name in CORE:
+            continue
+        if name == "chamfer":  # twin step B: one length only (cq_shim.Workplane.chamfer)
+            if len(node.args) == 1 and not node.keywords and not isinstance(node.args[0], ast.Starred):
+                planar.append(name)
+            else:
+                refused.append("chamfer with two lengths or a keyword")
             continue
         if name in PLANAR:
             if name in SELECTING and not _axis_selector(node, EDGE_SELECTOR if name == "edges" else SIMPLE_SELECTOR):

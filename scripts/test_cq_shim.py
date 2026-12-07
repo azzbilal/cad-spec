@@ -1129,6 +1129,11 @@ def test_chamfer() -> None:
         check(f"boss rim chamfer n={n}", close(volume(res), want, 1e-12), (volume(res), want))
     refused("result = cq.Workplane().cylinder(8, 5).edges('>Z').chamfer(1).faces()", "cone")
     refused("result = cq.Workplane().cylinder(8, 5).edges('|Z').chamfer(1)", "seam")
+    # A concave rim: the foot of a boss on the box (the boss wall stands above the box's top face).
+    refused("w = cq.Workplane().box(20, 12, 6).faces('>Z').workplane().circle(2).extrude(3)\n"
+            "foot = [e for e in w.edges().vals()\n"
+            "        if e.geomType() == 'CIRCLE' and abs(e.Center().toTuple()[2] - 3) < 1e-9]\n"
+            "result = w.newObject(foot).chamfer(0.5)", "chamfer region", "boss foot")
     refused("result = cq.Workplane().cylinder(8, 5).edges('>Z').chamfer(2.5)", "chamfer region", "boss d = r / 2")
     # A hole near the edge: a d2 hole centred 1.5 from the right face comes within 0.5 of it. d = 0.5
     # needs 2d + band = 1 + band of material from the edge: the hole is in the way (refused); d = 0.2 is clear.
