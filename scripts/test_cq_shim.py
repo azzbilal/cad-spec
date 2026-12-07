@@ -1164,6 +1164,11 @@ def test_chamfer_codex_r1() -> None:
             "45 degree end on a 2000 mm edge")
     refused(trap.format(3, 6, 0) + ".faces('>Z').edges('<Y').chamfer(1e-5)", "chamfer region",
             "45 degree end, d = 1e-5")
+    # The same far from the origin: only the end slab (1e-6 mm thick at 1000 mm) sees the excess, so it must be
+    # built the right way out (orientation about the centroid, not the origin).
+    for d in (1e-5, 0.1):
+        refused(trap.format(3, 6, 0) + f".translate((1000, 1000, 1000)).faces('>Z').edges('<Y').chamfer({d})",
+                "chamfer region", f"45 degree end at (1000, 1000, 1000), d = {d}")
     # Row 2: two d4 bores 44 apart on a line pi / 1024 off X, d = 20: the cones touch (OCCT StdFail_NotDone);
     # the check ring's polygon must reach the circle r + 2 d + 1e-4 between its vertices. 44.01 apart: answered,
     # 220 x 140 x 60 less two bores of depth 60 less the >Z loop (perimeter 720) less two bore mouths.

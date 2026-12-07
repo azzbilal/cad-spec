@@ -1704,7 +1704,7 @@ carry it. `shim_coverage` puts a chamfer with one positional argument in the pla
   slab's surface (3e-10 mm at 3000 mm; a box turned 30 degrees leaves 1e-16 mm slivers on shared planes). The
   two are not added, so missing material at one end cannot cancel excess at the other (Codex r1 row 1, a
   trapezoid the twin answered 0.17 mm3 off). The faces of the region tool lie on the solid's planes (measured
-  clean to 1e-13 relative from d = 1e-3; a single banded tool reaching past the end faces dropped a slab
+  to 3e-13 relative from d = 0.1, 5e-11 at d = 1e-3; a single banded tool reaching past the end faces dropped a slab
   S^2 band there, which refused small chamfers and offset parts, Codex r1 row 3). `band` is two facet depths
   plus 1e-6 mm (P27: an inscribed facet hides a true intrusion up to one depth; refused, not folded into a
   slack). This refuses a concave edge, rim or end, an end face tilted either way, an adjacent face narrower
@@ -1712,8 +1712,10 @@ carry it. `shim_coverage` puts a chamfer with one positional argument in the pla
   1e-5 mm and is exact from 2e-5 mm, `measure_b2.py`, blind check F1), a hole or step within S (two bore
   cones that touch: OCCT StdFail_NotDone, Codex r1 row 2), and an edge ending on an earlier chamfer's mitre
   (chains). A square, not the triangle: a face short by x costs x S L, not x^2 / 2 (a triangle check answers
-  a face 0.5e-6 mm too narrow; the square refuses it). Known limit (DECISIONS D22): on parts of metre size the
-  region check refuses some chamfers under 1e-4 mm (2000 mm box: d = 1e-4 at the origin, 3e-5 at 1000 mm).
+  a face 0.5e-6 mm too narrow; the square refuses it). Known limit (DECISIONS D22): on parts of 200 mm and up the
+  region check refuses some chamfers of d up to 1e-4 mm (5 of 42 box chamfers, `probe_c1_d22.py`) and may refuse
+  some near d = 1e-3 mm, where its noise reaches 5e-11 relative. `_swept` takes its orientation about the
+  centroid: about the origin a slab 1e-6 mm thick at 1000 mm came out inverted and missed a 45 degree end.
 - Also refused: faces not at 90 degrees (normals' dot product above 1e-12; the region check alone would
   refuse anything above about 2e-11 rad); a corner where three chamfered edges meet (OCCT adds a corner
   triangle, d^3 / 12 more per corner); a seam; a rim that is not one meshed n-gon; a boss rim with S + band

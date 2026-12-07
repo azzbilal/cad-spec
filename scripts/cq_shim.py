@@ -1282,9 +1282,9 @@ def _edge_key(kind: str, centre: np.ndarray, direction: np.ndarray, size: float)
 # Numerical slack of the chamfer region check, one-sided and relative: material missing from the region against
 # its closed-form volume. Measured on boxes of 2 to 2000 mm, at the origin and at (1000, 1000, 1000), d = 1e-5
 # to 1 (probe_c1_band.py, 7 December 2026): the region tool, whose faces lie on the solid's planes, misses at
-# most 9e-10 relative (2000 mm box, d = 3e-5 at 1000 and d = 1e-4 at the origin: refused, DECISIONS D22) and at
-# most 1e-13 from d = 1e-3. A single tool reaching past the end faces dropped a slab S^2 band there (Codex r1
-# row 3): not used.
+# most 9e-10 relative at d up to 1e-4 (5 of 42 box chamfers of 220 and 2000 mm refused, probe_c1_d22.py),
+# 5e-11 at d = 1e-3 (answered only as its sign was favourable) and 3e-13 from d = 0.1 (DECISIONS D22). A
+# single tool reaching past the end faces dropped a slab S^2 band there (Codex r1 row 3): not used.
 CHAMFER_SLACK = 1e-11
 # Exterior tools share the solid's planes only to rounding on a turned or offset part (a box turned 30 degrees: 1e-16
 # mm slivers, probe_c1 dbg_c3.py): material in one is refused from a mean thickness over half its surface of
