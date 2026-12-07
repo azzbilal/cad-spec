@@ -36,6 +36,8 @@ Scores are only comparable within one scorer version
 - Codex review of the main merge: `add()` of a one-entry selection extends the stack in place again, as
   CadQuery does (a `vals()` reference taken before kept 1 entry where CadQuery has 2), and leaves an
   ordered stack ordered.
+- `add()` of several unordered entries also keeps earlier `vals()` references live. Indexing, slicing
+  and `pop()` through those references are refused under D19.
 - Codex review r4 of step A: `workplane()` at a point on a stack whose parent holds several unordered faces
   is answered when they are all planar with one normal (OCCT gives the same plane whichever comes first) and
   stays refused otherwise. Known limit (D21): perpendicular bores that cannot meet within their drilled depth

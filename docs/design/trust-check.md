@@ -1678,6 +1678,14 @@ until steps B and C.
   their drilled depth (the r3 cube with the cross cut shortened to 9 mm: OCCT 9 faces, 18 edges) are refused.
   Every single pick on a selection of several edges is refused (D19), tested through `faces().edges()`, a
   second selector and `Solid.Edges()`; a selection of one edge is answered.
+- L1-10 (7 December 2026): `add()` extends the original stack and marks its order in place. On a
+  20 x 20 x 6 mm box, `edges(">Z").edges("|X")` selects the two top edges parallel to X. CadQuery 2.8.0
+  with OCP 7.9.3.1 gave three entries through a `vals()` reference taken before the add, whether the
+  argument was the selection Workplane or its list. Both parents of #57's main merge left that
+  reference at one entry. The twin now gives three through the same list and refuses indexing,
+  slicing and `pop()` through the retained reference under D19. Selecting the single +X edge gives
+  two entries, with the box still accessible as the first entry. A stack list the program replaced
+  with a plain list cannot carry the mark, so adding several unordered entries to it is refused.
 
 ## Appendix: raw probe output (copied before the probes were deleted)
 
