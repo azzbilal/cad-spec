@@ -220,3 +220,9 @@ State file of the integrator loop. Untracked; not part of any PR.
   normal refused, OCCT (0, 0, 1)) fixed in 582c74c; row 2 (P3, bores that cannot meet within depth refused,
   OCCT 9 / 18) known limit D21. D20: r2 row 3 and r3 row 1 refusals kept (autopilot, Bilal to review).
   Conflict with main unchanged (5 + 1 hunks); merge waits on Bilal.
+- 2026-12-07 Base merge on #57 (one-time exception to rule 6, authorized by Bilal): origin/main f77b138 merged
+  into loop/twin-edges-v2 as 6a81f21 per the #60 recipe (faces(): #60's side; r4 _parent_face kept; CHANGELOG
+  both). Local suite caught the #57 item() row (#60 mirrors item()): 66db82e. Codex on 6a81f21: P1 = same,
+  fixed 66db82e; P2 add() of a one-entry selection replaced the stack list (hunk 4 dropped #57's len > 1
+  guard): fixed 3491546. D20 and D21 approved by Bilal. Seen, for Bilal: add() of several unordered entries
+  still detaches an earlier vals() reference (both parents).
