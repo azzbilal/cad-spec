@@ -201,6 +201,18 @@ def test_program_list_positions() -> None:
         out = Path(tmp) / "cut.jsonl"
         check("--positions with a bad range refused before reading", bs.main(
             ["--programs", str(out), "--data", str(data), "--positions", "5-3"]) == 1 and not out.exists())
+        dest = Path(tmp) / "pub" / "programs.jsonl"
+        dest.parent.mkdir()
+        bs.publish("first\n", dest)
+        check("publish: the list appears whole", dest.read_bytes() == b"first\n", dest.read_bytes())
+        try:
+            bs.publish("second\n", dest)
+            check("publish (Codex r2): an existing list is never overwritten", False, "overwritten")
+        except FileExistsError:
+            pass
+        check("publish: the list kept, no staging file left", dest.read_bytes() == b"first\n"
+              and sorted(x.name for x in dest.parent.iterdir()) == ["programs.jsonl"],
+              sorted(x.name for x in dest.parent.iterdir()))
         real_list, calls = bs.program_list, []
         bs.program_list = lambda *a, **k: calls.append(k) or "{}\n"  # type: ignore[assignment]
         try:
