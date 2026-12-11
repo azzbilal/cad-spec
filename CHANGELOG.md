@@ -5,6 +5,17 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### BenchCAD measurement from position 3,988 (record amendment of 11 December; `scripts/`; no package or scorer change)
+- `docs/experiments/benchcad-replay-sample.md` gets a dated amendment, written before any program past
+  position 2,000 is read or run: the next measurement is positions 3,988 to 5,987 of the frozen order (2,000
+  programs, decision D36), one program at a time on main c9624c5 and image sha256:9dd1daae6740, flag rule
+  unchanged; positions 2,001 to 3,987 stay excluded and unread.
+- `benchcad_sample.py --programs ... --positions FIRST-LAST` writes only that part of the frozen order, after
+  the same order and shard checks; the meta line names the range and the population line maps list position
+  k to order position k + FIRST - 1. `benchcad_docker.py run --positions FIRST-LAST` passes it on, walks to
+  the end of the list with no stop on compared programs, and refuses a built list of another range.
+  `answer_replay.py` is unchanged, so the image built from c9624c5 holds the walk's code.
+
 ### Twin fillet of one radius, step C of chamfer and fillet (`scripts/`; no package or scorer change)
 - `cq_shim` now has `Workplane.fillet(radius)` on straight 90 degree edges between plane faces: the r x r
   square less the quarter of the SEGMENTS-gon about the arc's centre is removed (so the volume extrapolates
