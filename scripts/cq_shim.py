@@ -889,6 +889,32 @@ class Solid(Shape):
     def _fuse(self, *tools: Solid) -> Solid:
         return self._bool("fuse", list(tools))
 
+    def _chamfer(self, d: float, edges: list[SolidEdge]) -> Solid:
+        """Solid.chamfer(d, None, edges): BRepFilletAPI_MakeChamfer, no `_bool_op`, so nothing is logged (the
+        delivered volume and the next boolean's operand volumes carry it). The removals (`_chamfer_tools`) are cut
+        from the solid in one boolean."""
+        if not d > REFUSE_GAP:
+            raise NotSupported("a chamfer length at most 1e-6 mm (OCCT fails on a length of 0)")
+        if not d <= CHAMFER_REACH:
+            raise NotSupported("a chamfer length over 1e6 mm")
+        self._refuse_raw("chamfer")
+        if len(self.parts) != 1 or self.part_origins is not None:
+            raise NotSupported("a chamfer of a compound")
+        if any(e.owner is not self.origin for e in edges):
+            raise NotSupported("a chamfer of edges that are not the solid's own")
+        m3 = _mf()
+        m = self.parts[0]
+        if not max(abs(float(v)) for v in m.bounding_box()) <= CHAMFER_REACH:
+            raise NotSupported("a chamfer of a part with a coordinate over 1e6 mm")
+        if not m.get_tolerance() <= CHAMFER_TOLERANCE:
+            raise NotSupported("a chamfer of a solid whose boolean tolerance is over 2e-7 mm (a coordinate of it, or "
+                               "of a tool that built it, over 2e5 mm)")
+        tools = _chamfer_tools(m, edges, d)
+        r = m - (tools[0] if len(tools) == 1 else m3.Manifold.batch_boolean(tools, m3.OpType.Add))
+        if len(_weld_groups(r)) != 1:
+            raise NotSupported("a chamfer that splits the solid")
+        return Solid([r])
+
 
 def _compound(shapes: list[Any]) -> Solid:
     parts: list[Any] = []
@@ -1025,6 +1051,9 @@ def _topology(m: Any) -> tuple[list[Face], np.ndarray, np.ndarray, np.ndarray]:
     if not len(tv):
         return [], np.empty(0, dtype=np.int64), vp, tv
     fid = np.array(mesh.face_id, dtype=np.int64)
+    if any(_SURFACES.get(f, ("",))[0] == "cone" for f in set(fid.tolist())):
+        raise NotSupported("faces or edges of a solid with a chamfered rim (a cone face, which the twin does not "
+                           "model)")
     run_index = np.array(mesh.run_index, dtype=np.int64) // 3
     transforms = np.array(mesh.run_transform, dtype=np.float64)
     tri = vp[tv]
@@ -1208,6 +1237,8 @@ def _edges_of(m: Any) -> list[SolidEdge]:
                     raise NotSupported("a boundary between two plane faces that is not one straight segment")
                 edges.append(SolidEdge("LINE", (a + b) / 2, d, (fa, fb), _edge_key("LINE", (a + b) / 2, d,
                                                                                 float(np.linalg.norm(b - a)))))
+                edges[-1].ends = (a.copy(), b.copy())
+                edges[-1].normals = (a_face.surface[1], b_face.surface[1])
             elif {a_face.kind, b_face.kind} == {"plane", "cylinder"}:
                 pf, cf = (a_face, b_face) if a_face.kind == "plane" else (b_face, a_face)
                 axis, c, r = cf.surface[1:4]
@@ -1218,7 +1249,18 @@ def _edges_of(m: Any) -> list[SolidEdge]:
                 radial = np.linalg.norm(np.cross(pts - centre, axis), axis=1)
                 if float(np.abs(radial - r).max()) > PLANE_TOL:
                     raise NotSupported("a plane-cylinder boundary off the cylinder's circle")
-                edges.append(SolidEdge("CIRCLE", centre, axis, (fa, fb), _edge_key("CIRCLE", centre, axis, r)))
+                rim = SolidEdge("CIRCLE", centre, axis, (fa, fb), _edge_key("CIRCLE", centre, axis, r))
+                # For a chamfer (`_chamfer_tools`): the rim's mesh vertices, the plane's outward normal, the side of
+                # the cylinder its material is on (+1 inside, a boss; -1 outside, a bore).
+                # A concave rim is refused by the chamfer region check.
+                idx = np.flatnonzero(face_of == cf.index)
+                tri = vp[tv[idx]]
+                cen = tri.mean(axis=1)
+                rad = (cen - c) - np.outer((cen - c) @ axis, axis)
+                rim.rim, rim.plane_normal, rim.radius = pts.copy(), n, float(r)
+                rim.sigma = 1.0 if float(np.einsum("ij,ij->", np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]),
+                                                   rad)) > 0 else -1.0
+                edges.append(rim)
                 rims.setdefault(cf.index, []).append(centre)
             else:
                 raise NotSupported("an edge between two curved faces")
@@ -1236,6 +1278,7 @@ def _edges_of(m: Any) -> list[SolidEdge]:
         mid = (cs[0] + cs[1]) / 2 + r * seam
         edges.append(SolidEdge("LINE", mid, axis, (f.index, f.index),
                                _edge_key("LINE", mid, axis, float(np.linalg.norm(cs[0] - cs[1])))))
+        edges[-1].seam = True
     return edges
 
 
@@ -1245,6 +1288,183 @@ def _edge_key(kind: str, centre: np.ndarray, direction: np.ndarray, size: float)
     d = direction if direction[np.argmax(np.abs(direction))] > 0 else -direction
     return (kind, *(round(float(c), 9) + 0.0 for c in centre), *(round(float(c), 9) + 0.0 for c in d),
             round(size, 9) + 0.0)
+
+
+# --------------------------------------------------------------------------
+# Chamfer (step B of docs/design/twin-chamfer-fillet.md; trust-check 9.16)
+# --------------------------------------------------------------------------
+
+# Every check tool starts CHAMFER_GAP inside or outside the solid's faces, so it shares no plane with it (a shared
+# plane left 1e-16 mm rounding slivers on a turned part, probe_c1 dbg_c3.py), and no material may be missing from the
+# region nor present in an exterior tool: no allowance. An allowance grew with the tool and passed a 0.3 mm boss
+# beside a 2000 mm edge (exterior, Codex r2 row 1, probe_c2.py) and a 1e-3 mm pocket at the bevel line (region,
+# relative 1e-11, Codex r3 row 1, probe_c3.py), and the region's shared planes refused turned boxes OCCT answers
+# (Codex r3 row 2). 1e-7 mm: under the 4e-7 mm resolution floor (D8), 900 times the rounding at CHAMFER_REACH.
+CHAMFER_GAP = 1e-7
+# Largest chamfer length and part coordinate: beyond it rounding (1.1e-16 of a coordinate) nears CHAMFER_GAP and the
+# region volume S^2 L can overflow (d = 1e154 gave inf - inf, Codex r2 rows 1 and 3).
+CHAMFER_REACH = 1e6
+# Largest Manifold tolerance of the solid to chamfer. Manifold merges within it, 1e-12 of the largest coordinate of
+# any operand that built the solid (9.9e-7 mm at x = 989000; 9.5e-7 on a 20 mm part cut by a 1.9e6 mm slot), and
+# a 1.1e-6 mm chamfer then removed 1000 times its volume (Codex r4 row 1, probe_c4.py; right at 2.2 tolerances).
+# A fifth of the 1e-6 mm length floor (REFUSE_GAP), so every chamfer is at least five tolerances.
+CHAMFER_TOLERANCE = 2e-7
+# Shortest straight edge: OCCT 7.9.3 fails (StdFail_NotDone) at 1e-5 mm and is exact from 1.5e-5 (d = 1e-5 to 3);
+# the twin is 5e-7 relative low at 1.5e-5 and 2e-5 (Codex r2 row 2, probe_c2.py). Five times 2e-5.
+CHAMFER_EDGE = 1e-4
+# Narrowest strip two chamfers may leave on one face. OCCT 7.9.3 fails (StdFail_NotDone) at 1e-6 and 1e-5 mm and
+# is exact from 2e-5 mm (d = 0.1, 1, 3; blind check of loop/twin-chamfer, measure_b2.py): five times that.
+CHAMFER_STRIP = 1e-4
+CHAMFER_REFUSAL = ("a chamfer region that is not all material or meets another face (a concave edge or end, an "
+                   "end face not square to the edge, a face narrower than 2 d + 1e-4 + 1e-6 plus two facet depths, a "
+                   "nearby feature, an earlier chamfer)")
+
+
+def _swept(sections: list[np.ndarray], closed: bool, ids: list[int] | None = None) -> Any:
+    """A solid through cross sections: `sections[i]` is a (k, 3) polygon, corners in the same order in every
+    section; consecutive sections are joined by quads (two triangles each), side j tagged `ids[j]`; an open sweep
+    gets end caps tagged `ids[k]`. Orientation is set from the signed volume. Every vertex is an input point."""
+    m3 = _mf()
+    s_count, k = len(sections), len(sections[0])
+    vp = np.concatenate(sections).astype(np.float64)
+    tris, fid = [], []
+    for i in range(s_count if closed else s_count - 1):
+        j = (i + 1) % s_count
+        for c in range(k):
+            c2 = (c + 1) % k
+            a, b, cc, dd = i * k + c, j * k + c, j * k + c2, i * k + c2
+            tris += [(a, b, cc), (a, cc, dd)]
+            fid += [ids[c] if ids else 0] * 2
+    if not closed:
+        last = (s_count - 1) * k
+        for c in range(1, k - 1):
+            tris += [(0, c, c + 1), (last, last + c + 1, last + c)]
+            fid += [ids[k] if ids else 0] * 2
+    tv = np.array(tris, dtype=np.int64)
+    t = vp[tv] - vp.mean(axis=0)  # about the centroid: a slab 1e-6 thick at 1000 mm gets its sign (Codex r1)
+    if float(np.einsum("ij,ij->", t[:, 0], np.cross(t[:, 1], t[:, 2]))) < 0:
+        tv = tv[:, ::-1]
+    return m3.Manifold(m3.Mesh64(vp, tv.astype(np.uint64), face_id=np.array(fid, dtype=np.uint64)))
+
+
+def _line_sections(e: SolidEdge, corners: list[tuple[float, float]], reach: float) -> list[np.ndarray]:
+    """Two sections of a straight edge's tool, at -reach and L + reach along it: corner (s, t) is s below the first
+    face and t below the second (against their outward normals)."""
+    assert e.ends is not None
+    return _span_sections(e, corners, -reach, float(np.linalg.norm(e.ends[1] - e.ends[0])) + reach)
+
+
+def _span_sections(e: SolidEdge, corners: list[tuple[float, float]], t0: float, t1: float) -> list[np.ndarray]:
+    """Two sections of a straight edge's tool, at t0 and t1 along it from its first end (corners as
+    `_line_sections`)."""
+    assert e.ends is not None and e.normals is not None
+    a, b = e.ends
+    w = _unit(b - a)
+    n1, n2 = e.normals
+    return [np.array([p - s * n1 - t * n2 for s, t in corners]) for p in (a + t0 * w, a + t1 * w)]
+
+
+def _rim_sections(e: SolidEdge, corners: list[tuple[float, float]]) -> list[np.ndarray]:
+    """One section per rim vertex, in angle order: corner (q, z) lies q outward from the material across the
+    cylinder (sigma) and z above the plane, on the vertex's own radial line, so every section is the rim's
+    n-gon scaled about the axis (the tool's faces are planar, the n-gon of a cone)."""
+    assert e.rim is not None
+    n, c = e.plane_normal, e.centre
+    rel = e.rim - c
+    rel = rel - np.outer(rel @ n, n)
+    x0 = _unit(rel[0])
+    order = np.argsort(np.arctan2(rel @ np.cross(n, x0), rel @ x0))
+    out = []
+    for i in order:
+        radius = float(np.linalg.norm(rel[i]))
+        u = rel[i] / radius
+        out.append(np.array([c + (radius + e.sigma * q) * u + z * n for q, z in corners]))
+    return out
+
+
+def _chamfer_tools(m: Any, edges: list[SolidEdge], d: float) -> list[Any]:
+    """The removal of each edge for a chamfer of length d, after the checks that make it OCCT's chamfer.
+
+    A straight edge between two plane faces at 90 degrees removes the triangular prism of legs d (s + t < d); a
+    rim (a plane meeting a cylinder across its axis, convex) removes the ring of that section about the axis, built
+    on the rim's own n-gon. Where two chamfered edges meet at a box corner the removals overlap, and their union is
+    OCCT's mitre (measured 4 December 2026, 1.7e-16 relative); three at one corner are refused (OCCT adds a corner
+    triangle). Each tool reaches `band` beyond the solid's faces so no face of it is coplanar with one of the solid.
+
+    The check, per edge, on the solid before any removal (g = CHAMFER_GAP): the region, the square s, t in
+    [g, S], S = 2 d + CHAMFER_STRIP + band, from g to L - g along the edge (a ring of that section for a rim, its
+    far side circumscribing the circle of radius r + S for a bore), must be all material, and the exterior tools,
+    slabs from g to `band` off the far side of both faces and past both ends (rings across the cylinder and above
+    the plane for a rim), must hold none; no allowance either way. That refuses a concave edge or end, an end face
+    not square to the edge, an adjacent face narrower than S (d not below half its width, so removals of two edges
+    of one face never meet), a hole, pocket or step within S of the edge, and an edge on an earlier chamfer's
+    mitre. `band` is two facet depths plus REFUSE_GAP: an inscribed facet hides a true intrusion up to one depth
+    (P27, refused rather than folded into a slack)."""
+    band = 2.0 * _facet_depth() + REFUSE_GAP
+    g = CHAMFER_GAP
+    big = d + band
+    cut_line = [(-band, -band), (big, -band), (-band, big)]
+    side = 2.0 * d + CHAMFER_STRIP + band
+    square = [(g, g), (side, g), (side, side), (g, side)]
+    banded = [(-band, -band), (side, -band), (side, side), (-band, side)]
+    beside = [[(-band, -band), (-g, -band), (-g, side), (-band, side)],
+              [(0.0, -band), (side, -band), (side, -g), (0.0, -g)]]
+    tools = []
+    for e in edges:
+        if e.ends is not None and e.normals is not None:
+            if abs(float(e.normals[0] @ e.normals[1])) > 1e-12:
+                raise NotSupported("a chamfer edge whose faces do not meet at 90 degrees")
+            length = float(np.linalg.norm(e.ends[1] - e.ends[0]))
+            if not length >= CHAMFER_EDGE:
+                raise NotSupported("a chamfer edge shorter than 1e-4 mm (OCCT fails at 1e-5 mm)")
+            region = _swept(_span_sections(e, square, g, length - g), closed=False)
+            outside = [_swept(_span_sections(e, c, 0.0, length), closed=False) for c in beside]
+            outside += [_swept(_span_sections(e, banded, t0, t1), closed=False)
+                        for t0, t1 in ((-band, -g), (length + g, length + band))]
+            n1, n2 = e.normals
+            a = e.ends[0]
+            ids = [_new_face_id(("plane", n2, a + band * n2)),
+                   _new_face_id(("plane", _unit(n1 + n2), a - d * n1)),
+                   _new_face_id(("plane", n1, a + band * n1)),
+                   _new_face_id(("plane", _unit(e.ends[1] - a), e.ends[1]))]
+            tool = _swept(_line_sections(e, cut_line, band), closed=False, ids=ids)
+        elif e.rim is not None:
+            if len(e.rim) != SEGMENTS:
+                raise NotSupported("a rim that is not one meshed circle")
+            if e.sigma > 0 and e.radius - side - band <= 0:
+                raise NotSupported(CHAMFER_REFUSAL)
+            # The far side of the region, at radius r + far (a bore) or r - far (a boss). A bore's polygon must
+            # reach the circle r + side between its vertices: (r + far) cos(pi / n) >= r + side (Codex r1 row 2).
+            far = (e.radius + side) / math.cos(math.pi / len(e.rim)) - e.radius if e.sigma < 0 else side
+            # Toward a bore's axis the padding is at most r / 2: `band` comes from the largest circle of the run
+            # and could fold the rings through the axis (Codex r4 row 3). Any q > 0 clears the rim's own n-gon.
+            pad = min(band, e.radius / 2.0) if e.sigma < 0 else band
+            if not pad > g:
+                raise NotSupported(CHAMFER_REFUSAL)
+            region = _swept(_rim_sections(e, [(-g, -g), (-far, -g), (-far, -side), (-g, -side)]), closed=True)
+            outside = [_swept(_rim_sections(e, [(g, -side), (pad, -side), (pad, band), (g, band)]), closed=True),
+                       _swept(_rim_sections(e, [(-far, g), (0.0, g), (0.0, band), (-far, band)]), closed=True)]
+            cone = _new_face_id(("cone",))
+            # The bevel line q + z = -d through (-big, band) and (pad, -d - pad), as before with pad = band.
+            tool = _swept(_rim_sections(e, [(pad, band), (-big, band), (pad, -d - pad)]), closed=True,
+                          ids=[cone] * 3)
+            _MAX_R[0] = max(_MAX_R[0], e.radius + d)  # the cone's n-gon spans radii r to r + d
+        elif e.seam:
+            raise NotSupported("a chamfer of a cylinder's seam (not measured)")
+        else:
+            raise NotSupported("a chamfer of this edge")
+        # Missing material in the region, then any material in an exterior tool, each on its own (Codex r1 row 1: one
+        # volume let the two cancel). Written to refuse unless the bound holds, so a NaN refuses (Codex r2 row 3).
+        if not (region - m).volume() <= 0.0:
+            raise NotSupported(CHAMFER_REFUSAL)
+        if not all((m ^ t).volume() <= 0.0 for t in outside):
+            raise NotSupported(CHAMFER_REFUSAL)
+        tools.append(tool)
+    ends = [p for e in edges if e.ends is not None for p in e.ends]
+    for p in ends:
+        if sum(bool(np.linalg.norm(p - q) <= 1e-9) for q in ends) >= 3:
+            raise NotSupported("a corner where three chamfered edges meet (OCCT adds a corner triangle)")
+    return tools
 
 
 class Wire(Shape):
@@ -1317,6 +1537,15 @@ class SolidEdge(Shape):
                  key: Any) -> None:
         self.kind, self.centre, self.direction, self.faces, self.key = kind, centre, direction, faces, key
         self.owner: object = None  # the Solid.origin of the shape it came from
+        # Chamfer data (`_edges_of`): a plane-plane segment's ends and its faces' outward normals; a rim's mesh
+        # vertices, plane normal, radius and material side; a seam's flag.
+        self.ends: tuple[np.ndarray, np.ndarray] | None = None
+        self.normals: tuple[np.ndarray, np.ndarray] | None = None
+        self.rim: np.ndarray | None = None
+        self.plane_normal = np.zeros(3)
+        self.radius = 0.0
+        self.sigma = 0.0
+        self.seam = False
 
     def ShapeType(self) -> str:  # noqa: N802
         return "Edge"
@@ -2062,6 +2291,22 @@ class Workplane:
         _refuse_close(groups, "cutThruAll result")
         return self.newObject([Solid([r] if len(groups) <= 1 else [_joined(g) for g in groups],
                                      ordered=len(groups) <= 1)])
+
+    def chamfer(self, length: float, length2: Any = None) -> Workplane:
+        """CadQuery 2.8's chamfer: the edges on the stack (`edges()`), of the solid findSolid gives, one length;
+        the result is not cleaned (as CadQuery), and OCCT's chamfer leaves no faces to unify (measured: 10 faces
+        and 20 edges after the >Z loop of a box, 7 December 2026)."""
+        if length2 is not None:
+            raise NotSupported("a chamfer with two lengths")
+        if isinstance(length, bool) or not isinstance(length, (int, float)):
+            raise NotSupported("a chamfer length that is not a number")
+        solid = self.findSolid()
+        edges = self.edges().vals()
+        if len(edges) < 1:
+            raise ValueError("Chamfer requires that edges be selected")
+        if not -CHAMFER_REACH <= length <= CHAMFER_REACH:  # before float(): 10 ** 400 overflows it (Codex r3 row 3)
+            raise NotSupported("a chamfer length over 1e6 mm")
+        return self.newObject([solid._chamfer(float(length), edges)])
 
     def hole(self, diameter: float, depth: Any = None, clean: bool = True) -> Workplane:
         if clean is not True:

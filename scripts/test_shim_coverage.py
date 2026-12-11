@@ -64,7 +64,14 @@ def test_classify() -> None:
     tier, why = s.classify(PLANAR, api)
     check("planar selectors", tier == "planar selectors" and set(why) == {"faces", "vertices", "hole"}, why)
     check("fillet refused", s.classify(FILLET, api) == ("refused", ["fillet"]), s.classify(FILLET, api))
-    check("chamfer refused", s.classify(CHAMFER, api)[0] == "refused" and "chamfer" in s.classify(CHAMFER, api)[1])
+    # Twin step B: a chamfer of one length (one positional argument, no keyword) is in the planar tier; a second
+    # length, a keyword or **kwargs keep it refused.
+    check("chamfer of one length is planar", s.classify(CHAMFER, api) == ("planar selectors", ["chamfer", "faces"]),
+          s.classify(CHAMFER, api))
+    for extra in ("0.5, 0.2", "length=0.5", "0.5, length2=0.2", "*args", "**kw"):
+        code = CHAMFER.replace("chamfer(0.5)", f"chamfer({extra})")
+        want = ("refused", ["chamfer with two lengths or a keyword"])
+        check(f"chamfer({extra}) refused", s.classify(code, api) == want, s.classify(code, api))
     check("selector object refused (the selector call and the selection)",
           s.classify(SELECTOR_OBJECT, api) == ("refused", ["NearestToPointSelector", "faces with a non-axis selector"]),
           s.classify(SELECTOR_OBJECT, api))

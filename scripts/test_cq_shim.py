@@ -171,9 +171,9 @@ def test_refusals() -> None:
     check("a refusal is recorded even if caught by a bare except", bool(cq.REFUSED), cq.REFUSED)
 
 
-def refused(code: str, what: str, case: str = "") -> None:
+def refused(code: str, what: str, case: str = "", n: int = N) -> None:
     try:
-        run(code)
+        run(code, n)
         check(f"refused: {what} {case}", False, "no refusal")
     except cq.NotSupported as exc:
         check(f"refusal names the reason: {what} {case}", what in str(exc), str(exc))
@@ -1042,6 +1042,285 @@ def test_r3_codex_rows() -> None:
     refused("s = " + raw + "; cq.Workplane().add(s).union(); result = s.Faces()", "without clean()", "input stays raw")
 
 
+def k_n(n: int = N) -> float:
+    """Area of the inscribed n-gon of unit circumradius: A_n(r) = k_n r^2 (k_n tends to pi)."""
+    return 0.5 * n * math.sin(2 * math.pi / n)
+
+
+def test_chamfer() -> None:
+    """Step B of docs/design/twin-chamfer-fillet.md: chamfer of one length d. Truth by hand (P31): one 90 degree
+    edge of length L removes L d^2 / 2; the >Z loop of the 20 x 12 x 6 box removes 32 d^2 - (4/3) d^3 (mitre
+    corners, the union of the two edge removals, measured equal to OCCT on 4 December 2026); at level n a bore
+    mouth of radius r removes k_n (r d^2 + d^3 / 3) and a boss rim k_n (r d^2 - d^3 / 3), the integral over the
+    depth z of the n-gon annulus between radius r and r +/- (d - z) (pi in place of k_n in OCCT, measured 4 and 7
+    December 2026). Faces and edges after the >Z chamfer: 10 and 20 (by hand, OCCT the same)."""
+    box = 'cq.Workplane("XY").box(20, 12, 6)'
+    for d in (0.5, 1.0, 2.0):
+        res, log = run(f"result = {box}.edges('>Z').chamfer({d})")
+        want = 1440 - (32 * d * d - 4 / 3 * d ** 3)
+        check(f"chamfer >Z loop d={d}", close(volume(res), want, 1e-12), (volume(res), want))
+        check(f"chamfer d={d}: no logged call (OCCT's chamfer is no _bool_op)", log == [], log)
+    res, _ = run(f"result = {box}.edges('>Z').chamfer(1)")
+    got = (res.faces().size(), res.edges().size())
+    check("chamfer >Z: 10 faces and 20 edges", got == (10, 20), got)
+    res, _ = run(f"result = {box}.faces('>Z').chamfer(1)")
+    check("faces('>Z').chamfer takes the face's four edges", close(volume(res), 1440 - (32 - 4 / 3), 1e-12),
+          volume(res))
+    res, _ = run(f"result = {box}.edges('|X').chamfer(1)")
+    check("four parallel edges, no shared vertex: 4 x 20 x 1 / 2", close(volume(res), 1400.0, 1e-12), volume(res))
+    res, _ = run('result = cq.Workplane("XY").transformed(rotate=(0, 0, 30)).box(20, 12, 6).edges(">Z").chamfer(1)')
+    check("a box turned 30 degrees about Z", close(volume(res), 1440 - (32 - 4 / 3), 1e-12), volume(res))
+    # Chains: a second chamfer with no vertex on the first one's faces is answered; one whose edges end on the
+    # mitre corners (the |Z edges after the >Z loop) is refused.
+    res, _ = run(f"result = {box}.edges('>Z').chamfer(1).edges('<Z').chamfer(1)")
+    check("top loop then bottom loop", close(volume(res), 1440 - 2 * (32 - 4 / 3), 1e-12), volume(res))
+    refused(f"result = {box}.edges('>Z').chamfer(1).edges('|Z').chamfer(0.5)", "chamfer region", "chain")
+    # Face width: on a plain box (no circle, facet depth 0) the limit is h = 2 d + 1e-4 + 1e-6 for the four |X
+    # edges of a 12 x h section (OCCT fails on a strip of 1e-5 mm, exact from 2e-5 mm and at both answered rows,
+    # measure_b2.py): at the limit and above it answered, below it refused.
+    d = 1.0
+    for delta, ok in ((0.0, True), (1e-6, True), (-0.5e-6, False)):
+        h = 2 * d + 1e-4 + 1e-6 + delta
+        code = f"result = cq.Workplane('XY').box(20, 12, {h!r}).edges('|X').chamfer({d})"
+        if ok:
+            res, _ = run(code)
+            want = 20 * 12 * h - 4 * 20 * d * d / 2
+            check(f"face width h = 2d + 1e-4 + 1e-6 {delta:+g}", close(volume(res), want, 1e-12), (volume(res), want))
+        else:
+            refused(code, "chamfer region", f"face width h = 2d + 1e-4 + 1e-6 {delta:+g}")
+    # Dihedral angle: a rectangle answered, the same with one side turned 1e-9 rad refused.
+    for tilt, ok in ((0.0, True), (1e-8, False)):
+        code = (f"result = cq.Workplane('XY').polyline([(0, 0), (10, 0), ({10 + tilt!r}, 10), (0, 10)]).close()"
+                ".extrude(6).edges('|Z').chamfer(1)")
+        if ok:
+            res, _ = run(code)
+            check("rectangle prism |Z chamfer: 600 - 4 x 6 / 2", close(volume(res), 588.0, 1e-12), volume(res))
+        else:
+            refused(code, "90 degrees", "dihedral 90 + 1e-9 rad")
+    refused(f"result = {box}.edges().chamfer(1)", "three chamfered edges", "every edge")
+    refused(f"result = {box}.edges('>Z or |Z').chamfer(1)", "three chamfered edges", "loop and verticals")
+    refused("result = cq.Workplane('XY').polyline([(0, 0), (20, 0), (20, 6), (8, 6), (8, 12), (0, 12)]).close()"
+            ".extrude(6).edges('|Z').chamfer(1)", "chamfer region", "concave edge of an L")
+    refused(f"result = {box}.edges('>Z').chamfer(1, 2)", "two lengths")
+    # Edges of another solid on the stack (OCCT: Standard_NoSuchObject; blind check F2).
+    refused(f"a = {box}; b = {box}; result = b.newObject(a.edges('>Z').vals()).chamfer(1)", "not the solid's own")
+    refused(f"result = {box}.edges('>Z').chamfer(0)", "length")
+    try:
+        run(f"result = {box}.faces('>Z').edges('|Z').chamfer(1)")
+        check("empty edge selection raises ValueError", False, "no error")
+    except ValueError as exc:
+        check("empty edge selection: CadQuery's message", "requires that edges be selected" in str(exc), str(exc))
+    # Circles. Bore mouth: the box with a d4 through hole, edges(">Z") = the four top lines and the mouth.
+    holed = f"{box}.faces('>Z').workplane().hole(4)"
+    for d in (0.5, 1.0):
+        for n in (64, 256):
+            res, _ = run(f"result = {holed}.edges('>Z').chamfer({d})", n)
+            want = 1440 - 6 * k_n(n) * 4 - (32 * d * d - 4 / 3 * d ** 3) - k_n(n) * (2 * d * d + d ** 3 / 3)
+            check(f"bore mouth chamfer d={d} n={n}", close(volume(res), want, 1e-12), (volume(res), want))
+    for n in (64, 256):
+        res, _ = run("result = cq.Workplane().cylinder(8, 5).edges('>Z').chamfer(1)", n)
+        want = k_n(n) * 25 * 8 - k_n(n) * (5 - 1 / 3)
+        check(f"boss rim chamfer n={n}", close(volume(res), want, 1e-12), (volume(res), want))
+    refused("result = cq.Workplane().cylinder(8, 5).edges('>Z').chamfer(1).faces()", "cone")
+    refused("result = cq.Workplane().cylinder(8, 5).edges('|Z').chamfer(1)", "seam")
+    # A concave rim: the foot of a boss on the box (the boss wall stands above the box's top face).
+    refused("w = cq.Workplane().box(20, 12, 6).faces('>Z').workplane().circle(2).extrude(3)\n"
+            "foot = [e for e in w.edges().vals()\n"
+            "        if e.geomType() == 'CIRCLE' and abs(e.Center().toTuple()[2] - 3) < 1e-9]\n"
+            "result = w.newObject(foot).chamfer(0.5)", "chamfer region", "boss foot")
+    refused("result = cq.Workplane().cylinder(8, 5).edges('>Z').chamfer(2.5)", "chamfer region", "boss d = r / 2")
+    # A hole near the edge: a d2 hole centred 1.5 from the right face comes within 0.5 of it. d = 0.5
+    # needs 2d + band = 1 + band of material from the edge: the hole is in the way (refused); d = 0.2 is clear.
+    near = f"{box}.faces('>Z').workplane().center(8.5, 0).hole(2)"
+    refused(f"result = {near}.edges('>Z').chamfer(0.5)", "chamfer region", "hole within 2d of the edge")
+    res, _ = run(f"result = {near}.edges('>Z').chamfer(0.2)")
+    d = 0.2
+    want = 1440 - 6 * k_n() - (32 * d * d - 4 / 3 * d ** 3) - k_n() * (d * d + d ** 3 / 3)
+    check("hole clear of the edge chamfer, both chamfered", close(volume(res), want, 1e-12), (volume(res), want))
+
+
+def test_chamfer_codex_r1() -> None:
+    """Codex r1 on PR #61, each case measured in OCCT first (probe_c1.py, probe_c1b.py, 7 December 2026)."""
+    # Row 1: missing material at one end and excess at the other cancelled in one volume. The trapezoid
+    # (0, 0), (3, 0), (6, 3), (3h, 3): OCCT 38.83332 and 7 faces, the twin answered 38.99999.
+    s_ = 2.000101
+    h = (2e-6 * s_ - 1e-12) / s_ ** 2
+    trap = "result = cq.Workplane().polyline([(0, 0), ({}, 0), ({}, 3), ({!r}, 3)]).close().extrude(3)"
+    for n in (64, 256, 1024):
+        refused(trap.format(3, 6, 3 * h) + ".faces('>Z').edges('<Y').chamfer(1)", "chamfer region",
+                f"r1 row 1: ends that cancel, n={n}", n)
+    # Ends not square to the edge, at the scales where a volume slack would hide them (OCCT answers both with
+    # another shape: 17013.33 and 40.5 mm3, 7 faces).
+    refused(trap.format(2000, 2003, 0) + ".faces('>Z').edges('<Y').chamfer(1)", "chamfer region",
+            "45 degree end on a 2000 mm edge")
+    refused(trap.format(3, 6, 0) + ".faces('>Z').edges('<Y').chamfer(1e-5)", "chamfer region",
+            "45 degree end, d = 1e-5")
+    # The same far from the origin: only the end slab (1e-6 mm thick at 1000 mm) sees the excess, so it must be
+    # built the right way out (orientation about the centroid, not the origin).
+    for d in (1e-5, 0.1):
+        refused(trap.format(3, 6, 0) + f".translate((1000, 1000, 1000)).faces('>Z').edges('<Y').chamfer({d})",
+                "chamfer region", f"45 degree end at (1000, 1000, 1000), d = {d}")
+    # Row 2: two d4 bores 44 apart on a line pi / 1024 off X, d = 20: the cones touch (OCCT StdFail_NotDone);
+    # the check ring's polygon must reach the circle r + 2 d + 1e-4 between its vertices. 44.01 apart: answered,
+    # 220 x 140 x 60 less two bores of depth 60 less the >Z loop (perimeter 720) less two bore mouths.
+    a = math.pi / 1024
+    plate = ("result = cq.Workplane().box(220, 140, 60).faces('>Z').workplane()"
+             ".pushPoints([({0!r}, {1!r}), ({2!r}, {3!r})]).hole(4).edges('>Z').chamfer(20)")
+    for sep, n in ((44.0, 64), (44.0, 256), (44.0, 1024), (44.0 + 1e-5, 256)):
+        c, s = math.cos(a) * sep / 2, math.sin(a) * sep / 2
+        refused(plate.format(-c, -s, c, s), "chamfer region", f"r1 row 2: bore cones {sep} apart, n={n}", n)
+    c, s = math.cos(a) * 44.01 / 2, math.sin(a) * 44.01 / 2
+    res, _ = run(plate.format(-c, -s, c, s))
+    d = 20.0
+    want = 220 * 140 * 60 - 2 * k_n() * 4 * 60 - (360 * d * d - 4 / 3 * d ** 3) - 2 * k_n() * (2 * d * d + d ** 3 / 3)
+    check("r1 row 2: bores 44.01 apart answered", close(volume(res), want, 1e-12), (volume(res), want))
+    # Row 3: small chamfers and parts far from the origin were refused by an artefact of the check (a slab
+    # S^2 band dropped where the check crossed an end face). OCCT agrees with the hand value on each.
+    for d in (1e-5, 3e-5):
+        res, _ = run(f"result = cq.Workplane().box(20, 12, 6).edges('>Z').chamfer({d!r})")
+        want = 1440 - (32 * d * d - 4 / 3 * d ** 3)
+        check(f"r1 row 3: box >Z chamfer d={d}", close(volume(res), want, 1e-12), (volume(res), want))
+    d = 0.1
+    res, _ = run("result = cq.Workplane().box(220, 140, 60).translate((1000, 1000, 1000)).edges('>Z').chamfer(0.1)")
+    want = 220 * 140 * 60 - (360 * d * d - 4 / 3 * d ** 3)
+    check("r1 row 3: 220 box at (1000, 1000, 1000), d = 0.1", close(volume(res), want, 1e-12), (volume(res), want))
+
+
+def test_chamfer_codex_r2() -> None:
+    """Codex r2 on PR #61, each case measured in OCCT first (probe_c2.py, 7 December 2026)."""
+    # Row 1: a mean-thickness allowance over a whole exterior slab grows with the slab's area, so a small
+    # obstruction on a long edge passed. A 0.3 x 0.6 x 1.15 boss on the +Y face of a 2000 mm box, reaching from
+    # inside the chamfer (z 2.65) to below it (z 1.5): OCCT StdFail_NotDone, the twin answered 141989.437.
+    for a in (0.3, 0.05):
+        refused(f"boss = cq.Workplane().box({a}, {2 * a}, 1.15).translate((0, 6, 2.075)); "
+                "result = cq.Workplane().box(2000, 12, 6).union(boss).edges('>Z').chamfer(1)",
+                "chamfer region", f"r2 row 1: {a} mm boss beside a 2000 mm edge")
+    # The 45 degree end of r1 row 1 far from the origin: OCCT 38.8333 at every offset, the twin answered 38.99999
+    # at 6e6. Refused by the check at 1.5e5 (9e5 until Codex r4 row 1, now refused first by the tolerance bound),
+    # by the coordinate cap past 1e6 mm.
+    trap = ("result = cq.Workplane().polyline([({0}, 0), ({0} + 3, 0), ({0} + 6, 3), ({0}, 3)]).close().extrude(3)"
+            ".faces('>Z').edges('<Y').chamfer(1)")
+    refused(trap.format(1.5e5), "chamfer region", "r2 row 1: 45 degree end at x = 1.5e5")
+    refused(trap.format(9e5), "boolean tolerance", "r2 row 1: 45 degree end at x = 9e5")
+    refused(trap.format(6e6), "over 1e6", "r2 row 1: 45 degree end at x = 6e6")
+    refused("result = cq.Workplane().box(20, 12, 6).translate((2e6, 0, 0)).edges('>Z').chamfer(1)", "over 1e6",
+            "box at x = 2e6")
+    res, _ = run("result = cq.Workplane().box(20, 12, 6).translate((1e5, 0, 0)).edges('>Z').chamfer(1)")
+    want = 1440 - (32 - 4 / 3)  # four prisms of d^2 / 2 less four corner pyramids of d^3 / 3
+    check("box at x = 1e5 answered", close(volume(res), want, 1e-12), (volume(res), want))
+    # Row 2: a straight edge too short for OCCT. box(20, 12, h).edges('|Z').chamfer(d): OCCT fails at h = 1e-5,
+    # is exact from 1.5e-5 (d = 1e-5 to 3); the twin is off by 5e-7 relative at 1.5e-5 and 2e-5. Refused below
+    # 1e-4 mm; at and above it the hand value 240 h - 4 (d^2 / 2) h.
+    for h in (1e-5, 2e-5, 9e-5):
+        refused(f"result = cq.Workplane().box(20, 12, {h!r}).edges('|Z').chamfer(1)", "shorter than",
+                f"r2 row 2: |Z edges of length {h}")
+    for h in (1e-4, 1.1e-4):
+        res, _ = run(f"result = cq.Workplane().box(20, 12, {h!r}).edges('|Z').chamfer(1)")
+        want = 238 * h
+        check(f"r2 row 2: |Z edges of length {h} answered", close(volume(res), want, 1e-12), (volume(res), want))
+    # Row 3: an extreme length overflowed the region volume to inf and inf > inf passed (OCCT StdFail_NotDone).
+    for d in ("1e154", "1e400", "1e400 - 1e400", "1e6 + 1"):
+        refused(f"result = cq.Workplane().box(20, 12, 6).edges('>Z').chamfer({d})", "chamfer length",
+                f"r2 row 3: d = {d}")
+
+
+def test_chamfer_codex_r3() -> None:
+    """Codex r3 on PR #61, each case measured in OCCT first (probe_c3.py, 7 December 2026)."""
+    # Row 1: a relative allowance on the region's missing material passed a 1e-3 mm pocket at the bevel line of a
+    # 1 mm chamfer (it removes 5e-10 mm3, the allowance was 8e-10): OCCT StdFail_NotDone, the twin answered.
+    pocket = ("p = cq.Workplane().box({0}, {1}, {2}).translate((0, {3}, {4})); "
+              "result = cq.Workplane().box(20, 12, 6).cut(p).faces('>Z').edges('>Y').chamfer(1)")
+    a = 1e-3
+    for n in (64, 256, 1024):
+        refused(pocket.format(a, a, a / 2, 5.0, 3.0 - a / 4), "chamfer region", f"r3 row 1: top face pocket, n={n}",
+                n)
+        refused(pocket.format(a, a / 2, a, 6.0 - a / 4, 2.0), "chamfer region", f"r3 row 1: side face pocket, n={n}",
+                n)
+    # Past the region (y 3.5, S = 2.0001 from the edge at y 6): answered, OCCT 1429.9999999995 = 1430 - a^3 / 2.
+    res, _ = run(pocket.format(a, a, a / 2, 3.5, 3.0 - a / 4))
+    check("r3 row 1: pocket past the region answered", close(volume(res), 1430 - a ** 3 / 2, 1e-12), volume(res))
+    # A pocket in a bore wall at the bevel line breaks the cylinder face, refused before the chamfer check (OCCT
+    # StdFail_NotDone too, for a = 1e-3 to 1e-2).
+    refused("p = cq.Workplane().box(0.0025, 0.001, 0.001).translate((4.99925, 0, 4)); "
+            "result = cq.Workplane().box(40, 40, 10).faces('>Z').workplane().hole(10).cut(p).edges('>Z').chamfer(1)",
+            "full circle", "r3 row 1: bore wall pocket")
+    # The rim region sees a channel the old allowance hid: 3e-5 x 3e-5 mm from the bottom face to z 3.5 at r 6.9,
+    # inside S of the d10 bore mouth (chamfer 1) but clear of the cone; 299ac3d answered it. OCCT answers it too
+    # (15119.18000910909): refused all the same, a known limit (D24).
+    refused("p = cq.Workplane().box(3e-5, 3e-5, 8.5).translate((6.9, 0, -0.75)); "
+            "result = cq.Workplane().box(40, 40, 10).faces('>Z').workplane().hole(10).cut(p).edges('>Z').chamfer(1)",
+            "chamfer region", "r3 row 1: channel inside the rim region")
+    # Row 2: turned boxes were refused where OCCT answers: the region shared the solid's planes and its rounding
+    # slivers passed the allowance. Hand value: four prisms of d^2 / 2 less four corner pyramids of d^3 / 3
+    # (1e-11 relative at 1e5 mm, where coordinates round at 1.5e-11 mm and OCCT itself is 2e-12 off).
+    turned = ("result = cq.Workplane().transformed(rotate=(0, 0, {})).box(20, 12, 6).translate({})"
+              ".edges('>Z').chamfer({})")
+    for theta, off, d, tol in ((30, (0, 0, 0), 1e-5, 1e-12), (45, (0, 0, 0), 1e-5, 1e-12),
+                               (45, (1000, 1000, 1000), 0.01, 1e-12), (30, (1e5, 1e5, 1e5), 0.01, 1e-11),
+                               (45, (1e5, 1e5, 1e5), 0.01, 1e-11)):
+        want = 1440 - (32 * d * d - 4 / 3 * d ** 3)
+        try:
+            got = volume(run(turned.format(theta, off, d))[0])
+        except cq.NotSupported as exc:
+            got = str(exc)[:40]
+        check(f"r3 row 2: box turned {theta} at {off}, d = {d}", isinstance(got, float) and close(got, want, tol),
+              (got, want))
+    # Row 3: an integer too large for a float raised OverflowError before the 1e6 mm cap.
+    for d in ("10 ** 400", "-(10 ** 400)"):
+        refused(f"result = cq.Workplane().box(20, 12, 6).edges('>Z').chamfer({d})", "chamfer length",
+                f"r3 row 3: d = {d}")
+
+
+def test_chamfer_codex_r4() -> None:
+    """Codex r4 on PR #61, each case measured in OCCT first (probe_c4.py, 7 December 2026)."""
+    # Row 1: Manifold merges within its tolerance, 1e-12 of the largest coordinate of any operand that built the
+    # solid (9.9e-7 mm at x = 989000). A 1.1e-6 mm chamfer then removed 1000 times its volume: 0.19999514636 where
+    # OCCT and the hand value 0.01^2 x 2000 - 4 x d^2 / 2 x 2000 give 0.19999999516. Refused, also on a 20 mm part
+    # that only a 1.9e6 mm slot cutter made far (tolerance 9.5e-7, 1359.99996615 where OCCT has 1359.99999999999).
+    far = "result = cq.Workplane().box(2000, 0.01, 0.01).translate(({}, 0, 0)).edges('|X').chamfer({})"
+    for n in (64, 256, 1024):
+        refused(far.format(989000.0, 1.1e-6), "boolean tolerance", f"r4 row 1: x = 989000, n={n}", n)
+    slot = ("s = cq.Workplane().box({}, 4, 1).translate((0, -4, -2.5)); "
+            "result = cq.Workplane().box(20, 12, 6).cut(s).faces('>Z').edges('>Y').chamfer(1.1e-6)")
+    refused(slot.format(1.9e6), "boolean tolerance", "r4 row 1: part cut by a 1.9e6 mm slot")
+    # Below the bound (tolerance 1e-7 at x = 1e5, 5e-8 for a 1e5 mm slot): answered on the hand value.
+    d = 1.1e-6
+    got = volume(run(far.format(1e5, d))[0])
+    check("r4 row 1: x = 1e5 answered", close(got, 0.01 ** 2 * 2000 - 4 * d * d / 2 * 2000, 1e-12), got)
+    got = volume(run(slot.format(1e5))[0])
+    check("r4 row 1: 1e5 mm slot answered", close(got, 1440 - 80 - d * d / 2 * 20, 1e-12), got)
+    # The bound on both sides: largest coordinate 1.99e5 (tolerance 1.99e-7) answered, 2.01e5 refused
+    # (probe_c4_edge.py: OCCT agrees on the hand value at 1.89e5 and 1.99e5 for d = 1.1e-6 to 1e-3).
+    got = volume(run(far.format(1.98e5, d))[0])
+    check("r4 row 1: largest coordinate 1.99e5 answered", close(got, 0.01 ** 2 * 2000 - 4 * d * d / 2 * 2000, 1e-12),
+          got)
+    refused(far.format(2.0e5, d), "boolean tolerance", "r4 row 1: largest coordinate 2.01e5")
+    # Row 2, known limit (D25): on a cylinder r10, hole(2) then edges('>Z').chamfer(0.2) is answered at n = 256
+    # and 512 on the n-gon hand value (boss ring d^2 (R - d/3), bore ring d^2 (r + d/3)) and refused at 1024,
+    # where the drill cap survives (5 faces, the bore rim's normal -Z; probe_c4_normal.py). OCCT answers.
+    drill = "result = cq.Workplane().cylinder(10, 10).faces('>Z').workplane().hole(2).edges('>Z').chamfer(0.2)"
+    for n in (256, 512):
+        want = 10 * (area_n(10, n) - area_n(1, n)) - 0.04 * ((10 - 0.2 / 3) + (1 + 0.2 / 3)) * area_n(1, n)
+        got = volume(run(drill, n)[0])
+        check(f"r4 row 2: drill chamfer answered at n={n}", close(got, want, 1e-12), (got, want))
+    refused(drill, "chamfer region", "r4 row 2: drill chamfer at n=1024 (known limit D25)", 1024)
+    # Row 3: a bore's cutter and inner exterior ring reached `band` toward the axis; a 2000 mm cylinder meshed
+    # first makes band 0.301 at n = 256, past the axis of a d0.2 bore, which was refused where OCCT answers
+    # (15999.6648968, circle). The padding toward the axis is now at most r / 2. Hand value on the n-gon: the
+    # bore 10 x area_n(r), the ring d^2 (r + d / 3) x area_n(1).
+    bore = ("{}w = cq.Workplane().box(40, 40, 10).faces('>Z').workplane().hole({}); "
+            "result = w.newObject([e for e in w.edges('>Z').vals() if e.geomType() == 'CIRCLE']).chamfer(0.2)")
+    for r in (0.1, 0.2):
+        for big in ("", "cq.Workplane().cylinder(10, 2000); "):
+            want = 16000 - 10 * area_n(r) - 0.2 ** 2 * (r + 0.2 / 3) * area_n(1.0)
+            try:
+                got = volume(run(bore.format(big, 2 * r))[0])
+            except cq.NotSupported as exc:
+                got = str(exc)[:40]
+            check(f"r4 row 3: bore r = {r}, {'after' if big else 'without'} a 2000 mm cylinder",
+                  isinstance(got, float) and close(got, want, 1e-12), (got, want))
+
+
 def test_add_keeps_vals_live() -> None:
     # The top of a box has one edge at +X and two parallel to X. Adding either selection must
     # extend the original list, as measured in CadQuery 2.8. Adding the pair introduces D19's guard.
@@ -1080,7 +1359,8 @@ def main() -> int:
               test_r1_row2_seam_per_circle, test_r1_row1_half_cylinders, test_r1_row6_separated_coaxial,
               test_r1_row4_edge_identity, test_r1_row5_unordered_copies, test_r2_row1_hidden_tangency,
               test_r2_row2_unordered_through_builders, test_r2_row3_stack_union_guards, test_r2_row4_raw_booleans,
-              test_r2_row5_findsolid_identity, test_r3_codex_rows):
+              test_r2_row5_findsolid_identity, test_r3_codex_rows, test_chamfer, test_chamfer_codex_r1,
+              test_chamfer_codex_r2, test_chamfer_codex_r3, test_chamfer_codex_r4):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run

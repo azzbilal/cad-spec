@@ -5,6 +5,31 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### Twin chamfer of one length, step B of chamfer and fillet (`scripts/`; no package or scorer change)
+- `cq_shim` now has `Workplane.chamfer(length)`: straight 90 degree edges between plane faces (a triangular
+  prism removed, exact at every level) and rims where a plane crosses a cylinder (a ring on the rim's n-gon);
+  mitre corners as the union of two removals (measured equal to OCCT). Per edge, a square region of side
+  2 d + 1e-4 + band beside the edge must be all material (OCCT fails on a narrower strip between two chamfers), which refuses concave edges, narrow faces, nearby features
+  and chains. Also refused: three chamfered edges at a corner, seams, angles other than 90 degrees, two
+  lengths, and faces or edges after a rim chamfer (a cone face). `shim_coverage` puts a chamfer of one
+  positional length in the planar tier. Bore mouth and post-chamfer counts measured in OCCT first (design
+  note appendix). Trust-check section 9.16.
+- Codex r1: the chamfer region check is now two one-sided checks (the region must be all material; slabs past
+  both faces and both ends must hold none), so missing and excess material cannot cancel; a bore's check
+  ring circumscribes its circle; small chamfers and offset parts are no longer refused by an artefact.
+- Codex r2: the exterior slabs start 1e-7 mm off the faces and must hold no material at all (an allowance that
+  grew with the slab's area passed a small boss beside a 2000 mm edge); refused also: straight edges shorter
+  than 1e-4 mm (OCCT fails at 1e-5), chamfer lengths and part coordinates over 1e6 mm (d = 1e154 overflowed
+  the check), and a NaN in either check.
+- Codex r3: the region check also starts 1e-7 mm inside the faces and ends and allows no missing material (a
+  relative allowance passed a 1e-3 mm pocket at the bevel line and refused turned boxes OCCT answers; the
+  sub-1e-4 mm chamfers of D22 are now answered on their hand values); `chamfer(10 ** 400)` is refused instead
+  of raising OverflowError.
+- Codex r4: a chamfer is refused on a solid whose Manifold tolerance is over 2e-7 mm (a coordinate of it or of
+  a tool that built it beyond about 2e5 mm; a 1.1e-6 mm chamfer at x = 989000 gave a wrong volume); a bore's
+  cutter and check ring reach at most r / 2 toward the axis (a large circle earlier in the run folded them
+  through it).
+
 ### Twin edges and edge selectors, step A of chamfer and fillet (`scripts/`; no package or scorer change)
 - `cq_shim` now has `edges(selector)` and `Solid.Edges()`: segments between plane faces, full circles where
   a plane crosses a cylinder, and OCCT's seam on full cylinder faces (where its construction puts it);

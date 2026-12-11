@@ -226,3 +226,34 @@ State file of the integrator loop. Untracked; not part of any PR.
   fixed 66db82e; P2 add() of a one-entry selection replaced the stack list (hunk 4 dropped #57's len > 1
   guard): fixed 3491546. D20 and D21 approved by Bilal. Seen, for Bilal: add() of several unordered entries
   still detaches an earlier vals() reference (both parents).
+- 2026-12-07 Lane 1 autopilot L1-06 (twin chamfer, step B): PR #61 loop/twin-chamfer. Tests first d28fe88,
+  build b2cbcc1, docs f2b9f38. OCCT measured first: bore mouth pi d^2 (r + d/3), 10 faces / 20 edges after the
+  >Z loop (measure_b.py). Blind check F1 (P1): OCCT fails on a 1e-6..1e-5 mm strip between two chamfers that
+  the twin answered (two of its own triplet rows): CHAMFER_STRIP 1e-4, 3cd2210 (measure_b2.py). Codex r1 not
+  run: heavy.lock held by lane 2's Codex build.
+- 2026-12-07 Lane 1 autopilot L1-06, Codex r1 on #61: 3 rows, each measured in OCCT first (probe_c1*.py). P1 missing
+  and excess material cancelled in one volume (twin 38.99999, OCCT 38.83332); P2 bore check ring inscribed (touching
+  cones answered, OCCT StdFail_NotDone); P2 small chamfers refused (the banded tool dropped a slab S^2 band at end
+  faces). Tests 3915bd5, fix c306bd2 (region on the solid's planes + exterior slabs, one-sided; ring circumscribes;
+  _swept orientation about the centroid; CHAMFER_SKIN), docs b07140c. D22 known limit. Codex r2 not run: lane 2 lock.
+- 2026-12-07 Lane 1 autopilot L1-06, Codex r2 on #61 (b421d27): 3 rows, measured first (probe_c2.py). Row 1 (P2, 45
+  degree end at 6e6 answered) was wider: the exterior allowance grew with slab area, a 0.3 mm boss beside a 2000 mm
+  edge passed at the origin (OCCT fails). Row 2 (P2): edges under 1.5e-5 mm fail in OCCT, twin answered. Row 3 (P3):
+  d = 1e154 overflowed to inf. Tests 95ee390, fix a978def (slabs 1e-7 mm off the faces hold nothing; caps 1e6 mm;
+  edges under 1e-4 refused; refuse-unless comparisons). D23. Codex r3 owed: lane 2 lock until 18:57Z. #61 now
+  CONFLICTING with main (test_cq_shim.py, after #62): Bilal's call.
+- 2026-12-07 Lane 1 autopilot L1-06, Codex r3 on #61 (299ac3d), under heavy.lock 13:05Z: 3 rows, measured first
+  (probe_c3.py). Row 1 (P2): the region's 1e-11 relative allowance passed a 1e-3 mm pocket at the bevel line (OCCT
+  fails). Row 2 (P2): region faces on the solid's planes refused turned boxes OCCT answers. Row 3 (P3): 10 ** 400
+  OverflowError. Tests c5a5b6a, fix 5267f7f (region inset 1e-7 mm, no missing material; CHAMFER_SLACK gone; cap
+  before float()). D24; D22 superseded (its 5 cases answered). Codex r4 owed: lane 2 lock until 19:32Z.
+- 2026-12-07 Lane 1 autopilot L1-06, Codex r4 on #61 (b43f355): 3 rows, measured first (probe_c4*.py). Row 1
+  (P2): a 1.1e-6 mm chamfer at x = 989000 was wrong by 4.85e-6 mm3 (Manifold tolerance 9.9e-7). Row 2 (P2): drill
+  cap at n = 1024 refuses hole(2) + chamfer(0.2), answered at 256 and 512. Row 3 (P3): bore padding folded through
+  the axis. Tests 422ae36, fix db8418a (refused over a 2e-7 mm boolean tolerance; padding at most r / 2), docs
+  00efaac, bound and drill rows fc1036b. D25 (row 2 a known limit). No r5 (fix small). Open findings 0; #61
+  merge waits on Bilal's base merge (conflict in test_cq_shim.py).
+- 2026-12-11 Lane 1 autopilot L1-11: base merge of origin/main 7a815f2 (#62) into loop/twin-chamfer as dc65781
+  (Bilal's ruling of 7 Dec). One conflict in scripts/test_cq_shim.py, two adjacent new test functions: both kept.
+  Full local suite passed (pytest 157 passed, 18 skipped). Codex read-only review of dc65781: no findings.
+  Pushed; #61 body updated (Review status: codex merge r1, Open findings 0).

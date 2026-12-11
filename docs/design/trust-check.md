@@ -1687,6 +1687,106 @@ until steps B and C.
   two entries, with the box still accessible as the first entry. A stack list the program replaced
   with a plain list cannot carry the mark, so adding several unordered entries to it is refused.
 
+### 9.16 Twin chamfer of one length, step B of chamfer and fillet (7 December 2026)
+
+`Workplane.chamfer(length)` (`cq_shim.Solid._chamfer`, `_chamfer_tools`), step B of
+`docs/design/twin-chamfer-fillet.md`. As CadQuery 2.8: the edges on the stack (`edges()`, so
+`faces(sel).chamfer` takes every edge of the faces), of the solid `findSolid()` gives, no `clean()`. OCCT's
+chamfer is no `_bool_op`, so nothing is logged: the delivered volume and the next boolean's operand volumes
+carry it. `shim_coverage` puts a chamfer with one positional argument in the planar tier.
+
+- Removals. A straight edge between two plane faces at 90 degrees: the triangular prism of legs d along it,
+  from exact coordinates (the same at every level). A rim where a plane crosses a cylinder (a boss's top rim,
+  a bore's mouth): the ring of that section about the axis, built on the rim's own n-gon (every section is the
+  rim's polygon scaled about the axis, so the faces are planar and the volume extrapolates over levels like a
+  hole). All removals of one call are cut in one boolean; where two chamfered edges meet at a box corner the
+  union is OCCT's mitre (measured 4 December 2026). Each tool reaches `band` beyond the faces, so none of its
+  faces is coplanar with the solid's.
+- Check, per edge, on the solid before any removal, in two one-sided parts (Codex r1 on PR #61, 7 December
+  2026). Region (amended 7 December 2026, Codex r3): the square s, t in [g, S], g = CHAMFER_GAP (1e-7 mm),
+  S = 2 d + 1e-4 + band, from g to L - g along the edge (for a rim, the ring of that section from g inside the
+  plane and the cylinder, its far side at radius (r + S) / cos(pi / n) for a bore so that its polygon reaches
+  the circle r + S between vertices) must be all material: nothing of it outside the solid. Exterior: slabs from
+  g to `band` off the far side of both faces and past both ends (for a rim, rings across the cylinder and above
+  the plane) must hold no material at all. No allowance either way, and no check tool shares a plane with the
+  solid: a box turned 30 degrees left 1e-16 mm slivers on shared planes; g lies under the 4e-7 mm resolution
+  floor (D8). History: an exterior allowance (a mean thickness of 1e-13 times the largest coordinate over half a
+  slab's surface) grew with the slab's area and passed a 0.3 mm boss beside a 2000 mm edge (OCCT
+  StdFail_NotDone) and a 45 degree end at x = 6e6 (Codex r2 row 1). A region allowance of 1e-11 of S^2 L
+  (CHAMFER_SLACK, region faces on the solid's planes) passed a 1e-3 mm pocket at the bevel line of a 1 mm
+  chamfer (5e-10 mm3 against 8e-10; OCCT StdFail_NotDone, Codex r3 row 1) and refused boxes turned 30 or 45
+  degrees that OCCT answers (d = 1e-5 at the origin, d = 0.01 at (1000, 1000, 1000) and (1e5, 1e5, 1e5), Codex r3
+  row 2), and its noise refused 5 of 42 box chamfers of d up to 1e-4 mm on parts of 200 mm and up (DECISIONS
+  D22, now answered on the hand value to 1e-15, `probe_c3_d22-after.txt`). The two parts are not added, so
+  missing material at one end cannot cancel excess at the other (Codex r1 row 1, a trapezoid the twin answered
+  0.17 mm3 off); a single banded tool reaching past the end faces dropped a slab S^2 band there (Codex r1
+  row 3): not used. `band` is two facet depths plus 1e-6 mm (P27: an inscribed facet hides a true intrusion up
+  to one depth; refused, not folded into a slack). This refuses a concave edge, rim or end, an end face tilted
+  either way, an adjacent face narrower than S (two removals on one face leave a strip of at least 1e-4 mm:
+  OCCT 7.9.3 fails on strips of 1e-6 and 1e-5 mm and is exact from 2e-5 mm, `measure_b2.py`, blind check F1),
+  a hole, pocket or step within S (two bore cones that touch: OCCT StdFail_NotDone, Codex r1 row 2), and an
+  edge ending on an earlier chamfer's mitre (chains). Known limit: a feature inside S but clear of the chamfer
+  is refused where OCCT answers (a 1e-3 mm pocket 2 mm from the edge of a 1 mm chamfer, `probe_c3.py`; a
+  3e-5 mm channel from the bottom face ending inside S of a bore mouth, which the old allowance passed,
+  `probe_c3b.py`). A pocket cut into a bore or boss wall is refused before this check (it breaks the rim's
+  full circle or meets the tangency rule: 24 cases of a = 1e-5 to 1e-2 at three offsets; OCCT fails from
+  a = 1e-3 and answers the smaller ones). `_swept` takes its orientation
+  about the centroid: about the origin a slab 1e-6 mm thick at 1000 mm came out inverted and missed a 45 degree
+  end.
+- Also refused: faces not at 90 degrees (normals' dot product above 1e-12); a corner where three chamfered edges meet (OCCT adds a corner
+  triangle, d^3 / 12 more per corner); a seam; a rim that is not one meshed n-gon; a boss rim with S + band
+  not below r; two lengths, a length at most 1e-6 mm or over 1e6 mm, a part with a coordinate over 1e6 mm
+  (where rounding nears the gap; d = 1e154 overflowed the region volume to inf, Codex r2 rows 1 and 3, and
+  both checks are written to refuse a NaN); a straight edge shorter than 1e-4 mm (OCCT fails at 1e-5 and is
+  exact from 1.5e-5; the twin is 5e-7 relative low at 1.5e-5 and 2e-5, `probe_c2.py`, Codex r2 row 2;
+  known limit D23); a compound, a raw `Solid.cut`/`fuse` result, edges of
+  another shape; and `faces()` or `edges()` of a solid with a chamfered rim (OCCT makes a cone face, which
+  the twin does not model; its facets are tagged "cone"). An empty selection raises CadQuery's ValueError.
+- Measured in OCCT 7.9.3 on 7 December 2026 (`../twin-chamfer-fillet-measure/measure_b.py`, output beside
+  it): the box `>Z` loop gives 10 faces and 20 edges (the twin the same); the box with a d4 through hole,
+  `edges(">Z").chamfer(d)` (four lines and the bore mouth), matches 1440 - 24 pi - (32 d^2 - 4/3 d^3) -
+  pi d^2 (r + d/3) to 2.3e-13 mm3 at d = 0.5 and 1 (12 faces with one CONE, 25 edges).
+- Tests (`test_chamfer`, hand volumes, each failing on main): the `>Z` loop at d = 0.5, 1, 2, through
+  `faces(">Z")`, on a box turned 30 degrees, and twice (top then bottom loop); four parallel edges; the face
+  width triplet h = 2 d + 1e-4 + 1e-6 (+0 and +1e-6 answered, -0.5e-6 refused); 90 degrees against 90 + 1e-9 rad;
+  bore mouth and boss rim at n = 64 and 256, k_n (r d^2 +/- d^3 / 3); a hole 0.5 mm from the edge refused at
+  d = 0.5 and answered at d = 0.2; a boss foot (concave rim); edges of another solid; the refusals above. Mutation check (run at 3cd2210,
+  before the r1 to r3 reworks; not rerun since): dropping the square, halving S, the band, the region check, the three-edge count or the 90 degree rule, or flipping
+  the rim's material side, each fails a test. `test_chamfer_codex_r1` (each failing on 3cd2210): the
+  trapezoid of row 1 at n = 64, 256, 1024; 45 degree ends on a 2000 mm edge and at d = 1e-5; two d4 bores
+  44 and 44 + 1e-5 mm apart at d = 20 refused at n = 64, 256, 1024, 44.01 answered on its hand value; the box at
+  d = 1e-5 and 3e-5 and the 220 mm box at (1000, 1000, 1000), d = 0.1, on their hand values (OCCT agrees,
+  `probe_c1*.py`). Rim grid after the fix: bore mouths and boss rims, sizes x0.1 to x100, offsets 0 and 1000,
+  n = 64, 256, 1024, d = 0.01 r to 0.4 r, 72 cases on the hand value to 1e-12. `test_chamfer_codex_r3` (each
+  failing on 299ac3d): the 1e-3 mm pocket at the bevel line on the top and the side face refused at n = 64, 256,
+  1024, the same pocket past the region answered on 1430 - a^3 / 2; a bore wall pocket and a 3e-5 mm channel inside the rim region
+  refused (299ac3d answered the channel; OCCT answers it, D24); boxes turned 30
+  and 45 degrees at the origin, (1000, 1000, 1000) and (1e5, 1e5, 1e5) on 1440 - (32 d^2 - 4/3 d^3) (1e-11
+  relative at 1e5 mm, where OCCT itself is 2e-12 off); `chamfer(10 ** 400)` and `chamfer(-(10 ** 400))` refused
+  (the 1e6 mm cap is now compared before `float()`, which raised OverflowError). After the fix every probe row
+  (`probe_c2.py`, `probe_c3.py`, 62 twin answers) is on OCCT's value to 1e-9 or refused, and none answers where
+  OCCT fails (`cmp_probe.py`).
+- Codex r4 (7 December 2026, `probe_c4.py`, outputs beside it). Row 1: Manifold merges within its tolerance,
+  1e-12 of the largest coordinate of any operand that built the solid, and a solid keeps the largest tolerance
+  of its operands (a 20 mm part cut by a 1.9e6 mm slot: 9.5e-7 mm). A 1.1e-6 mm chamfer of a 2000 x 0.01 x
+  0.01 box at x = 989000 (tolerance 9.9e-7) gave 0.19999514636 at every level where OCCT and the hand value give
+  0.19999999516, a stable wrong number; right at 2.2 tolerances (x = 5e5). A chamfer is now refused on a solid
+  whose tolerance is over CHAMFER_TOLERANCE = 2e-7 mm, a fifth of the 1e-6 mm length floor (in effect parts and
+  their building tools within 2e5 mm of the origin; D25). Row 3: a bore's cutter and inner exterior ring
+  reached `band` toward the axis, `band` comes from the largest circle of the run (0.301 at n = 256 after a
+  2000 mm cylinder), and the rings folded through the axis of a d0.2 bore (refused there; at r = 0.2 the
+  folded mesh happened to give the right volume). The padding toward a bore's axis is now min(band, r / 2), the
+  bevel line kept at q + z = -d. Row 2 is a known limit (D25): on a cylinder of radius 10, `hole(2)` then
+  `edges(">Z").chamfer(0.2)` is answered at n = 256 and 512 on the hand value (removal 1.38216: outer ring
+  1.24813 plus bore ring 0.13403) and refused at n = 1024, where the drill's cap coplanar with the top face
+  survives in the mesh. A refusal, never a wrong number. `test_chamfer_codex_r4` (each failing on b43f355):
+  the 989000 box refused at n = 64, 256, 1024 and the 1.9e6 slot part refused; x = 1e5 and a 1e5 mm slot
+  answered on the hand value to 1e-12; bores r = 0.1 and 0.2 with and without a 2000 mm cylinder first on the
+  n-gon hand value 16000 - 10 area_n(r) - d^2 (r + d/3) area_n(1). The r2 row at x = 9e5 is refused by the
+  tolerance bound first; a row at x = 1.5e5 keeps the region check covered. After the fix no probe row answers
+  where OCCT fails (far 48 answered, 24 refused; slot 4 answered, 2 refused), and the bore answers are
+  unchanged except the refused case, now on its hand value.
+
 ## Appendix: raw probe output (copied before the probes were deleted)
 
 Boolean probes (`probe_case.py`, one process per case; `done` from
