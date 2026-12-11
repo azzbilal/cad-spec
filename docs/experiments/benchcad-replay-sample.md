@@ -243,3 +243,16 @@ decided by the autopilot, Bilal to review):
    measurement is rewritten.
 
 The sections above keep their original text.
+
+### Correction, 11 December 2026 (Codex review round 2 of this amendment, before anything of the measurement ran)
+
+The amendment above is kept as written. Its sentence "No program at position 2,001 or later has been read by
+a person or by any analysis" is too broad. What holds: no person has read the code of any program past
+position 2,000, and no row, outcome or count of positions 2,001 and later has been read. What happened
+mechanically: on 3 December the walk's preparation wrote all 17,900 programs into its list (outside the
+repository), and its controller, when it loaded that list, passed every program's code to the static
+classifier (`shim_coverage.classify`, in memory); positions 2,001 to 3,987 then ran. In this record "unread"
+means the first sense: no person reads the code, and no outcome of a program outside the sample is computed,
+written or read. The list step of this measurement checks the order on the `stem` and `family` columns, then
+reads the `code` column only for the sample's stems; Parquet decompresses whole pages, so pages that also hold
+other programs' code pass through the reader, but only the sample's code is returned and written.

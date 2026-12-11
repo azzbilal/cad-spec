@@ -15,6 +15,11 @@ Scores are only comparable within one scorer version
   k to order position k + FIRST - 1. `benchcad_docker.py run --positions FIRST-LAST` passes it on, walks to
   the end of the list with no stop on compared programs, and refuses a built list of another range.
   `answer_replay.py` is unchanged, so the image built from c9624c5 holds the walk's code.
+- Codex rounds 1 and 2: the `code` column is read only for the listed stems; a list is published only when
+  complete and never over an existing one (a staging file per writer); a built cut list is reused only when
+  its ids are exactly its range's order lines; an empty `--positions` is refused. The record gets a dated
+  correction: "unread" means no person reads the code and no outcome outside the sample is computed or read
+  (the walk of 3 December classified every program's code in memory).
 
 ### Twin fillet of one radius, step C of chamfer and fillet (`scripts/`; no package or scorer change)
 - `cq_shim` now has `Workplane.fillet(radius)` on straight 90 degree edges between plane faces: the r x r
