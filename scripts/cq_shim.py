@@ -1072,7 +1072,7 @@ def _topology(m: Any) -> tuple[list[Face], np.ndarray, np.ndarray, np.ndarray]:
                            "model)")
     if _FILLET_FACES & set(fid.tolist()):
         raise NotSupported("faces or edges of a filleted solid (a partial cylinder tangent to its planes; the twin "
-                           "does not model OCCT's faces and edges there, known limit D28)")
+                           "does not model OCCT's faces and edges there, known limit D35)")
     run_index = np.array(mesh.run_index, dtype=np.int64) // 3
     transforms = np.array(mesh.run_transform, dtype=np.float64)
     tri = vp[tv]

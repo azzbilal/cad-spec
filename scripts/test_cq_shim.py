@@ -1434,10 +1434,10 @@ def test_fillet() -> None:
     refused("result = cq.Workplane().cylinder(8, 5).edges('>Z').fillet(1)", "circle", "boss rim (a torus)")
     refused(f"result = {box}.faces('>Z').workplane().hole(4).edges('>Z').fillet(0.5)", "circle", "bore mouth")
     refused("result = cq.Workplane().cylinder(8, 5).edges('|Z').fillet(1)", "seam", "a cylinder's seam")
-    # Known limit (DECISIONS D28): OCCT leaves a bore's seam alone (measure_c.py row 7); the twin refuses it.
+    # Known limit (DECISIONS D35): OCCT leaves a bore's seam alone (measure_c.py row 7); the twin refuses it.
     refused(f"result = {box}.faces('>Z').workplane().hole(4).edges('|Z').fillet(0.5)", "seam", "holed plate |Z")
     # After a fillet the twin answers no face or edge query (the fillet face is a partial cylinder tangent to its
-    # planes, which the twin does not model as OCCT's faces and edges; known limit D28), so every chain is refused.
+    # planes, which the twin does not model as OCCT's faces and edges; known limit D35), so every chain is refused.
     for after in ("faces()", "edges()", "faces('>Z')", "edges('>Z').chamfer(0.5)", "edges('>Z').fillet(0.5)"):
         refused(f"result = {box}.edges('|Z').fillet(1).{after}", "filleted", f"after a fillet: {after}")
     # Chains onto a chamfer: the fillet ends on the chamfer's face (OCCT off the union by 4.4e-8 relative, |X

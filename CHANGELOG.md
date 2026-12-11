@@ -5,6 +5,15 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### Twin fillet of one radius, step C of chamfer and fillet (`scripts/`; no package or scorer change)
+- `cq_shim` now has `Workplane.fillet(radius)` on straight 90 degree edges between plane faces: the r x r
+  square less the quarter of the SEGMENTS-gon about the arc's centre is removed (so the volume extrapolates
+  over levels like a hole), mitre corners of the `>Z` loop as the union of two removals (OCCT agrees to
+  9.3e-11 relative). The check is the chamfer's with d = r. Refused: rims (a torus), seams (OCCT leaves a
+  bore's seam alone; not modelled, D35), three filleted edges at a corner (OCCT's sphere patch), and every
+  face or edge query after a fillet (D35), so chains after a fillet are refused. `shim_coverage` puts a
+  fillet of one positional radius in the planar tier. trust-check 9.17.
+
 ### Twin chamfer of one length, step B of chamfer and fillet (`scripts/`; no package or scorer change)
 - `cq_shim` now has `Workplane.chamfer(length)`: straight 90 degree edges between plane faces (a triangular
   prism removed, exact at every level) and rims where a plane crosses a cylinder (a ring on the rim's n-gon);

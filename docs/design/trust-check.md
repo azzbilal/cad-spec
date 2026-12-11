@@ -1787,6 +1787,45 @@ carry it. `shim_coverage` puts a chamfer with one positional argument in the pla
   where OCCT fails (far 48 answered, 24 refused; slot 4 answered, 2 refused), and the bore answers are
   unchanged except the refused case, now on its hand value.
 
+### 9.17 Twin fillet of one radius, step C of chamfer and fillet (11 December 2026)
+
+`Workplane.fillet(radius)` (`cq_shim.Solid._fillet`, `_fillet_tools`), step C of
+`docs/design/twin-chamfer-fillet.md`. As CadQuery 2.8: the edges on the stack, of the solid `findSolid()`
+gives, then `clean()` (the twin's faces are merged by surface already). OCCT's fillet is no `_bool_op`, so
+nothing is logged. The part guards, the straight edge check tools, the region check and the three-edge corner
+refusal are the chamfer's (9.16), shared through helpers (a pure refactor, its own commit).
+
+- Removal. A straight edge between two plane faces at 90 degrees: along the edge, the r x r square less the
+  quarter disk about the point r below both faces, the arc meshed as SEGMENTS / 4 chords of the SEGMENTS-gon
+  with its ends exactly on the two tangent lines (a level not a multiple of 4 is refused). At level n the
+  removal per unit length is r^2 - (n / 8) r^2 sin(2 pi / n), which tends to OCCT's (1 - pi / 4) r^2, so the
+  volume extrapolates over levels like a hole. Two filleted edges at a box corner: the union of the removals;
+  at level n the overlap is the integral of h(w)^2 over the depth w, h linear on each chord. The arc's faces
+  are tagged a cylinder about the edge (later booleans see a curved face) and recorded, and `_MAX_R` takes r.
+- Check: the chamfer's with d = r (the removal lies in the square s, t < r, as a chamfer's of length r does):
+  region square [g, 2 r + 1e-4 + band] all material, exterior slabs empty, no allowance.
+- Refused: rims (a torus ring), seams, three filleted edges at a corner (OCCT: 8 sphere patches for
+  `edges()`), every face or edge query after a fillet (OCCT gives 4 CYLINDER and 6 PLANE faces after the box
+  `|Z` fillet, with CIRCLE edges at the arc ends and ELLIPSE edges after the `>Z` loop; the twin would see a
+  cylinder tangent to its planes and refuses with that reason named), and the chamfer's guards (a radius at most
+  1e-6 mm or over 1e6 mm, compared before `float()`, a coordinate over 1e6 mm, a boolean tolerance over
+  2e-7 mm, an edge under 1e-4 mm, a compound, a raw boolean, edges of another shape). Known limits (D35): a
+  bore's seam in the selection (OCCT leaves it alone, measured on one part), chains after a fillet, and strips
+  between 1e-6 and 1e-4 mm (OCCT answers them).
+- Measured in OCCT 7.9.3 on 11 December 2026 (`../twin-chamfer-fillet-measure/measure_c.py`, output beside
+  it), own parts: box `|Z` fillet at r = 0.5, 1, 2 within 2.3e-13 mm3 of (1 - pi / 4) r^2 L; turned 30 and 45
+  degrees at the origin, (1000, 1000, 1000) and (1e5, 1e5, 1e5) within 1.7e-9 mm3; `>Z` loop within 1.3e-7 mm3
+  of the union hand value (as on 4 December); strip limit: OCCT fails at h = 2 r and is exact from 2 r + 1e-6
+  (r = 0.1, 1, 3); short edge: fails at 1e-5 mm, exact from 1.5e-5 (as the chamfer); r = 1e-6 to 1e-3 exact.
+- Tests (`test_fillet`, hand values, failing on ad6220f where `Workplane.fillet` is refused): `|Z`, `|X` and
+  `>Z` loop of the 20 x 12 x 6 box at n = 64, 256, 1024 and r = 0.5, 1, 2 to 1e-12 relative, through
+  `faces(">Z")`, turned 30 and 45 degrees and moved to (1000, 1000, 1000); the hand formulas' limits against
+  (1 - pi / 4) r^2 and (5/3 - pi/2) r^3; the face width triplet h = 2 r + 1e-4 + 1e-6 (+0, +1e-6 answered,
+  -0.5e-6 refused); 90 degrees against 90 + 1e-8; the refusals above, chains onto a `|X` chamfer and a mitre
+  corner, and CadQuery's empty-selection error. Mutation check (11 December 2026, `mutate_fillet.py`):
+  dropping the region check, the three-edge refusal or the face record, one arc vertex fewer, and the region for
+  r / 2 each fail the test.
+
 ## Appendix: raw probe output (copied before the probes were deleted)
 
 Boolean probes (`probe_case.py`, one process per case; `done` from
