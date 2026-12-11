@@ -1456,6 +1456,28 @@ def test_fillet() -> None:
         check("empty fillet selection: CadQuery's message", "requires that edges be selected" in str(exc), str(exc))
 
 
+def test_fillet_codex_r1() -> None:
+    """Codex r1 on loop/twin-fillet (11 December 2026): the arc vertex next to a tangent line lies
+    2 r sin^2(pi / n) from the face plane, far less than r. A 0.0004 x 0.0004 x 1 box at (199000, 199000, 199000)
+    passes the chamfer's guards (tolerance under 2e-7 mm) and its 1e-4 mm fillet put that vertex at 1.9e-9 mm, inside
+    Manifold's boolean tolerance (about 2e-7 mm there): the replay flagged OCCT's right answer. Refused now at every
+    level; the 20 x 12 x 6 box at 1e5 mm (clearance 1.9e-5 mm at n = 1024) stays answered on its hand value."""
+    far = ("result = cq.Workplane('XY').box(0.0004, 0.0004, 1).translate((199000, 199000, 199000))"
+           ".edges('|Z').fillet(0.0001)")
+    for n in (64, 256, 1024):
+        refused(far, "tangent", f"1e-4 mm fillet at 199000 n={n}", n)
+    for n in (64, 256, 1024):
+        res, _ = run("result = cq.Workplane('XY').box(20, 12, 6).translate((1e5, 1e5, 1e5)).edges('|Z').fillet(1)", n)
+        want = 1440 - 4 * 6 * fillet_area(1.0, n)
+        # Manifold moves the arc vertices within its tolerance there (3.5e-11 of the volume at n = 64, probe_f1.py):
+        # the check bounds it by 1e-10 of the volume, a tenth of the replay's 1e-9 term.
+        check(f"fillet r=1 of a box at 1e5 n={n}", close(volume(res), want, 1e-10), (volume(res), want))
+    # At the origin the same small fillet is far above the tolerance (about 1e-15 mm): answered.
+    res, _ = run("result = cq.Workplane('XY').box(0.0004, 0.0004, 1).edges('|Z').fillet(0.0001)")
+    want = 0.0004 * 0.0004 - 4 * fillet_area(0.0001)
+    check("1e-4 mm fillet at the origin", close(volume(res), want, 1e-12), (volume(res), want))
+
+
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
@@ -1468,7 +1490,8 @@ def main() -> int:
               test_r1_row4_edge_identity, test_r1_row5_unordered_copies, test_r2_row1_hidden_tangency,
               test_r2_row2_unordered_through_builders, test_r2_row3_stack_union_guards, test_r2_row4_raw_booleans,
               test_r2_row5_findsolid_identity, test_r3_codex_rows, test_chamfer, test_chamfer_codex_r1,
-              test_chamfer_codex_r2, test_chamfer_codex_r3, test_chamfer_codex_r4, test_fillet):
+              test_chamfer_codex_r2, test_chamfer_codex_r3, test_chamfer_codex_r4, test_fillet,
+              test_fillet_codex_r1):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run
