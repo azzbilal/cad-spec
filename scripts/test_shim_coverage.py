@@ -1,7 +1,8 @@
 """Self-test for scripts/shim_coverage.py, on synthetic answers.
 
 - tiers of hand-written code: core (box, extrude, booleans, plain Python around them), planar selectors
-  (axis selectors, workplanes on faces, holes), refused (fillet, chamfer, selector objects, a non-axis
+  (axis selectors, workplanes on faces, holes, one-argument chamfer and fillet), refused (a fillet or
+  chamfer with a keyword, selector objects, a non-axis
   selector string, an OCP import, code that does not parse);
 - the fenced-code extraction;
 - the file walk: only the dev ("eval") and train splits are read; test and replication files and
@@ -47,6 +48,8 @@ result = (cq.Workplane("XY").box(80, 60, 6).faces(">Z").workplane()
           .rect(60, 40, forConstruction=True).vertices().hole(6.5))
 '''
 FILLET = 'import cadquery as cq\nresult = cq.Workplane("XY").box(10, 10, 2).edges("|Z").fillet(1)\n'
+# Still refused after twin step C (a keyword), so the tally test keeps one refused answer.
+FILLET_KEYWORD = FILLET.replace("fillet(1)", "fillet(radius=1)")
 CHAMFER = 'import cadquery as cq\nresult = cq.Workplane("XY").box(10, 10, 2).faces(">Z").chamfer(0.5)\n'
 SELECTOR_OBJECT = ('import cadquery as cq\nresult = cq.Workplane("XY").box(10, 10, 2)'
                    '.faces(cq.selectors.NearestToPointSelector((0, 0, 9))).workplane().hole(2)\n')
@@ -63,7 +66,14 @@ def test_classify() -> None:
           s.classify(wire, api))
     tier, why = s.classify(PLANAR, api)
     check("planar selectors", tier == "planar selectors" and set(why) == {"faces", "vertices", "hole"}, why)
-    check("fillet refused", s.classify(FILLET, api) == ("refused", ["fillet"]), s.classify(FILLET, api))
+    # Twin step C: a fillet of one radius (one positional argument) is in the planar tier; a keyword, a second
+    # argument or a starred argument keep it refused.
+    check("fillet of one radius is planar", s.classify(FILLET, api) == ("planar selectors", ["edges", "fillet"]),
+          s.classify(FILLET, api))
+    for extra in ("radius=1", "1, 2", "*args", "**kw"):
+        code = FILLET.replace("fillet(1)", f"fillet({extra})")
+        want = ("refused", ["fillet with a keyword or more than one argument"])
+        check(f"fillet({extra}) refused", s.classify(code, api) == want, s.classify(code, api))
     # Twin step B: a chamfer of one length (one positional argument, no keyword) is in the planar tier; a second
     # length, a keyword or **kwargs keep it refused.
     check("chamfer of one length is planar", s.classify(CHAMFER, api) == ("planar selectors", ["chamfer", "faces"]),
@@ -149,7 +159,7 @@ def test_files_tally_render() -> None:
         key = {"run_id": "A", "tier": "L1", "rollout": 0, "seed": 0}
         rows = [{**key, "spec_id": "s1", "completion": f"```python\n{CORE}```", "built": "True"},
                 {**key, "spec_id": "s2", "completion": PLANAR, "built": "True"},
-                {**key, "spec_id": "s3", "completion": FILLET, "built": "False"}]
+                {**key, "spec_id": "s3", "completion": FILLET_KEYWORD, "built": "False"}]
         footer = {"end": {"answers": 3}}  # a footer record is not an answer
         write(root / "results" / "runs" / "a.jsonl", {"split": "eval", "provider": "p"}, [*rows, footer])
         write(root / "results" / "runs" / "b.jsonl", {"split": "train", "provider": "q"},
@@ -175,7 +185,8 @@ def test_files_tally_render() -> None:
         check("tally overall", dict(t["overall"]) == {"core": 2, "planar selectors": 1, "refused": 1},
               dict(t["overall"]))
         check("tally built", dict(t["overall_built"]) == {"core": 2, "planar selectors": 1}, dict(t["overall_built"]))
-        check("tally reasons", dict(t["reasons"]) == {"fillet": 1}, dict(t["reasons"]))
+        check("tally reasons", dict(t["reasons"]) == {"fillet with a keyword or more than one argument": 1},
+              dict(t["reasons"]))
         text = s.render(t, len(files), dups)
         check("render LF only", "\r\n" not in text)
         check("render no em dash", chr(0x2014) not in text)

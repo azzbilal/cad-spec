@@ -8,11 +8,11 @@ calls it makes:
 - core: only calls a shim maps onto manifold3d directly (primitives, 2D outlines on a workplane, extrude,
   revolve, booleans, transforms, point lists);
 - planar selectors: core plus face, edge or vertex selection by a simple axis string (">Z", "<X", "|Z", "#Y"),
-  workplanes on the selected planar faces, holes and through or blind cuts, and a chamfer of one length (one
-  positional argument, twin step B), which a shim must emulate from CadQuery's own semantics (face centres,
-  projected origins, hole depth);
-- refused: any other CadQuery call (fillet, a chamfer with two lengths or a keyword, shell, loft, sweep,
-  splines, sketches, text, selector objects, direct OCP use) or code that does not parse. A refusal means
+  workplanes on the selected planar faces, holes and through or blind cuts, a chamfer of one length (one
+  positional argument, twin step B) and a fillet of one radius (twin step C), which a shim must emulate
+  from CadQuery's own semantics (face centres, projected origins, hole depth);
+- refused: any other CadQuery call (a chamfer with two lengths or a keyword, a fillet with a keyword, shell,
+  loft, sweep, splines, sketches, text, selector objects, direct OCP use) or code that does not parse. A refusal means
   "no second engine", never a pass.
 
 A CadQuery call is an attribute call whose name is a public name of cq.Workplane, cq.Shape, cq.Solid,
@@ -105,11 +105,12 @@ def classify(code: str, api: frozenset[str]) -> tuple[str, list[str]]:
             continue
         if name in CORE:
             continue
-        if name == "chamfer":  # twin step B: one length only (cq_shim.Workplane.chamfer)
+        if name in ("chamfer", "fillet"):  # twin steps B and C: one length or radius (cq_shim.Workplane)
             if len(node.args) == 1 and not node.keywords and not isinstance(node.args[0], ast.Starred):
                 planar.append(name)
             else:
-                refused.append("chamfer with two lengths or a keyword")
+                refused.append("chamfer with two lengths or a keyword" if name == "chamfer"
+                               else "fillet with a keyword or more than one argument")
             continue
         if name in PLANAR:
             if name in SELECTING and not _axis_selector(node, EDGE_SELECTOR if name == "edges" else SIMPLE_SELECTOR):

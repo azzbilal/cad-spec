@@ -167,3 +167,20 @@ Before step B answered them, two cases the 4 December measurements did not cover
 So the bore mouth follows the Pappus ring pi d^2 (r + d/3), as the boss rim follows pi d^2 (r - d/3). The twin
 answers face and edge queries after straight chamfers (the same 10 and 20) and refuses them after a rim chamfer
 (the cone). Step B is built as trust-check section 9.16 describes.
+
+## Step C measurements, 11 December 2026 (appended)
+
+Measured in OCCT 7.9.3 (CadQuery 2.8.0) on the host before step C was built, own parts only
+(`../twin-chamfer-fillet-measure/measure_c.py`, output `measure_c-out.txt`):
+
+| Case | OCCT minus hand | Topology |
+|---|---|---|
+| box 20 x 12 x 6, `edges("|Z").fillet(r)`, r = 0.5, 1, 2 | 0, 2.3e-13, -2.3e-13 mm3 | 6 PLANE, 4 CYLINDER faces; 16 LINE, 8 CIRCLE edges |
+| the same turned 30 and 45 degrees, at 0, 1000 and 1e5 mm | at most 1.7e-9 mm3 (at 1e5) | as above |
+| `box(20, 12, h).edges("|X").fillet(r)`, h = 2 r + w, r = 0.1, 1, 3 | fails at w = 0, at most 4.6e-13 from w = 1e-6 | as above |
+| `|Z` fillet on a box of height 1e-5, 1.5e-5, 2e-5, 1e-4 | fails at 1e-5, exact from 1.5e-5 | as above |
+| plate with a d4 through hole, `edges("|Z").fillet(r)` (four corners and the seam), r = 0.5, 1 | -2.3e-13 mm3 against the four-corner value: the seam is left alone | 5 CYLINDER, 6 PLANE |
+| `edges().fillet(1)` | (three-edge corners) | 12 CYLINDER, 6 PLANE, 8 SPHERE |
+
+Step C is built as trust-check section 9.17 describes; the seam, the queries after a fillet and the narrow
+strips stay refused (DECISIONS D35).

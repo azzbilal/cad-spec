@@ -257,3 +257,10 @@ State file of the integrator loop. Untracked; not part of any PR.
   (Bilal's ruling of 7 Dec). One conflict in scripts/test_cq_shim.py, two adjacent new test functions: both kept.
   Full local suite passed (pytest 157 passed, 18 skipped). Codex read-only review of dc65781: no findings.
   Pushed; #61 body updated (Review status: codex merge r1, Open findings 0).
+- 2026-12-11 Lane 1 autopilot L1-07 (step C, fillet), PR #63 on loop/twin-fillet. Measured in OCCT first
+  (../twin-chamfer-fillet-measure/measure_c.py): |Z fillet exact, strip and short-edge limits no tighter than the
+  chamfer's, OCCT leaves a bore's seam alone. Refactor ad6220f (chamfer checks shared), tests c4507b4 (failing
+  first), fillet 531307f, coverage 3750478, docs e21bbab, stale refused examples d63b030. D35 (seams, queries after
+  a fillet, strip). Codex r1: 1 P2 (small fillet at 199000 mm off OCCT, Manifold moves arc vertices within its
+  tolerance), test ff3408d, fix fa3e695 (cut checked against the constructed removal within 1e-10 of volume), docs
+  d388d6f. Open findings 0.

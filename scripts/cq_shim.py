@@ -93,6 +93,7 @@ def set_level(n: int) -> None:
     _SEAM_UNSURE[0] = False
     _SPLIT_UNSURE[0] = False
     _SURFACES.clear()
+    _FILLET_FACES.clear()
     _GROUPS.clear()
     _MAX_R[0] = 0.0
 
@@ -893,26 +894,48 @@ class Solid(Shape):
         """Solid.chamfer(d, None, edges): BRepFilletAPI_MakeChamfer, no `_bool_op`, so nothing is logged (the
         delivered volume and the next boolean's operand volumes carry it). The removals (`_chamfer_tools`) are cut
         from the solid in one boolean."""
+        m = self._edge_feature_part("chamfer", "length", d, edges)
+        return self._edge_feature_cut("chamfer", m, _chamfer_tools(m, edges, d))
+
+    def _fillet(self, r: float, edges: list[SolidEdge]) -> Solid:
+        """Solid.fillet(r, edges): BRepFilletAPI_MakeFillet, no `_bool_op`, so nothing is logged (as `_chamfer`).
+        The removals (`_fillet_tools`) are cut from the solid in one boolean."""
+        m = self._edge_feature_part("fillet", "radius", r, edges)
+        tools, removal = _fillet_tools(m, edges, r)
+        out = self._edge_feature_cut("fillet", m, tools)
+        left = out.parts[0].volume()
+        # Written to refuse unless the bound holds, so a NaN refuses (FILLET_REMOVAL_CHECK, Codex r1).
+        if not abs((m.volume() - left) - removal) <= FILLET_REMOVAL_CHECK * left:
+            raise NotSupported("a fillet the boolean did not cut to its constructed volume (the arc near the "
+                               "tangent lines within the boolean tolerance: a small fillet far from the origin)")
+        return out
+
+    def _edge_feature_part(self, what: str, size: str, d: float, edges: list[SolidEdge]) -> Any:
+        """The one manifold a chamfer or fillet (`what`) of size d (`size`: "length", "radius") may change, after
+        the guards both share (trust-check 9.16 and 9.17)."""
         if not d > REFUSE_GAP:
-            raise NotSupported("a chamfer length at most 1e-6 mm (OCCT fails on a length of 0)")
+            raise NotSupported(f"a {what} {size} at most 1e-6 mm" + (" (OCCT fails on a length of 0)"
+                                                                     if what == "chamfer" else ""))
         if not d <= CHAMFER_REACH:
-            raise NotSupported("a chamfer length over 1e6 mm")
-        self._refuse_raw("chamfer")
+            raise NotSupported(f"a {what} {size} over 1e6 mm")
+        self._refuse_raw(what)
         if len(self.parts) != 1 or self.part_origins is not None:
-            raise NotSupported("a chamfer of a compound")
+            raise NotSupported(f"a {what} of a compound")
         if any(e.owner is not self.origin for e in edges):
-            raise NotSupported("a chamfer of edges that are not the solid's own")
-        m3 = _mf()
+            raise NotSupported(f"a {what} of edges that are not the solid's own")
         m = self.parts[0]
         if not max(abs(float(v)) for v in m.bounding_box()) <= CHAMFER_REACH:
-            raise NotSupported("a chamfer of a part with a coordinate over 1e6 mm")
+            raise NotSupported(f"a {what} of a part with a coordinate over 1e6 mm")
         if not m.get_tolerance() <= CHAMFER_TOLERANCE:
-            raise NotSupported("a chamfer of a solid whose boolean tolerance is over 2e-7 mm (a coordinate of it, or "
+            raise NotSupported(f"a {what} of a solid whose boolean tolerance is over 2e-7 mm (a coordinate of it, or "
                                "of a tool that built it, over 2e5 mm)")
-        tools = _chamfer_tools(m, edges, d)
+        return m
+
+    def _edge_feature_cut(self, what: str, m: Any, tools: list[Any]) -> Solid:
+        m3 = _mf()
         r = m - (tools[0] if len(tools) == 1 else m3.Manifold.batch_boolean(tools, m3.OpType.Add))
         if len(_weld_groups(r)) != 1:
-            raise NotSupported("a chamfer that splits the solid")
+            raise NotSupported(f"a {what} that splits the solid")
         return Solid([r])
 
 
@@ -1054,6 +1077,9 @@ def _topology(m: Any) -> tuple[list[Face], np.ndarray, np.ndarray, np.ndarray]:
     if any(_SURFACES.get(f, ("",))[0] == "cone" for f in set(fid.tolist())):
         raise NotSupported("faces or edges of a solid with a chamfered rim (a cone face, which the twin does not "
                            "model)")
+    if _FILLET_FACES & set(fid.tolist()):
+        raise NotSupported("faces or edges of a filleted solid (a partial cylinder tangent to its planes; the twin "
+                           "does not model OCCT's faces and edges there, known limit D35)")
     run_index = np.array(mesh.run_index, dtype=np.int64) // 3
     transforms = np.array(mesh.run_transform, dtype=np.float64)
     tri = vp[tv]
@@ -1382,6 +1408,46 @@ def _rim_sections(e: SolidEdge, corners: list[tuple[float, float]]) -> list[np.n
     return out
 
 
+def _straight_check_tools(e: SolidEdge, d: float, band: float, what: str) -> tuple[Any, list[Any]]:
+    """The check tools of a straight edge for a chamfer or fillet (`what`) of size d: the region square s, t in
+    [g, S], S = 2 d + CHAMFER_STRIP + band, from g to L - g along the edge, and the exterior slabs off both faces
+    and past both ends (`_chamfer_tools`, `_fillet_tools`). Refused first: faces not at 90 degrees, an edge
+    shorter than CHAMFER_EDGE."""
+    assert e.ends is not None and e.normals is not None
+    if abs(float(e.normals[0] @ e.normals[1])) > 1e-12:
+        raise NotSupported(f"a {what} edge whose faces do not meet at 90 degrees")
+    length = float(np.linalg.norm(e.ends[1] - e.ends[0]))
+    if not length >= CHAMFER_EDGE:
+        raise NotSupported(f"a {what} edge shorter than 1e-4 mm (OCCT fails at 1e-5 mm)")
+    g = CHAMFER_GAP
+    side = 2.0 * d + CHAMFER_STRIP + band
+    square = [(g, g), (side, g), (side, side), (g, side)]
+    banded = [(-band, -band), (side, -band), (side, side), (-band, side)]
+    beside = [[(-band, -band), (-g, -band), (-g, side), (-band, side)],
+              [(0.0, -band), (side, -band), (side, -g), (0.0, -g)]]
+    region = _swept(_span_sections(e, square, g, length - g), closed=False)
+    outside = [_swept(_span_sections(e, c, 0.0, length), closed=False) for c in beside]
+    outside += [_swept(_span_sections(e, banded, t0, t1), closed=False)
+                for t0, t1 in ((-band, -g), (length + g, length + band))]
+    return region, outside
+
+
+def _check_region(m: Any, region: Any, outside: list[Any], refusal: str) -> None:
+    """Missing material in the region, then any material in an exterior tool, each on its own (Codex r1 row 1: one
+    volume let the two cancel). Written to refuse unless the bound holds, so a NaN refuses (Codex r2 row 3)."""
+    if not (region - m).volume() <= 0.0:
+        raise NotSupported(refusal)
+    if not all((m ^ t).volume() <= 0.0 for t in outside):
+        raise NotSupported(refusal)
+
+
+def _refuse_three_edge_corner(edges: list[SolidEdge], refusal: str) -> None:
+    ends = [p for e in edges if e.ends is not None for p in e.ends]
+    for p in ends:
+        if sum(bool(np.linalg.norm(p - q) <= 1e-9) for q in ends) >= 3:
+            raise NotSupported(refusal)
+
+
 def _chamfer_tools(m: Any, edges: list[SolidEdge], d: float) -> list[Any]:
     """The removal of each edge for a chamfer of length d, after the checks that make it OCCT's chamfer.
 
@@ -1405,22 +1471,10 @@ def _chamfer_tools(m: Any, edges: list[SolidEdge], d: float) -> list[Any]:
     big = d + band
     cut_line = [(-band, -band), (big, -band), (-band, big)]
     side = 2.0 * d + CHAMFER_STRIP + band
-    square = [(g, g), (side, g), (side, side), (g, side)]
-    banded = [(-band, -band), (side, -band), (side, side), (-band, side)]
-    beside = [[(-band, -band), (-g, -band), (-g, side), (-band, side)],
-              [(0.0, -band), (side, -band), (side, -g), (0.0, -g)]]
     tools = []
     for e in edges:
         if e.ends is not None and e.normals is not None:
-            if abs(float(e.normals[0] @ e.normals[1])) > 1e-12:
-                raise NotSupported("a chamfer edge whose faces do not meet at 90 degrees")
-            length = float(np.linalg.norm(e.ends[1] - e.ends[0]))
-            if not length >= CHAMFER_EDGE:
-                raise NotSupported("a chamfer edge shorter than 1e-4 mm (OCCT fails at 1e-5 mm)")
-            region = _swept(_span_sections(e, square, g, length - g), closed=False)
-            outside = [_swept(_span_sections(e, c, 0.0, length), closed=False) for c in beside]
-            outside += [_swept(_span_sections(e, banded, t0, t1), closed=False)
-                        for t0, t1 in ((-band, -g), (length + g, length + band))]
+            region, outside = _straight_check_tools(e, d, band, "chamfer")
             n1, n2 = e.normals
             a = e.ends[0]
             ids = [_new_face_id(("plane", n2, a + band * n2)),
@@ -1453,18 +1507,85 @@ def _chamfer_tools(m: Any, edges: list[SolidEdge], d: float) -> list[Any]:
             raise NotSupported("a chamfer of a cylinder's seam (not measured)")
         else:
             raise NotSupported("a chamfer of this edge")
-        # Missing material in the region, then any material in an exterior tool, each on its own (Codex r1 row 1: one
-        # volume let the two cancel). Written to refuse unless the bound holds, so a NaN refuses (Codex r2 row 3).
-        if not (region - m).volume() <= 0.0:
-            raise NotSupported(CHAMFER_REFUSAL)
-        if not all((m ^ t).volume() <= 0.0 for t in outside):
-            raise NotSupported(CHAMFER_REFUSAL)
+        _check_region(m, region, outside, CHAMFER_REFUSAL)
         tools.append(tool)
-    ends = [p for e in edges if e.ends is not None for p in e.ends]
-    for p in ends:
-        if sum(bool(np.linalg.norm(p - q) <= 1e-9) for q in ends) >= 3:
-            raise NotSupported("a corner where three chamfered edges meet (OCCT adds a corner triangle)")
+    _refuse_three_edge_corner(edges, "a corner where three chamfered edges meet (OCCT adds a corner triangle)")
     return tools
+
+
+# --------------------------------------------------------------------------
+# Fillet (step C of docs/design/twin-chamfer-fillet.md; trust-check 9.17)
+# --------------------------------------------------------------------------
+
+FILLET_REFUSAL = ("a fillet region that is not all material or meets another face (a concave edge or end, an end "
+                  "face not square to the edge, a face narrower than 2 r + 1e-4 + 1e-6 plus two facet depths, a "
+                  "nearby feature, an earlier chamfer)")
+_FILLET_FACES: set[int] = set()  # face ids of fillet arcs in this run; set_level clears them
+# Largest difference between the volume a fillet's cut removed and its removal by construction, as a fraction of
+# the result's volume: a tenth of the replay's 1e-9 x volume term. Manifold moves the arc's vertices within its
+# boolean tolerance (1e-12 of the largest coordinate): a 20 x 12 x 6 box at 1e5 mm lost 5e-8 mm3 too little at
+# n = 64 (3.5e-11 of its volume, answered), a 0.0004 mm box at 199000 mm with a 1e-4 mm fillet 4.7e-11 mm3, 3e-4
+# of its volume (Codex r1 on loop/twin-fillet, probe_f1.py; refused). The chamfer is exact there.
+FILLET_REMOVAL_CHECK = 1e-10
+
+
+def _fillet_tools(m: Any, edges: list[SolidEdge], r: float) -> tuple[list[Any], float]:
+    """The removal of each edge for a fillet of radius r, after the checks that make it OCCT's fillet, and the
+    volume they remove together by construction (`Solid._fillet` checks the cut against it).
+
+    Only straight edges between two plane faces at 90 degrees: each removes, along the edge, the r x r square
+    less the quarter disk about the point r below both faces, the arc meshed as a quarter of the SEGMENTS-gon
+    (SEGMENTS / 4 chords, its ends exactly on the two tangent lines), so the removal extrapolates over levels like
+    a hole. Where two filleted edges meet at a box corner the removals overlap, and their union is OCCT's fillet
+    to 9.3e-11 relative (measured 4 December 2026); three at one corner are refused (OCCT puts a sphere patch
+    there). The arc's faces are tagged a cylinder about the edge (so later booleans see a curved face) and
+    recorded in _FILLET_FACES, which makes every later face or edge query refuse. The check is the chamfer's
+    (`_straight_check_tools`, `_check_region`) with d = r: a fillet's removal lies in the square s, t < r, as a
+    chamfer's of length r does, and the region square reaches 2 r + 1e-4 + band from the edge."""
+    if SEGMENTS % 4:
+        raise NotSupported("a fillet at a level whose segment count is not a multiple of 4")
+    for e in edges:
+        if e.ends is not None and e.normals is not None:
+            continue
+        if e.rim is not None:
+            raise NotSupported("a fillet of a circle edge (a torus ring, not in step C)")
+        if e.seam:
+            raise NotSupported("a fillet of a cylinder's seam (OCCT leaves a bore's seam alone, measure_c.py; not "
+                               "modelled)")
+        raise NotSupported("a fillet of this edge")
+    band = 2.0 * _facet_depth() + REFUSE_GAP
+    k = SEGMENTS // 4
+    arc = [(r, 0.0), *((r - r * math.cos(math.pi / 2 * j / k), r - r * math.sin(math.pi / 2 * j / k))
+                       for j in range(k - 1, 0, -1)), (0.0, r)]
+    section = [(-band, -band), (r, -band), *arc, (-band, r)]
+    tools = []
+    for e in edges:
+        region, outside = _straight_check_tools(e, r, band, "fillet")
+        _check_region(m, region, outside, FILLET_REFUSAL)
+        assert e.ends is not None and e.normals is not None
+        n1, n2 = e.normals
+        a = e.ends[0]
+        w = _unit(e.ends[1] - a)
+        cyl = _new_face_id(("cylinder", a - r * n1 - r * n2, w, r, n1, False))
+        _FILLET_FACES.add(cyl)
+        ids = [_new_face_id(("plane", n2, a + band * n2)), _new_face_id(("plane", n1, a - r * n1)),
+               *([cyl] * k), _new_face_id(("plane", n2, a - r * n2)), _new_face_id(("plane", n1, a + band * n1)),
+               _new_face_id(("plane", w, e.ends[1]))]
+        tools.append(_swept(_line_sections(e, section, band), closed=False, ids=ids))
+    _refuse_three_edge_corner(edges, "a corner where three filleted edges meet (OCCT puts a sphere patch there)")
+    _MAX_R[0] = max(_MAX_R[0], r)  # the arcs are inscribed polygons of radius r
+    # The removal by construction: per edge L times the spandrel (shoelace of the corner and the arc), less, at
+    # each corner two filleted edges share, the overlap: the integral over the depth w below their shared face of
+    # h(w)^2, h the spandrel's width, linear on each chord (the arc is symmetric in s and t, so either face).
+    poly = [(0.0, 0.0), *arc]
+    spandrel = 0.5 * abs(sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(poly, poly[1:] + poly[:1],
+                                                                             strict=True)))
+    corner = sum(abs(w1 - w0) * (h0 * h0 + h0 * h1 + h1 * h1) / 3
+                 for (h0, w0), (h1, w1) in itertools.pairwise(arc))
+    ends = [p for e in edges if e.ends is not None for p in e.ends]
+    shared = sum(bool(np.linalg.norm(p - q) <= 1e-9) for i, p in enumerate(ends) for q in ends[i + 1:])
+    removal = spandrel * sum(float(np.linalg.norm(e.ends[1] - e.ends[0])) for e in edges if e.ends is not None)
+    return tools, removal - shared * corner
 
 
 class Wire(Shape):
@@ -2307,6 +2428,20 @@ class Workplane:
         if not -CHAMFER_REACH <= length <= CHAMFER_REACH:  # before float(): 10 ** 400 overflows it (Codex r3 row 3)
             raise NotSupported("a chamfer length over 1e6 mm")
         return self.newObject([solid._chamfer(float(length), edges)])
+
+    def fillet(self, radius: float) -> Workplane:
+        """CadQuery 2.8's fillet: the edges on the stack (`edges()`), of the solid findSolid gives, one radius,
+        then `clean()` (the twin's faces are merged by surface already, and no face or edge query is answered
+        after a fillet)."""
+        if isinstance(radius, bool) or not isinstance(radius, (int, float)):
+            raise NotSupported("a fillet radius that is not a number")
+        solid = self.findSolid()
+        edges = self.edges().vals()
+        if len(edges) < 1:
+            raise ValueError("Fillets requires that edges be selected")
+        if not -CHAMFER_REACH <= radius <= CHAMFER_REACH:  # before float(), as chamfer (10 ** 400)
+            raise NotSupported("a fillet radius over 1e6 mm")
+        return self.newObject([solid._fillet(float(radius), edges)])
 
     def hole(self, diameter: float, depth: Any = None, clean: bool = True) -> Workplane:
         if clean is not True:

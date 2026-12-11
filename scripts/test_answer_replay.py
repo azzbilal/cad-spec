@@ -318,7 +318,9 @@ def test_render() -> None:
 
 def test_end_to_end() -> None:
     progs = [ar.Program(PLATE, "planar selectors"), ar.Program("import cadquery as cq\nresult = (\n", "x"),
-             ar.Program('import cadquery as cq\nresult = cq.Workplane().box(5, 5, 5).edges("|Z").fillet(1)\n',
+             # Twin step C answers a one-radius fillet of the |Z edges (it agrees with OCCT); every edge of a box
+             # (three filleted edges at each corner) stays refused by the shim.
+             ar.Program('import cadquery as cq\nresult = cq.Workplane().box(5, 5, 5).edges().fillet(1)\n',
                         "refused")]
     for p in progs:
         p.answers.append({"file": "results/runs/x.jsonl", "spec_id": "s", "key": ["r", "L1", "s", "0", "0"]})
@@ -496,7 +498,8 @@ def test_blob_id() -> None:
 
 
 LIST_BOX = "import cadquery as cq\nresult = cq.Workplane().box(10, 10, 4)\n"
-LIST_FILLET = 'import cadquery as cq\nresult = cq.Workplane().box(5, 5, 5).edges("|Z").fillet(1)\n'
+# A call shim_coverage refuses (a one-radius fillet is in the planar tier since twin step C).
+LIST_SHELL = 'import cadquery as cq\nresult = cq.Workplane().box(5, 5, 5).faces(">Z").shell(1)\n'
 
 
 def write_list(path: Path, lines: list[Any]) -> Path:
@@ -509,7 +512,7 @@ def test_load_programs() -> None:
     meta = {"population": "synthetic", "credit": "nobody"}
     with tempfile.TemporaryDirectory() as tmp:
         good = write_list(Path(tmp) / "l.jsonl", [{"meta": meta}, {"id": "b_2", "code": LIST_BOX},
-                                                  {"id": "a.1", "code": LIST_FILLET}, {"id": "c-3", "code": LIST_BOX}])
+                                                  {"id": "a.1", "code": LIST_SHELL}, {"id": "c-3", "code": LIST_BOX}])
         got_meta, progs = ar.load_programs(good)
         check("meta read from the first line", got_meta == meta, got_meta)
         check("list order and ids kept", [p.pid for p in progs] == ["b_2", "a.1", "c-3"], [p.pid for p in progs])
@@ -1130,11 +1133,12 @@ def test_list_end_to_end() -> None:
 
 def test_list_static_outcomes() -> None:
     """Codex review, round 5: in a list run, code that does not parse never starts a worker and is `program
-    failed` (record amendment, 3 December 2026, third part), while another static refusal (a selector
-    string, which shim_coverage refuses) stays `refused`. The truth is each program's text."""
+    failed` (record amendment, 3 December 2026, third part), while another static refusal (a shell, which
+    shim_coverage refuses; a one-radius fillet is planar since twin step C) stays `refused`. The truth is each
+    program's text."""
     with tempfile.TemporaryDirectory() as tmp:
         t = Path(tmp)
-        sel = 'import cadquery as cq\nresult = cq.Workplane().box(5, 5, 5).edges("|Z").fillet(1)\n'
+        sel = 'import cadquery as cq\nresult = cq.Workplane().box(5, 5, 5).faces(">Z").shell(1)\n'
         lst = write_list(t / "l.jsonl", [{"meta": {"population": "p", "credit": "synthetic, CC0"}},
                                          {"id": "a", "code": "import cadquery as cq\nresult = (\n"},
                                          {"id": "b", "code": sel}, {"id": "c", "code": PLATE}])
@@ -1146,7 +1150,7 @@ def test_list_static_outcomes() -> None:
         check("list run with static outcomes exits 0", code == 0, code)
         check("code that does not parse is a program failure", got.get("a") == ("program failed",
                                                                                  "static: does not parse"), got)
-        check("a selector string stays refused", got.get("b", ("",))[0] == "refused", got)
+        check("a static refusal stays refused", got.get("b", ("",))[0] == "refused", got)
         check("the plate agrees", got.get("c", ("",))[0] == "agree", got)
         text = out.read_text(encoding="utf-8") if out.exists() else ""
         check("report: one program failed, one refused", "| program failed | 1 | 1 |" in text
