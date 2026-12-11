@@ -20,6 +20,7 @@ Every expected value is a hand derivation, never a run of OCCT or of the shim it
 
 from __future__ import annotations
 
+import itertools
 import math
 import sys
 from pathlib import Path
@@ -1348,6 +1349,112 @@ def test_add_keeps_vals_live() -> None:
             "replaced stack list", "add() of two edges")
 
 
+def fillet_area(r: float, n: int = N) -> float:
+    """Section removed along one 90 degree edge by a fillet of radius r at level n: the r x r square less the
+    quarter of the inscribed n-gon about the arc's centre, r^2 - (n / 8) r^2 sin(2 pi / n) (tends to
+    (1 - pi / 4) r^2, OCCT's value)."""
+    return r * r - n / 8 * r * r * math.sin(2 * math.pi / n)
+
+
+def fillet_corner(r: float, n: int = N) -> float:
+    """Overlap of the removals of two filleted edges meeting at a box corner (the >Z loop), at level n: the
+    integral over the depth w below the shared face of h(w)^2, h the spandrel's width at depth w, linear on each
+    chord of the quarter n-gon (vertices r - r cos(phi), r - r sin(phi)): per chord dw (h0^2 + h0 h1 + h1^2) / 3
+    (tends to (5/3 - pi/2) r^3, the design note's corner term)."""
+    k = n // 4
+    pts = [(r - r * math.cos(math.pi / 2 * j / k), r - r * math.sin(math.pi / 2 * j / k)) for j in range(k + 1)]
+    out = 0.0
+    for (h0, w0), (h1, w1) in itertools.pairwise(pts):
+        out += abs(w1 - w0) * (h0 * h0 + h0 * h1 + h1 * h1) / 3
+    return out
+
+
+def test_fillet() -> None:
+    """Step C of docs/design/twin-chamfer-fillet.md: fillet of one radius r on straight 90 degree edges. Truth by
+    hand (P31): one edge of length L removes L fillet_area(r, n); the >Z loop of the 20 x 12 x 6 box removes
+    64 fillet_area - 4 fillet_corner (the union of the edge removals, measured against OCCT on 4 December 2026 to
+    9.3e-11 relative). OCCT 7.9.3 on 11 December 2026 (`measure_c.py`): the box's |Z fillet is (1 - pi/4) r^2 L
+    to 2.3e-13 mm3 at r = 0.5, 1, 2, turned 30 and 45 degrees and at (1000, 1000, 1000)."""
+    box = 'cq.Workplane("XY").box(20, 12, 6)'
+    for n in (64, 256, 1024):
+        for r in (0.5, 1.0, 2.0):
+            res, log = run(f"result = {box}.edges('|Z').fillet({r})", n)
+            want = 1440 - 4 * 6 * fillet_area(r, n)
+            check(f"fillet |Z r={r} n={n}", close(volume(res), want, 1e-12), (volume(res), want))
+            check(f"fillet r={r} n={n}: no logged call (OCCT's fillet is no _bool_op)", log == [], log)
+        res, _ = run(f"result = {box}.edges('|X').fillet(1)", n)
+        want = 1440 - 4 * 20 * fillet_area(1.0, n)
+        check(f"fillet |X r=1 n={n}", close(volume(res), want, 1e-12), (volume(res), want))
+        for r in (0.5, 1.0, 2.0):
+            want = 1440 - (64 * fillet_area(r, n) - 4 * fillet_corner(r, n))
+            res, _ = run(f"result = {box}.edges('>Z').fillet({r})", n)
+            check(f"fillet >Z loop r={r} n={n} (mitre union)", close(volume(res), want, 1e-12), (volume(res), want))
+        res, _ = run(f"result = {box}.faces('>Z').fillet(1)", n)
+        want = 1440 - (64 * fillet_area(1.0, n) - 4 * fillet_corner(1.0, n))
+        check(f"faces('>Z').fillet takes the face's four edges n={n}", close(volume(res), want, 1e-12),
+              (volume(res), want))
+    # The construction converges on OCCT's values (the extrapolation over levels relies on it).
+    check("fillet_area tends to (1 - pi/4) r^2", close(fillet_area(2.0, 1 << 16), (1 - math.pi / 4) * 4, 1e-8))
+    check("fillet_corner tends to (5/3 - pi/2) r^3", close(fillet_corner(2.0, 1 << 16), (5 / 3 - math.pi / 2) * 8,
+                                                             1e-8))
+    # Turned and moved boxes (OCCT exact to 1.6e-9 mm3 at 1e5, measure_c.py).
+    for turn in (30, 45):
+        for off in (0, 1000):
+            res, _ = run(f'result = cq.Workplane("XY").transformed(rotate=(0, 0, {turn})).box(20, 12, 6)'
+                         f'.translate(({off}, {off}, {off})).edges("|Z").fillet(1)')
+            want = 1440 - 4 * 6 * fillet_area(1.0)
+            check(f"fillet of a box turned {turn} degrees at {off}", close(volume(res), want, 1e-12),
+                  (volume(res), want))
+    # Face width: on a plain box (no circle before the fillet, facet depth 0) the limit is h = 2 r + 1e-4 + 1e-6
+    # for the four |X edges of a 12 x h section (OCCT fails only at h = 2 r, measure_c.py: the twin is stricter).
+    r = 1.0
+    for delta, ok in ((0.0, True), (1e-6, True), (-0.5e-6, False)):
+        h = 2 * r + 1e-4 + 1e-6 + delta
+        code = f"result = cq.Workplane('XY').box(20, 12, {h!r}).edges('|X').fillet({r})"
+        if ok:
+            res, _ = run(code)
+            want = 20 * 12 * h - 4 * 20 * fillet_area(r)
+            check(f"fillet face width h = 2r + 1e-4 + 1e-6 {delta:+g}", close(volume(res), want, 1e-12),
+                  (volume(res), want))
+        else:
+            refused(code, "fillet region", f"face width h = 2r + 1e-4 + 1e-6 {delta:+g}")
+    for tilt, ok in ((0.0, True), (1e-8, False)):
+        code = (f"result = cq.Workplane('XY').polyline([(0, 0), (10, 0), ({10 + tilt!r}, 10), (0, 10)]).close()"
+                ".extrude(6).edges('|Z').fillet(1)")
+        if ok:
+            res, _ = run(code)
+            check("rectangle prism |Z fillet", close(volume(res), 600 - 4 * 6 * fillet_area(1.0), 1e-12), volume(res))
+        else:
+            refused(code, "90 degrees", "fillet dihedral 90 + 1e-9 rad")
+    # Refusals.
+    refused(f"result = {box}.edges().fillet(1)", "three filleted edges", "every edge (OCCT: sphere patches)")
+    refused(f"result = {box}.edges('>Z or |Z').fillet(1)", "three filleted edges", "loop and verticals")
+    refused("result = cq.Workplane('XY').polyline([(0, 0), (20, 0), (20, 6), (8, 6), (8, 12), (0, 12)]).close()"
+            ".extrude(6).edges('|Z').fillet(1)", "fillet region", "concave edge of an L")
+    refused("result = cq.Workplane().cylinder(8, 5).edges('>Z').fillet(1)", "circle", "boss rim (a torus)")
+    refused(f"result = {box}.faces('>Z').workplane().hole(4).edges('>Z').fillet(0.5)", "circle", "bore mouth")
+    refused("result = cq.Workplane().cylinder(8, 5).edges('|Z').fillet(1)", "seam", "a cylinder's seam")
+    # Known limit (DECISIONS D28): OCCT leaves a bore's seam alone (measure_c.py row 7); the twin refuses it.
+    refused(f"result = {box}.faces('>Z').workplane().hole(4).edges('|Z').fillet(0.5)", "seam", "holed plate |Z")
+    # After a fillet the twin answers no face or edge query (the fillet face is a partial cylinder tangent to its
+    # planes, which the twin does not model as OCCT's faces and edges; known limit D28), so every chain is refused.
+    for after in ("faces()", "edges()", "faces('>Z')", "edges('>Z').chamfer(0.5)", "edges('>Z').fillet(0.5)"):
+        refused(f"result = {box}.edges('|Z').fillet(1).{after}", "filleted", f"after a fillet: {after}")
+    # Chains onto a chamfer: the fillet ends on the chamfer's face (OCCT off the union by 4.4e-8 relative, |X
+    # chamfer then |Z fillet; 6.2e-10 after the >Z loop, measurement 4 of 4 December 2026): refused.
+    refused(f"result = {box}.edges('|X').chamfer(1).edges('|Z').fillet(1)", "fillet region", "on a |X chamfer")
+    refused(f"result = {box}.edges('>Z').chamfer(0.5).edges('|Z').fillet(1)", "fillet region", "on a mitre corner")
+    refused(f"result = {box}.edges('>Z').fillet(0)", "radius", "r = 0")
+    refused(f"result = {box}.edges('>Z').fillet(10 ** 400)", "over 1e6", "r = 10 ** 400")
+    refused(f"result = {box}.edges('>Z').fillet(-(10 ** 400))", "radius", "r = -(10 ** 400)")
+    refused(f"a = {box}; b = {box}; result = b.newObject(a.edges('>Z').vals()).fillet(1)", "not the solid's own")
+    try:
+        run(f"result = {box}.faces('>Z').edges('|Z').fillet(1)")
+        check("empty edge selection raises ValueError", False, "no error")
+    except ValueError as exc:
+        check("empty fillet selection: CadQuery's message", "requires that edges be selected" in str(exc), str(exc))
+
+
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
@@ -1360,7 +1467,7 @@ def main() -> int:
               test_r1_row4_edge_identity, test_r1_row5_unordered_copies, test_r2_row1_hidden_tangency,
               test_r2_row2_unordered_through_builders, test_r2_row3_stack_union_guards, test_r2_row4_raw_booleans,
               test_r2_row5_findsolid_identity, test_r3_codex_rows, test_chamfer, test_chamfer_codex_r1,
-              test_chamfer_codex_r2, test_chamfer_codex_r3, test_chamfer_codex_r4):
+              test_chamfer_codex_r2, test_chamfer_codex_r3, test_chamfer_codex_r4, test_fillet):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run
