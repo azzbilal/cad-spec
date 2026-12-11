@@ -893,26 +893,34 @@ class Solid(Shape):
         """Solid.chamfer(d, None, edges): BRepFilletAPI_MakeChamfer, no `_bool_op`, so nothing is logged (the
         delivered volume and the next boolean's operand volumes carry it). The removals (`_chamfer_tools`) are cut
         from the solid in one boolean."""
+        m = self._edge_feature_part("chamfer", "length", d, edges)
+        return self._edge_feature_cut("chamfer", m, _chamfer_tools(m, edges, d))
+
+    def _edge_feature_part(self, what: str, size: str, d: float, edges: list[SolidEdge]) -> Any:
+        """The one manifold a chamfer or fillet (`what`) of size d (`size`: "length", "radius") may change, after
+        the guards both share (trust-check 9.16 and 9.17)."""
         if not d > REFUSE_GAP:
-            raise NotSupported("a chamfer length at most 1e-6 mm (OCCT fails on a length of 0)")
+            raise NotSupported(f"a {what} {size} at most 1e-6 mm (OCCT fails on a {size} of 0)")
         if not d <= CHAMFER_REACH:
-            raise NotSupported("a chamfer length over 1e6 mm")
-        self._refuse_raw("chamfer")
+            raise NotSupported(f"a {what} {size} over 1e6 mm")
+        self._refuse_raw(what)
         if len(self.parts) != 1 or self.part_origins is not None:
-            raise NotSupported("a chamfer of a compound")
+            raise NotSupported(f"a {what} of a compound")
         if any(e.owner is not self.origin for e in edges):
-            raise NotSupported("a chamfer of edges that are not the solid's own")
-        m3 = _mf()
+            raise NotSupported(f"a {what} of edges that are not the solid's own")
         m = self.parts[0]
         if not max(abs(float(v)) for v in m.bounding_box()) <= CHAMFER_REACH:
-            raise NotSupported("a chamfer of a part with a coordinate over 1e6 mm")
+            raise NotSupported(f"a {what} of a part with a coordinate over 1e6 mm")
         if not m.get_tolerance() <= CHAMFER_TOLERANCE:
-            raise NotSupported("a chamfer of a solid whose boolean tolerance is over 2e-7 mm (a coordinate of it, or "
+            raise NotSupported(f"a {what} of a solid whose boolean tolerance is over 2e-7 mm (a coordinate of it, or "
                                "of a tool that built it, over 2e5 mm)")
-        tools = _chamfer_tools(m, edges, d)
+        return m
+
+    def _edge_feature_cut(self, what: str, m: Any, tools: list[Any]) -> Solid:
+        m3 = _mf()
         r = m - (tools[0] if len(tools) == 1 else m3.Manifold.batch_boolean(tools, m3.OpType.Add))
         if len(_weld_groups(r)) != 1:
-            raise NotSupported("a chamfer that splits the solid")
+            raise NotSupported(f"a {what} that splits the solid")
         return Solid([r])
 
 
@@ -1382,6 +1390,46 @@ def _rim_sections(e: SolidEdge, corners: list[tuple[float, float]]) -> list[np.n
     return out
 
 
+def _straight_check_tools(e: SolidEdge, d: float, band: float, what: str) -> tuple[Any, list[Any]]:
+    """The check tools of a straight edge for a chamfer or fillet (`what`) of size d: the region square s, t in
+    [g, S], S = 2 d + CHAMFER_STRIP + band, from g to L - g along the edge, and the exterior slabs off both faces
+    and past both ends (`_chamfer_tools`, `_fillet_tools`). Refused first: faces not at 90 degrees, an edge
+    shorter than CHAMFER_EDGE."""
+    assert e.ends is not None and e.normals is not None
+    if abs(float(e.normals[0] @ e.normals[1])) > 1e-12:
+        raise NotSupported(f"a {what} edge whose faces do not meet at 90 degrees")
+    length = float(np.linalg.norm(e.ends[1] - e.ends[0]))
+    if not length >= CHAMFER_EDGE:
+        raise NotSupported(f"a {what} edge shorter than 1e-4 mm (OCCT fails at 1e-5 mm)")
+    g = CHAMFER_GAP
+    side = 2.0 * d + CHAMFER_STRIP + band
+    square = [(g, g), (side, g), (side, side), (g, side)]
+    banded = [(-band, -band), (side, -band), (side, side), (-band, side)]
+    beside = [[(-band, -band), (-g, -band), (-g, side), (-band, side)],
+              [(0.0, -band), (side, -band), (side, -g), (0.0, -g)]]
+    region = _swept(_span_sections(e, square, g, length - g), closed=False)
+    outside = [_swept(_span_sections(e, c, 0.0, length), closed=False) for c in beside]
+    outside += [_swept(_span_sections(e, banded, t0, t1), closed=False)
+                for t0, t1 in ((-band, -g), (length + g, length + band))]
+    return region, outside
+
+
+def _check_region(m: Any, region: Any, outside: list[Any], refusal: str) -> None:
+    """Missing material in the region, then any material in an exterior tool, each on its own (Codex r1 row 1: one
+    volume let the two cancel). Written to refuse unless the bound holds, so a NaN refuses (Codex r2 row 3)."""
+    if not (region - m).volume() <= 0.0:
+        raise NotSupported(refusal)
+    if not all((m ^ t).volume() <= 0.0 for t in outside):
+        raise NotSupported(refusal)
+
+
+def _refuse_three_edge_corner(edges: list[SolidEdge], refusal: str) -> None:
+    ends = [p for e in edges if e.ends is not None for p in e.ends]
+    for p in ends:
+        if sum(bool(np.linalg.norm(p - q) <= 1e-9) for q in ends) >= 3:
+            raise NotSupported(refusal)
+
+
 def _chamfer_tools(m: Any, edges: list[SolidEdge], d: float) -> list[Any]:
     """The removal of each edge for a chamfer of length d, after the checks that make it OCCT's chamfer.
 
@@ -1405,22 +1453,10 @@ def _chamfer_tools(m: Any, edges: list[SolidEdge], d: float) -> list[Any]:
     big = d + band
     cut_line = [(-band, -band), (big, -band), (-band, big)]
     side = 2.0 * d + CHAMFER_STRIP + band
-    square = [(g, g), (side, g), (side, side), (g, side)]
-    banded = [(-band, -band), (side, -band), (side, side), (-band, side)]
-    beside = [[(-band, -band), (-g, -band), (-g, side), (-band, side)],
-              [(0.0, -band), (side, -band), (side, -g), (0.0, -g)]]
     tools = []
     for e in edges:
         if e.ends is not None and e.normals is not None:
-            if abs(float(e.normals[0] @ e.normals[1])) > 1e-12:
-                raise NotSupported("a chamfer edge whose faces do not meet at 90 degrees")
-            length = float(np.linalg.norm(e.ends[1] - e.ends[0]))
-            if not length >= CHAMFER_EDGE:
-                raise NotSupported("a chamfer edge shorter than 1e-4 mm (OCCT fails at 1e-5 mm)")
-            region = _swept(_span_sections(e, square, g, length - g), closed=False)
-            outside = [_swept(_span_sections(e, c, 0.0, length), closed=False) for c in beside]
-            outside += [_swept(_span_sections(e, banded, t0, t1), closed=False)
-                        for t0, t1 in ((-band, -g), (length + g, length + band))]
+            region, outside = _straight_check_tools(e, d, band, "chamfer")
             n1, n2 = e.normals
             a = e.ends[0]
             ids = [_new_face_id(("plane", n2, a + band * n2)),
@@ -1453,17 +1489,9 @@ def _chamfer_tools(m: Any, edges: list[SolidEdge], d: float) -> list[Any]:
             raise NotSupported("a chamfer of a cylinder's seam (not measured)")
         else:
             raise NotSupported("a chamfer of this edge")
-        # Missing material in the region, then any material in an exterior tool, each on its own (Codex r1 row 1: one
-        # volume let the two cancel). Written to refuse unless the bound holds, so a NaN refuses (Codex r2 row 3).
-        if not (region - m).volume() <= 0.0:
-            raise NotSupported(CHAMFER_REFUSAL)
-        if not all((m ^ t).volume() <= 0.0 for t in outside):
-            raise NotSupported(CHAMFER_REFUSAL)
+        _check_region(m, region, outside, CHAMFER_REFUSAL)
         tools.append(tool)
-    ends = [p for e in edges if e.ends is not None for p in e.ends]
-    for p in ends:
-        if sum(bool(np.linalg.norm(p - q) <= 1e-9) for q in ends) >= 3:
-            raise NotSupported("a corner where three chamfered edges meet (OCCT adds a corner triangle)")
+    _refuse_three_edge_corner(edges, "a corner where three chamfered edges meet (OCCT adds a corner triangle)")
     return tools
 
 
