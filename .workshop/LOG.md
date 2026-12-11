@@ -264,3 +264,8 @@ State file of the integrator loop. Untracked; not part of any PR.
   a fillet, strip). Codex r1: 1 P2 (small fillet at 199000 mm off OCCT, Manifold moves arc vertices within its
   tolerance), test ff3408d, fix fa3e695 (cut checked against the constructed removal within 1e-10 of volume), docs
   d388d6f. Open findings 0.
+- 2026-12-11 Lane 1 autopilot L1-08: image cad-spec-benchcad rebuilt from main c9624c5 (steps A, B, C merged)
+  in a detached worktree, Dockerfile.benchcad unchanged. Attempts 1 (pip read timeout on the vtk wheel, about
+  83 kB/s) and 2 (DNS failure inside the pip step at 336 s) failed on the network; attempt 3 passed (pip layer
+  2,355 s). Image sha256:9dd1daae6740 (created 20:51:57Z), replaces sha256:99036240dcc3 (main 26a2a71).
+  Smoke: in-build --help checks and answer_replay.py --help under --network none, exit 0. Docker stopped.
