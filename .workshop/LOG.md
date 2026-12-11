@@ -253,3 +253,7 @@ State file of the integrator loop. Untracked; not part of any PR.
   the axis. Tests 422ae36, fix db8418a (refused over a 2e-7 mm boolean tolerance; padding at most r / 2), docs
   00efaac, bound and drill rows fc1036b. D25 (row 2 a known limit). No r5 (fix small). Open findings 0; #61
   merge waits on Bilal's base merge (conflict in test_cq_shim.py).
+- 2026-12-11 Lane 1 autopilot L1-11: base merge of origin/main 7a815f2 (#62) into loop/twin-chamfer as dc65781
+  (Bilal's ruling of 7 Dec). One conflict in scripts/test_cq_shim.py, two adjacent new test functions: both kept.
+  Full local suite passed (pytest 157 passed, 18 skipped). Codex read-only review of dc65781: no findings.
+  Pushed; #61 body updated (Review status: codex merge r1, Open findings 0).
