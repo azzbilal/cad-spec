@@ -197,3 +197,62 @@ Decision (Bilal):
    section planned for; the report says so.
 
 The sections above keep their original text.
+
+## Amendment, 11 December 2026 (written by the autopilot under queue item L1-09, Bilal's go; Bilal to review; before any program past position 2,000 was read and before anything of this measurement ran)
+
+What was known when this was written. The first 2,000 programs are measured and adjudicated
+(`docs/experiments/benchcad-replay-2000/`): 211 compared, 18 flags, all false after the verdict of 4
+December 2026 on 0867. Since that walk (main 05f16bd) the twin changed on main: touching faces welded
+before solids are counted (#53), cylinder, polygon, polyline and lineTo (#54, #56), edge selectors and
+single picks (#57, #60, #62), chamfer (#61) and fillet (#63). Main is at c9624c5; the image
+`cad-spec-benchcad` sha256:9dd1daae674032e1d0181947ec2b2a52b83cd1ffc601138c775464c19bacfa6e was built from
+it on 11 December 2026. No program at position 2,001 or later has been read by a person or by any
+analysis. The rows of positions 2,001 to 3,987 written by the walk of 3 December lie outside the
+repository and stay unread.
+
+Decision (the start position is queue item L1-09's; the rest is decision D36 in the workshop notes,
+decided by the autopilot, Bilal to review):
+1. Sample. Positions 3,988 to 5,987 of the frozen order (2,000 programs: the stems on lines 3,988 to
+   5,987 of `docs/experiments/benchcad-replay-sample-order.txt`), whatever number of them is compared.
+   The end is a fixed position chosen before any of them ran, so it cannot follow their outcomes. Reason
+   for 2,000: the same size as the first measurement, so coverage and the false-flag rate are set side
+   by side on equal footing; at the rate of 3 December (1,408 programs in 118 minutes at 2 at a time) one
+   at a time takes about 6 hours, more if the new twin checks are slower, while the rest of the order
+   (13,913 programs) would hold the heavy lock for about 40 hours.
+2. Excluded. Positions 2,001 to 3,987 ran on 3 December with the old twin; they are not run again, not
+   read and not reported beyond their positions. Positions from 5,988 on stay unread and held out for a
+   later measurement.
+3. List. The walk's program list holds the sample only: `scripts/benchcad_sample.py --programs <list>
+   --data <shards> --positions 3988-5987` checks the order against the pinned shards exactly as before
+   and writes only those 2,000 programs, with the range in its meta line. Position k of the list is
+   position k + 3,987 of the frozen order; the report's population line says so, and the recorded result
+   gives frozen positions.
+4. Run. One program at a time (`--jobs 1`), so the one container's memory cap is the whole 8 GB (ruling
+   4); everything else of the amendments of 3 December stands (one fresh locked container per program, no
+   network, no mount, the run label, the free-memory gate of 3,072 MB, resume after a crash under ruling
+   5). The command, from the branch that carries this amendment, after the image id is checked equal to
+   the one above: `python scripts/benchcad_docker.py run --data <shards> --out <new folder outside the
+   repository> --jobs 1 --positions 3988-5987 --execute`. No stopping rule on compared programs: the walk
+   ends at the end of the list.
+5. Flag rule unchanged: tolerance 3 E + 1e-9 x volume, refusal below convergence ratio 2, 256, 512 and
+   1024 segments (`scripts/answer_replay.py` at c9624c5); no tolerance band (ruling D16). Every flag is
+   adjudicated under ruling L2, and the report prints the two-sided 95% Clopper-Pearson interval (ruling
+   L3) for the number compared, which is not known before the run; per-operation counts stay secondary.
+6. Report. BenchCAD on its own line, set beside the first 2,000 (211 of 2,000 compared, 18 false flags).
+   The result goes in a new folder, `docs/experiments/benchcad-replay-3988/`; no file of the first
+   measurement is rewritten.
+
+The sections above keep their original text.
+
+### Correction, 11 December 2026 (Codex review round 2 of this amendment, before anything of the measurement ran)
+
+The amendment above is kept as written. Its sentence "No program at position 2,001 or later has been read by
+a person or by any analysis" is too broad. What holds: no person has read the code of any program past
+position 2,000, and no row, outcome or count of positions 2,001 and later has been read. What happened
+mechanically: on 3 December the walk's preparation wrote all 17,900 programs into its list (outside the
+repository), and its controller, when it loaded that list, passed every program's code to the static
+classifier (`shim_coverage.classify`, in memory); positions 2,001 to 3,987 then ran. In this record "unread"
+means the first sense: no person reads the code, and no outcome of a program outside the sample is computed,
+written or read. The list step of this measurement checks the order on the `stem` and `family` columns, then
+reads the `code` column only for the sample's stems; Parquet decompresses whole pages, so pages that also hold
+other programs' code pass through the reader, but only the sample's code is returned and written.

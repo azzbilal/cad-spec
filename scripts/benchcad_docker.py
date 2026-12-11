@@ -18,6 +18,7 @@ lane 2's regression).
     python scripts/benchcad_docker.py smoke-summary --out OUT_DIR                  # outcomes and extra time
     python scripts/benchcad_sample.py --download DATA_DIR                          # host, network
     python scripts/benchcad_docker.py run --data DATA_DIR --out OUT_DIR [--resume]  # the BenchCAD walk
+    python scripts/benchcad_docker.py run --data DATA_DIR --out OUT_DIR --jobs 1 --positions 3988-5987  # a cut
 
 Add --execute to build, smoke or run to run the printed commands in order. The smoke test passes when
 every program has the same outcome on the host and in its container; the summary also gives the extra
@@ -96,10 +97,38 @@ def _smoke_list(programs: Path) -> None:
         raise ValueError(f"{programs.name} is not a dev export (answer_replay.py --export-programs)")
 
 
+def _list_positions(programs: Path) -> Any:
+    """The `positions` of a built program list's meta line (None for a list of the whole order)."""
+    with programs.open(encoding="utf-8") as f:
+        first = f.readline()
+    try:
+        meta = json.loads(first).get("meta", {})
+    except (json.JSONDecodeError, AttributeError):
+        meta = {}
+    return meta.get("positions") if isinstance(meta, dict) else None
+
+
+def _check_cut(programs: Path, positions: tuple[int, int]) -> None:
+    """A built cut list is reused only when its programs are exactly lines first to last of the frozen order
+    file, in order (Codex r1: a list cut short by a crash would end the walk early)."""
+    import benchcad_sample
+
+    first, last = positions
+    want = benchcad_sample.ORDER_FILE.read_text(encoding="utf-8").splitlines()[first - 1:last]
+    with programs.open(encoding="utf-8") as f:
+        f.readline()
+        got = [json.loads(line).get("id") for line in f if line.strip()]
+    if got != want or len(want) != last - first + 1:
+        raise ValueError(f"{programs} does not hold positions {first} to {last} of the frozen order; "
+                         "build it again in a new folder")
+
+
 def commands(kind: str, data: Path | None = None, out: Path | None = None, programs: Path | None = None,
-             jobs: int = JOBS, resume: bool = False) -> list[list[str]]:
+             jobs: int = JOBS, resume: bool = False, positions: tuple[int, int] | None = None) -> list[list[str]]:
     """The host commands, in order, for `build`, `smoke` (a program list on the host, then in one container
-    per program) or `run` (the BenchCAD walk). Raises ValueError for a missing or misplaced folder."""
+    per program) or `run` (the BenchCAD walk). Raises ValueError for a missing or misplaced folder.
+    `positions` (first, last) walks only that part of the frozen order, to the end of the list, with no stop
+    on compared programs (record amendment of 11 December 2026); a list already built must hold that range."""
     py = sys.executable
     if kind == "build":
         return [["docker", "build", "-f", str(ROOT / DOCKERFILE), "-t", IMAGE, str(ROOT)]]
@@ -122,9 +151,15 @@ def commands(kind: str, data: Path | None = None, out: Path | None = None, progr
         if _overlap(out, data):
             raise ValueError("--out and --data overlap; keep the shards apart from the outputs")
         lst = str(out / "programs.jsonl")
-        prep = [py, str(ROOT / "scripts" / "benchcad_sample.py"), "--programs", lst, "--data", str(data)]
-        walk = [*replay, *boxed, "--programs", lst, "--stop-compared", str(STOP), "--min-free-mb", str(MIN_FREE_MB),
+        cut = ["--positions", f"{positions[0]}-{positions[1]}"] if positions else []
+        prep = [py, str(ROOT / "scripts" / "benchcad_sample.py"), "--programs", lst, "--data", str(data), *cut]
+        stop = [] if positions else ["--stop-compared", str(STOP)]
+        walk = [*replay, *boxed, "--programs", lst, *stop, "--min-free-mb", str(MIN_FREE_MB),
                 "--out", str(out / "benchcad-replay.md"), *(["--resume"] if resume else [])]
+        if Path(lst).exists() and _list_positions(Path(lst)) != (list(positions) if positions else None):
+            raise ValueError(f"{lst} holds positions {_list_positions(Path(lst))}, not the ones asked for")
+        if Path(lst).exists() and positions:
+            _check_cut(Path(lst), positions)
         # A resume, or a run whose list was built but which stopped before its first row (Codex review,
         # round 2), reuses the list; answer_replay checks it against the rows' provenance on a resume.
         return [walk] if resume or Path(lst).exists() else [prep, walk]
@@ -168,6 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--programs", type=Path, help="smoke: program list")
     ap.add_argument("--jobs", type=int, default=JOBS)
     ap.add_argument("--resume", action="store_true", help="run: continue OUT/benchcad-replay.jsonl")
+    ap.add_argument("--positions", help="run: walk only positions FIRST-LAST of the frozen order (1-based)")
     ap.add_argument("--execute", action="store_true", help="run the commands (only after Bilal's go)")
     a = ap.parse_args(argv)
     if a.kind == "smoke-summary":
@@ -179,7 +215,12 @@ def main(argv: list[str] | None = None) -> int:
         print(text)
         return 0 if ok else 1
     try:
-        cmds = commands(a.kind, a.data, a.out, a.programs, a.jobs, a.resume)
+        cut = None
+        if a.positions is not None:
+            import benchcad_sample
+
+            cut = benchcad_sample.parse_positions(a.positions)
+        cmds = commands(a.kind, a.data, a.out, a.programs, a.jobs, a.resume, cut)
     except ValueError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1

@@ -25,6 +25,7 @@ first step that reads the `code` column.
     python scripts/benchcad_sample.py --out DIR   # network: writes DIR/order.txt and DIR/summary.json
     python scripts/benchcad_sample.py --download DATA_DIR                      # network, host side
     python scripts/benchcad_sample.py --programs LIST.jsonl --data DATA_DIR    # offline, in the container
+    python scripts/benchcad_sample.py --programs LIST.jsonl --data DATA_DIR --positions 3988-5987   # a cut
 """
 
 from __future__ import annotations
@@ -183,14 +184,30 @@ def download(data: Path) -> list[str]:
     return problems
 
 
+def parse_positions(text: str) -> tuple[int, int]:
+    """`FIRST-LAST`, 1-based and inclusive, FIRST at least 1 and at most LAST (ValueError otherwise)."""
+    parts = text.split("-")
+    if len(parts) != 2 or not all(x.isdigit() for x in parts):
+        raise ValueError(f"--positions {text!r} is not FIRST-LAST")
+    first, last = int(parts[0]), int(parts[1])
+    if not 1 <= first <= last:
+        raise ValueError(f"--positions {text!r}: need 1 <= FIRST <= LAST")
+    return first, last
+
+
 def program_list(data: Path, order_path: Path = ORDER_FILE, shards: dict[str, str] | None = None,
-                 order_sha256: str = ORDER_SHA256) -> str:
+                 order_sha256: str = ORDER_SHA256, positions: tuple[int, int] | None = None) -> str:
     """The program list for `answer_replay.py --programs` (offline). Refuses (ValueError) unless the order file
     has the recorded sha256, every shard has its pinned sha256, and the order rebuilt from the shards' own
-    `stem` and `family` columns equals the order file byte for byte (so every stem is present once)."""
+    `stem` and `family` columns equals the order file byte for byte (so every stem is present once).
+    `positions` (first, last), 1-based and inclusive, writes only that part of the order (record amendment of
+    11 December 2026); the meta line names the range and the population line maps list position k to order
+    position k + first - 1."""
     import pyarrow.parquet as pq
 
     shards = SHARDS if shards is None else shards
+    if positions is not None and not 1 <= positions[0] <= positions[1]:
+        raise ValueError(f"positions {positions}: need 1 <= first <= last")
     order = order_path.read_bytes()
     if hashlib.sha256(order).hexdigest() != order_sha256:
         raise ValueError(f"{order_path.name}: sha256 is not the recorded {order_sha256[:12]}")
@@ -199,13 +216,51 @@ def program_list(data: Path, order_path: Path = ORDER_FILE, shards: dict[str, st
         raise ValueError("; ".join(problems))
     rows: list[dict[str, Any]] = []
     for name in shards:
-        rows.extend(pq.read_table(data / name, columns=["stem", "family", "code"]).to_pylist())
+        rows.extend(pq.read_table(data / name, columns=["stem", "family"]).to_pylist())
     kept, _ = select(rows)
     if order_text(kept).encode("utf-8") != order:
         raise ValueError("the order rebuilt from the shards differs from the frozen order file")
-    code = {str(r["stem"]): r["code"] for r in rows}  # stems are unique: select() excludes repeats
-    meta = {"population": POPULATION, "credit": CREDIT, "revision": REVISION, "order_sha256": order_sha256}
+    meta: dict[str, Any] = {"population": POPULATION, "credit": CREDIT, "revision": REVISION,
+                            "order_sha256": order_sha256}
+    if positions is not None:
+        first, last = positions
+        if last > len(kept):
+            raise ValueError(f"positions {first} to {last}: the order holds {len(kept)}")
+        kept = kept[first - 1:last]
+        meta["positions"] = [first, last]
+        meta["population"] = (f"{POPULATION}; positions {first} to {last} of that order only (list position k is "
+                              f"order position k + {first - 1})")
+    # The code column is read last and only for the listed stems (Codex r1: a cut reads no other program's
+    # code); stems are unique, select() excludes repeats.
+    want = set(kept)
+    code: dict[str, Any] = {}
+    for name in shards:
+        for r in pq.read_table(data / name, columns=["stem", "code"], filters=[("stem", "in", sorted(want))]
+                               ).to_pylist():
+            code[str(r["stem"])] = r["code"]
+    if set(code) != want:
+        raise ValueError("the shards do not hold the code of every listed program once")
     return "".join(json.dumps(r) + "\n" for r in [{"meta": meta}, *({"id": s, "code": code[s]} for s in kept)])
+
+
+def publish(text: str, dest: Path) -> None:
+    """Write `text` to `dest` so that the file appears only when complete (Codex r1) and never replaces a file
+    already there (FileExistsError; Codex r2: two preparations into one folder). Each writer stages in its own
+    file. Windows' rename refuses an existing destination; elsewhere a hard link does (exFAT has no links)."""
+    import os
+    import tempfile
+
+    fd, tmp = tempfile.mkstemp(prefix=dest.name + ".", suffix=".part", dir=dest.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        if os.name == "nt":
+            os.rename(tmp, dest)
+        else:
+            os.link(tmp, dest)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -215,6 +270,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--download", type=Path, help="fetch the pinned shards into this folder (network)")
     mode.add_argument("--programs", type=Path, help="write the program list here (offline; needs --data)")
     ap.add_argument("--data", type=Path, help="folder holding the shards (as --download writes them)")
+    ap.add_argument("--positions", help="--programs: write only positions FIRST-LAST of the order (1-based)")
     a = ap.parse_args(argv)
     if a.download:
         problems = download(a.download)
@@ -226,12 +282,18 @@ def main(argv: list[str] | None = None) -> int:
             print("refused: --programs needs --data and a path that does not exist yet", file=sys.stderr)
             return 1
         try:
-            text = program_list(a.data)
+            cut = parse_positions(a.positions) if a.positions is not None else None
+            text = program_list(a.data, positions=cut)
         except ValueError as exc:
             print(f"refused: {exc}", file=sys.stderr)
             return 1
-        a.programs.write_text(text, encoding="utf-8", newline="\n")
-        print(f"wrote {text.count(chr(10)) - 1} programs in the frozen order: {a.programs}")
+        try:
+            publish(text, a.programs)
+        except FileExistsError:
+            print(f"refused: {a.programs} appeared while the list was built", file=sys.stderr)
+            return 1
+        where = f", positions {cut[0]} to {cut[1]}" if cut else ""
+        print(f"wrote {text.count(chr(10)) - 1} programs in the frozen order{where}: {a.programs}")
         return 0
     rows = fetch()
     kept, excluded = select(rows)
