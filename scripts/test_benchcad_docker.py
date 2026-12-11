@@ -82,6 +82,35 @@ def test_host_commands() -> None:
         again = bd.commands("run", Path(d), Path(o))
         check("a built list is reused by a fresh run (stopped before its first row)", len(again) == 1
               and "--resume" not in again[0], again)
+    with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as o:
+        cut = bd.commands("run", Path(d), Path(o), jobs=1, positions=(3988, 5987))
+        prep, walk = (" ".join(c) for c in cut)
+        check("cut run: the list holds positions 3,988 to 5,987 only", "--positions 3988-5987" in prep, prep)
+        check("cut run: no stop on compared programs, the walk ends with the list", "--stop-compared" not in walk,
+              walk)
+        check("cut run: one program at a time, the whole 8 GB", "--jobs 1" in walk
+              and "--container-memory 8192m" in walk, walk)
+        lst = Path(o) / "programs.jsonl"
+        lst.write_text(json.dumps({"meta": {"positions": [3988, 5987]}}) + "\n", encoding="utf-8")
+        check("cut run: a built list of the same range is reused",
+              len(bd.commands("run", Path(d), Path(o), jobs=1, positions=(3988, 5987))) == 1)
+        for name, meta in (("another range", {"positions": [1, 2000]}), ("no range", {})):
+            lst.write_text(json.dumps({"meta": meta}) + "\n", encoding="utf-8")
+            try:
+                bd.commands("run", Path(d), Path(o), jobs=1, positions=(3988, 5987))
+                check(f"cut run refused: a built list with {name}", False, "accepted")
+            except ValueError:
+                pass
+        lst.write_text(json.dumps({"meta": {"positions": [3988, 5987]}}) + "\n", encoding="utf-8")
+        try:
+            bd.commands("run", Path(d), Path(o))
+            check("full run refused: a built list holding a cut", False, "accepted")
+        except ValueError:
+            pass
+    check("--positions parsed on the command line", bd.main(
+        ["run", "--data", str(Path(tempfile.gettempdir()) / "cad-spec-no-data"), "--out",
+         str(Path(tempfile.gettempdir()) / "cad-spec-no-out"), "--positions", "9-3"]) == 1)
+    with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as o:
         dev = Path(o) / "dev10.jsonl"
         dev.write_text(json.dumps({"meta": {"population": "the 10 lowest-id ... (container smoke test; not a "
                                             "measurement)", "credit": ""}}) + "\n", encoding="utf-8")

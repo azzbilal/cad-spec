@@ -145,6 +145,47 @@ def test_program_list() -> None:
               bs.shard_problems(data, shards))
 
 
+def test_program_list_positions() -> None:
+    """A cut of the frozen order (record amendment of 11 December 2026): only positions first to last, in
+    order, with the range and the position map in the meta line; the order checks run as for the full list."""
+    rows = [(f"part_{i:06d}_s7", "part", f"result = {i}\n") for i in range(1, 7)]
+    stems = [r[0] for r in rows]
+    order = sorted(stems, key=lambda s: hashlib.sha256((SEED + s).encode("utf-8")).hexdigest())
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp) / "data"
+        shards = {"code_gen/data/a.parquet": write_shard(data / "code_gen/data/a.parquet", rows)}
+        order_path = Path(tmp) / "order.txt"
+        order_path.write_bytes("".join(s + "\n" for s in order).encode("utf-8"))
+        order_sha = hashlib.sha256(order_path.read_bytes()).hexdigest()
+        text = bs.program_list(data, order_path, shards, order_sha, positions=(3, 5))
+        lines = [json.loads(x) for x in text.splitlines()]
+        meta = lines[0].get("meta", {})
+        check("cut: positions 3 to 5 of the order, in order", [x["id"] for x in lines[1:]] == order[2:5], lines[1:])
+        check("cut: the range in the meta line", meta.get("positions") == [3, 5], meta)
+        check("cut: population maps list position k to order position k + 2",
+              "positions 3 to 5" in meta.get("population", "") and "k + 2" in meta.get("population", ""), meta)
+        check("cut: credit kept", "CC-BY-4.0" in meta.get("credit", ""), meta)
+        whole = bs.program_list(data, order_path, shards, order_sha, positions=(1, 6))
+        check("cut of the whole order: same programs as no cut",
+              whole.splitlines()[1:] == bs.program_list(data, order_path, shards, order_sha).splitlines()[1:])
+        for bad in ((0, 2), (4, 3), (5, 7), (2, 0)):
+            try:
+                bs.program_list(data, order_path, shards, order_sha, positions=bad)
+                check(f"refused: positions {bad}", False, "accepted")
+            except ValueError:
+                pass
+        check("--positions parses FIRST-LAST", bs.parse_positions("3988-5987") == (3988, 5987))
+        for bad_text in ("3988", "5987-3988", "0-5", "a-b", "3988-", "-5", "1-2-3"):
+            try:
+                bs.parse_positions(bad_text)
+                check(f"--positions refused: {bad_text!r}", False, "accepted")
+            except ValueError:
+                pass
+        out = Path(tmp) / "cut.jsonl"
+        check("--positions with a bad range refused before reading", bs.main(
+            ["--programs", str(out), "--data", str(data), "--positions", "5-3"]) == 1 and not out.exists())
+
+
 def test_run_time_pins() -> None:
     check("order sha256 is the record's", bs.ORDER_SHA256
           == "c4a498e0cb8687aa17fc3d086c083b96add23eaf6e88e88ab9aed3976ad62fc1", bs.ORDER_SHA256)
@@ -192,7 +233,7 @@ def test_download() -> None:
 
 def main() -> int:
     for t in (test_key, test_select, test_order_text, test_pinned_source, test_program_list,
-              test_run_time_pins, test_download):
+              test_program_list_positions, test_run_time_pins, test_download):
         try:
             t()
         except BaseException as exc:  # a crash in one test is a failure, not the end of the run
