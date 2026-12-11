@@ -1825,6 +1825,17 @@ refusal are the chamfer's (9.16), shared through helpers (a pure refactor, its o
   corner, and CadQuery's empty-selection error. Mutation check (11 December 2026, `mutate_fillet.py`):
   dropping the region check, the three-edge refusal or the face record, one arc vertex fewer, and the region for
   r / 2 each fail the test.
+- Codex r1 (11 December 2026, `probe_f1.py`, output beside it). Manifold moves the arc's vertices within its
+  boolean tolerance (1e-12 of the largest coordinate); the chamfer, with no near-tangent facets, stays exact.
+  A 0.0004 x 0.0004 x 1 mm box at (199000, 199000, 199000) with a 1e-4 mm `|Z` fillet passed every guard and
+  the replay flagged OCCT's right answer (4.7e-11 mm3 against a tolerance of 4.5e-12). The cut is now checked
+  against the removal known by construction (the spandrel's area times the edge lengths, less the chord
+  integral at each corner two filleted edges share) and refused when they differ by more than
+  FILLET_REMOVAL_CHECK = 1e-10 of the result's volume, a tenth of the replay's 1e-9 x volume term (P27: refused,
+  not absorbed). Measured: the 20 x 12 x 6 box at 1e5 mm is 5e-8 mm3 (3.5e-11) off at n = 64 and answered; at
+  1e3 to 1.99e5 mm every r = 1 and r = 0.01 row stays under 1.5e-8 mm3. `test_fillet_codex_r1` (refusal rows
+  failing on d63b030): the Codex case refused at n = 64, 256, 1024; the box at 1e5 answered within 1e-10 of its
+  hand value; the small fillet at the origin to 1e-12.
 
 ## Appendix: raw probe output (copied before the probes were deleted)
 
