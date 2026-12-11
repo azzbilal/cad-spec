@@ -794,15 +794,6 @@ def test_edges() -> None:
         got = tuple(float(c) for c in edge.Center().v)
         check(f"one edge answered by {how}: midpoint (10, 0, 3)", edge.geomType() == "LINE" and near(
             got, (10.0, 0.0, 3.0), 1e-12), (edge.geomType(), got))
-    # Codex review of the main merge (P2): add() of a one-edge selection extends the stack in place, as
-    # CadQuery 2.8 does (vals() is the stack list itself), so a reference taken before stays live: 2 entries.
-    # Nothing is ambiguous, so the stack stays ordered and first() answers the box.
-    (w, before), _ = run("w = cq.Workplane().box(20, 20, 6)\nbefore = w.vals()\n"
-                         "w.add(cq.Workplane().box(20, 20, 6).edges('>Z').edges('>X'))\nresult = (w, before)")
-    check("add() of one edge keeps vals() live: 2 entries", len(before) == 2 and before is w.objects, len(before))
-    check("add() of one edge keeps the stack ordered: first() is the box",
-          isinstance(w.first().val(), cq.Solid), type(w.first().val()).__name__)
-
     # The selection signature is the same at every level (analytic centres, sorted).
     sigs = []
     for n in (64, 1024):
@@ -1330,12 +1321,40 @@ def test_chamfer_codex_r4() -> None:
                   isinstance(got, float) and close(got, want, 1e-12), (got, want))
 
 
+def test_add_keeps_vals_live() -> None:
+    # The top of a box has one edge at +X and two parallel to X. Adding either selection must
+    # extend the original list, as measured in CadQuery 2.8. Adding the pair introduces D19's guard.
+    for selector, n_edges in ((">X", 1), ("|X", 2)):
+        for arg in ("edges", "edges.vals()"):
+            code = ("w = cq.Workplane().box(20, 20, 6)\nbox = w.val()\nbefore = w.vals()\n"
+                    f"edges = cq.Workplane().box(20, 20, 6).edges('>Z').edges({selector!r})\n"
+                    f"w.add({arg})\n")
+            (w, box, before), _ = run(code + "result = (w, box, before)")
+            case = f"add({arg}) with {n_edges} selected"
+            check(f"{case} keeps vals() live: {1 + n_edges} entries",
+                  len(before) == 1 + n_edges and before is w.vals(),
+                  f"retained={len(before)}, current={w.size()}, same list={before is w.vals()}")
+            check(f"{case} retains the box and adds {n_edges} edges",
+                  sum(o is box for o in before) == 1 and sum(isinstance(o, cq.SolidEdge) for o in before) == n_edges)
+            if n_edges == 1:
+                check(f"{case} leaves the first entry accessible", w.first().val() is box and before[0] is box)
+            else:
+                for pick in ("w.first()", "w.vals()[0]", "before[0]", "before.copy()[0]", "before.pop()"):
+                    refused(code + f"result = {pick}", "positional pick", f"{case}: {pick}")
+    # A stack list the program replaced with a plain list cannot carry the unordered mark: adding the
+    # two-edge selection to it is refused, never answered unguarded (review of L1-10).
+    refused("w = cq.Workplane().box(20, 20, 6)\nw.objects = list(w.objects)\n"
+            "w.add(cq.Workplane().box(20, 20, 6).edges('>Z').edges('|X'))\nresult = w",
+            "replaced stack list", "add() of two edges")
+
+
 def main() -> int:
     for t in (test_plate_with_four_holes, test_projected_origin_and_centre_of_mass, test_selectors,
               test_circles_extrude_and_thru_cut, test_union_blind_hole_and_stack, test_refusals,
               test_unfused_stacks, test_overlap_hidden_by_facets, test_unordered_positional_picks,
               test_unordered_face_picks, test_ordered_face_and_edge_picks,
               test_vertices_far_from_origin, test_exact_profile_coordinates, test_face_contact_weld,
+              test_add_keeps_vals_live,
               test_cylinder, test_polygon, test_line_outlines, test_edges,
               test_r1_row2_seam_per_circle, test_r1_row1_half_cylinders, test_r1_row6_separated_coaxial,
               test_r1_row4_edge_identity, test_r1_row5_unordered_copies, test_r2_row1_hidden_tangency,

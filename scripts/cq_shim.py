@@ -694,21 +694,23 @@ def _separate_union(parts: list[Any], what: str) -> Any:
     return u
 
 
-class _Unordered(list):  # type: ignore[type-arg]
-    """Topology collections in engine-specific order.
+class _Stack(list[Any]):
+    """A Workplane stack or topology collection with an optional unordered mark.
 
-    Indexing, slicing and `pop` refuse positional access among several entries. Copies preserve the
-    guard. Bulk iteration supports order-independent operations such as summing. Picks through iteration
-    or conversion to an ordinary list bypass the guard (trust-check.md 9.12).
+    The mark can be set in place, so an existing `vals()` reference acquires the same guard as the
+    Workplane. When marked, indexing, slicing and `pop` refuse positional access among several entries.
+    Copies preserve the mark. Bulk iteration supports order-independent operations such as summing.
+    Picks through iteration or conversion to an ordinary list bypass the guard (trust-check.md 9.12).
     """
 
-    def __init__(self, values: Iterable[Any], *, kind: str = "solids") -> None:
+    def __init__(self, values: Iterable[Any] = (), *, unordered_kind: str | None = None) -> None:
         super().__init__(values)
-        self.kind = kind
+        self.unordered_kind = unordered_kind
 
     def _refuse_pick(self) -> None:
-        if len(self) > 1:
-            raise NotSupported(f"positional pick among unordered {self.kind} (OCCT's order is not reproduced)")
+        if self.unordered_kind is not None and len(self) > 1:
+            raise NotSupported(f"positional pick among unordered {self.unordered_kind} "
+                               "(OCCT's order is not reproduced)")
 
     def __getitem__(self, i: Any) -> Any:
         self._refuse_pick()
@@ -718,8 +720,12 @@ class _Unordered(list):  # type: ignore[type-arg]
         self._refuse_pick()
         return super().pop(i)
 
-    def copy(self) -> _Unordered:
-        return _Unordered(self, kind=self.kind)
+    def copy(self) -> _Stack:
+        return _Stack(self, unordered_kind=self.unordered_kind)
+
+
+def _unordered_kind(objs: object) -> str | None:
+    return objs.unordered_kind if isinstance(objs, _Stack) else None
 
 
 def _parent_face(objs: list[Any]) -> Any:
@@ -728,7 +734,7 @@ def _parent_face(objs: list[Any]) -> Any:
     loop/twin-edges-v2: the four top faces of boxes built per edge), so the first is taken; otherwise the pick
     stays refused (D19). An empty stack gives None (the stack's own plane, as `val()`'s Vector)."""
     items = list(objs)  # iteration is order free; indexing an unordered list refuses
-    if isinstance(objs, _Unordered) and len(items) > 1 and all(
+    if _unordered_kind(objs) is not None and len(items) > 1 and all(
             isinstance(o, Face) and o.kind == "plane"
             and float(np.max(np.abs(o.normal - items[0].normal))) <= 1e-12 for o in items):
         return items[0]
@@ -738,7 +744,9 @@ def _parent_face(objs: list[Any]) -> Any:
 def _like(src: list[Any], out: list[Any]) -> list[Any]:
     """`out`, built one item per item of `src` in its order, keeps `src`'s unordered mark (Codex r2 of
     loop/twin-edges-v2: `edges('>Z').box(1, 1, 1, combine=False).first()` picked another edge's box)."""
-    return _Unordered(out, kind="items") if isinstance(src, _Unordered) and len(out) > 1 else out
+    if _unordered_kind(src) is not None and len(out) > 1:
+        return _Stack(out, unordered_kind="items")
+    return out
 
 
 class Shape:
@@ -810,11 +818,11 @@ class Solid(Shape):
 
     def Faces(self) -> list[Face]:  # noqa: N802
         self._refuse_raw("faces")
-        return _Unordered(self._by_part("faces", _faces_of), kind="faces")
+        return _Stack(self._by_part("faces", _faces_of), unordered_kind="faces")
 
     def Edges(self) -> list[SolidEdge]:  # noqa: N802
         self._refuse_raw("edges")
-        return _Unordered(self._by_part("edges", _edges_of), kind="edges")
+        return _Stack(self._by_part("edges", _edges_of), unordered_kind="edges")
 
     def Solids(self) -> list[Solid]:  # noqa: N802
         out = []
@@ -824,7 +832,7 @@ class Solid(Shape):
                 kid.origin = origin  # a compound's solids share its edges in OCCT
                 kid.raw = self.raw
                 out.append(kid)
-        return _Unordered(out) if not self.ordered and len(out) > 1 else out
+        return _Stack(out, unordered_kind="solids") if not self.ordered and len(out) > 1 else out
 
     def _bool(self, kind: str, tools: list[Solid], args: list[Any] | None = None, halves: bool = False) -> Solid:
         """One `_bool_op` call: `args` are the argument operands (default: this shape), tools the rest. `halves`:
@@ -914,7 +922,7 @@ def _compound(shapes: list[Any]) -> Solid:
         if not isinstance(s, Solid):
             raise NotSupported(f"compound of {type(s).__name__}")
         parts.extend(s.parts)
-    out = Solid(parts, ordered=all(s.ordered for s in shapes) and not isinstance(shapes, _Unordered))
+    out = Solid(parts, ordered=all(s.ordered for s in shapes) and _unordered_kind(shapes) is None)
     out.raw = any(s.raw for s in shapes)
     return out
 
@@ -1644,7 +1652,7 @@ class Workplane:
             raise NotSupported(f"Workplane({type(inPlane).__name__})")
         if obj is not None:
             raise NotSupported("Workplane(obj=...)")
-        self.objects: list[Any] = []
+        self.objects: list[Any] = _Stack()
         self.parent: Workplane | None = None
         self.ctx = _Ctx()
 
@@ -1658,7 +1666,7 @@ class Workplane:
         ns = Workplane.__new__(Workplane)
         ns.plane = self.plane.copy()
         ns.parent = self
-        ns.objects = objs.copy() if isinstance(objs, _Unordered) else list(objs)
+        ns.objects = _Stack(objs, unordered_kind=_unordered_kind(objs))
         ns.ctx = self.ctx
         return ns
 
@@ -1703,19 +1711,23 @@ class Workplane:
         return rv
 
     def add(self, obj: Any) -> Workplane:
-        """Appends to this stack, in place (CadQuery's `vals()` is the stack list itself). An unordered selection
-        of several (`_Unordered`) makes the stack unordered: a positional pick stays refused after add() (Codex
-        r1 of loop/twin-edges). A selection of one is not ambiguous and leaves the list in place (Codex review
-        of the main merge: `before = w.vals()` kept 1 entry where CadQuery 2.8 has 2)."""
+        """Append in place so any earlier `vals()` reference stays live, as in CadQuery.
+
+        Several unordered entries mark the same list, including through existing references.
+        A singleton leaves the stack's order mark as it was.
+        """
+        items = obj.objects if isinstance(obj, Workplane) else obj
+        if isinstance(items, list):
+            kind = _unordered_kind(items)
+            if kind is not None and len(items) > 1:
+                if not isinstance(self.objects, _Stack):
+                    raise NotSupported("add() of an unordered selection to a replaced stack list")
+                self.objects.unordered_kind = self.objects.unordered_kind or kind
+            self.objects.extend(items)
+        else:
+            self.objects.append(items)
         if isinstance(obj, Workplane):
             self._merge_tags(obj)
-            obj = obj.objects
-        if isinstance(obj, list):
-            if isinstance(obj, _Unordered) and len(obj) > 1 and not isinstance(self.objects, _Unordered):
-                self.objects = _Unordered(self.objects, kind=obj.kind)
-            self.objects.extend(obj)
-        else:
-            self.objects.append(obj)
         return self
 
     def tag(self, name: str) -> Workplane:
@@ -1748,7 +1760,7 @@ class Workplane:
             if found:
                 if len(found) == 1:
                     return found[0]
-                ordered = not isinstance(node.objects, _Unordered) and all(
+                ordered = _unordered_kind(node.objects) is None and all(
                     o.ordered for o in node.objects if isinstance(o, Solid))
                 out = Solid([p for s in found for p in s.parts], ordered=ordered and len(found) == len(
                     [o for o in node.objects if isinstance(o, Solid)]))
@@ -1769,13 +1781,13 @@ class Workplane:
         if selector is not None:
             raise NotSupported("solids(selector)")
         out: list[Any] = []
-        unordered = isinstance(self.objects, _Unordered)  # a second selection keeps the mark (Codex, PR #49)
+        unordered = _unordered_kind(self.objects) is not None  # a second selection keeps the mark (PR #49)
         for o in self.objects:
             if isinstance(o, Solid):
                 kids = o.Solids()
-                unordered = unordered or isinstance(kids, _Unordered)
+                unordered = unordered or _unordered_kind(kids) is not None
                 out.extend(kids)
-        return self.newObject(_Unordered(out) if unordered else out)
+        return self.newObject(_Stack(out, unordered_kind="solids") if unordered else out)
 
     # -- points -----------------------------------------------------------------
     def _points(self) -> list[np.ndarray]:
@@ -1916,7 +1928,7 @@ class Workplane:
         SELECTIONS.append(f"faces({selector!r}): " + ";".join(
             f"{f.kind}@" + ",".join(f"{(round(float(c), 3) + 0.0) or 0.0:.3f}" for c in f.centre[:3])
             for f in faces))
-        return self.newObject(_Unordered(faces, kind="faces") if len(faces) > 1 else faces)
+        return self.newObject(_Stack(faces, unordered_kind="faces") if len(faces) > 1 else faces)
 
     def vertices(self, selector: Any = None, tag: Any = None) -> Workplane:
         if selector is not None:
@@ -1973,7 +1985,7 @@ class Workplane:
         SELECTIONS.append(f"edges({selector!r}): " + ";".join(sorted(
             f"{e.kind}@" + ",".join(f"{(round(float(c), 3) + 0.0) or 0.0:.3f}" for c in e.centre[:3])
             for e in edges)))
-        return self.newObject(_Unordered(edges, kind="edges"))
+        return self.newObject(_Stack(edges, unordered_kind="edges"))
 
     # -- 2D ---------------------------------------------------------------------
     def _wires(self, loop: Loop, construction: bool) -> Workplane:
@@ -2313,8 +2325,8 @@ class Workplane:
         if any(not isinstance(o, Solid) for o in self.objects):
             raise NotSupported("translate of a selection that is not solids")
         moved = [o.translate(vec) for o in self.objects]
-        return self.newObject(_Unordered(moved, kind=self.objects.kind) if isinstance(self.objects, _Unordered)
-                              else moved)
+        kind = _unordered_kind(self.objects)
+        return self.newObject(_Stack(moved, unordered_kind=kind) if kind is not None else moved)
 
     def union(self, toUnion: Any = None, clean: bool = True, glue: bool = False, tol: Any = None) -> Workplane:  # noqa: N803
         if clean is not True or glue or tol:
