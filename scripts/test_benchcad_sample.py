@@ -165,6 +165,23 @@ def test_program_list_positions() -> None:
         check("cut: population maps list position k to order position k + 2",
               "positions 3 to 5" in meta.get("population", "") and "k + 2" in meta.get("population", ""), meta)
         check("cut: credit kept", "CC-BY-4.0" in meta.get("credit", ""), meta)
+        import pyarrow.parquet as pq
+
+        real_read, seen = pq.read_table, []
+
+        def spy(*args: Any, **kwargs: Any) -> Any:
+            table = real_read(*args, **kwargs)
+            if "code" in table.column_names:
+                seen.extend(table.column("code").to_pylist())
+            return table
+
+        pq.read_table = spy
+        try:
+            bs.program_list(data, order_path, shards, order_sha, positions=(3, 5))
+        finally:
+            pq.read_table = real_read
+        want = sorted(f"result = {int(s.split('_')[1])}\n" for s in order[2:5])
+        check("cut (Codex r1): only the sample's code is read from the shards", sorted(seen) == want, seen)
         whole = bs.program_list(data, order_path, shards, order_sha, positions=(1, 6))
         check("cut of the whole order: same programs as no cut",
               whole.splitlines()[1:] == bs.program_list(data, order_path, shards, order_sha).splitlines()[1:])
@@ -175,7 +192,7 @@ def test_program_list_positions() -> None:
             except ValueError:
                 pass
         check("--positions parses FIRST-LAST", bs.parse_positions("3988-5987") == (3988, 5987))
-        for bad_text in ("3988", "5987-3988", "0-5", "a-b", "3988-", "-5", "1-2-3"):
+        for bad_text in ("", "3988", "5987-3988", "0-5", "a-b", "3988-", "-5", "1-2-3"):
             try:
                 bs.parse_positions(bad_text)
                 check(f"--positions refused: {bad_text!r}", False, "accepted")
@@ -184,6 +201,14 @@ def test_program_list_positions() -> None:
         out = Path(tmp) / "cut.jsonl"
         check("--positions with a bad range refused before reading", bs.main(
             ["--programs", str(out), "--data", str(data), "--positions", "5-3"]) == 1 and not out.exists())
+        real_list, calls = bs.program_list, []
+        bs.program_list = lambda *a, **k: calls.append(k) or "{}\n"  # type: ignore[assignment]
+        try:
+            code_empty = bs.main(["--programs", str(out), "--data", str(data), "--positions", ""])
+        finally:
+            bs.program_list = real_list
+        check("--positions with an empty range refused, not taken as the whole order (Codex r1)",
+              code_empty == 1 and not calls and not out.exists(), (code_empty, calls))
 
 
 def test_run_time_pins() -> None:

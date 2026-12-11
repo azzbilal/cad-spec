@@ -33,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import answer_replay as ar
 import benchcad_docker as bd
+import benchcad_sample as bs
 
 FAILURES: list[str] = []
 ROOT = Path(__file__).resolve().parents[1]
@@ -91,9 +92,19 @@ def test_host_commands() -> None:
         check("cut run: one program at a time, the whole 8 GB", "--jobs 1" in walk
               and "--container-memory 8192m" in walk, walk)
         lst = Path(o) / "programs.jsonl"
-        lst.write_text(json.dumps({"meta": {"positions": [3988, 5987]}}) + "\n", encoding="utf-8")
+        stems = bs.ORDER_FILE.read_text(encoding="utf-8").splitlines()[3987:5987]  # order lines 3,988 to 5,987
+        head = json.dumps({"meta": {"positions": [3988, 5987]}}) + "\n"
+        lst.write_text(head + "".join(json.dumps({"id": s, "code": ""}) + "\n" for s in stems), encoding="utf-8")
         check("cut run: a built list of the same range is reused",
               len(bd.commands("run", Path(d), Path(o), jobs=1, positions=(3988, 5987))) == 1)
+        for name, ids in (("cut short (Codex r1)", stems[:-1]), ("no programs", []),
+                          ("another program in place", [*stems[:-1], "x_000001_s1"])):
+            lst.write_text(head + "".join(json.dumps({"id": s, "code": ""}) + "\n" for s in ids), encoding="utf-8")
+            try:
+                bd.commands("run", Path(d), Path(o), jobs=1, positions=(3988, 5987))
+                check(f"cut run refused: a built list {name}", False, "accepted")
+            except ValueError:
+                pass
         for name, meta in (("another range", {"positions": [1, 2000]}), ("no range", {})):
             lst.write_text(json.dumps({"meta": meta}) + "\n", encoding="utf-8")
             try:
@@ -110,6 +121,9 @@ def test_host_commands() -> None:
     check("--positions parsed on the command line", bd.main(
         ["run", "--data", str(Path(tempfile.gettempdir()) / "cad-spec-no-data"), "--out",
          str(Path(tempfile.gettempdir()) / "cad-spec-no-out"), "--positions", "9-3"]) == 1)
+    check("an empty --positions refused, not taken as the whole order (Codex r1)", bd.main(
+        ["run", "--data", str(Path(tempfile.gettempdir()) / "cad-spec-no-data"), "--out",
+         str(Path(tempfile.gettempdir()) / "cad-spec-no-out"), "--positions", ""]) == 1)
     with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as o:
         dev = Path(o) / "dev10.jsonl"
         dev.write_text(json.dumps({"meta": {"population": "the 10 lowest-id ... (container smoke test; not a "
