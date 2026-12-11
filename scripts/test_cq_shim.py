@@ -139,7 +139,8 @@ def test_union_blind_hole_and_stack() -> None:
 
 
 def test_refusals() -> None:
-    for code, what in (('result = cq.Workplane().box(20, 20, 5).edges("|Z").fillet(2)', "Workplane.fillet"),
+    # Twin step C answers a one-radius fillet of straight edges; a box's every edge stays refused (sphere corners).
+    for code, what in (('result = cq.Workplane().box(20, 20, 5).edges().fillet(2)', "three filleted edges"),
                        ('result = cq.Workplane().box(20, 20, 5).faces(">Z").shell(1)', "Workplane.shell"),
                        ('result = cq.Sketch()', "cadquery.Sketch"),
                        ('result = cq.Workplane().box(9, 9, 9).faces(">Z[1]")', "face selector"),
