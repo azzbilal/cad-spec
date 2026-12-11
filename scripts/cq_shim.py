@@ -901,7 +901,14 @@ class Solid(Shape):
         """Solid.fillet(r, edges): BRepFilletAPI_MakeFillet, no `_bool_op`, so nothing is logged (as `_chamfer`).
         The removals (`_fillet_tools`) are cut from the solid in one boolean."""
         m = self._edge_feature_part("fillet", "radius", r, edges)
-        return self._edge_feature_cut("fillet", m, _fillet_tools(m, edges, r))
+        tools, removal = _fillet_tools(m, edges, r)
+        out = self._edge_feature_cut("fillet", m, tools)
+        left = out.parts[0].volume()
+        # Written to refuse unless the bound holds, so a NaN refuses (FILLET_REMOVAL_CHECK, Codex r1).
+        if not abs((m.volume() - left) - removal) <= FILLET_REMOVAL_CHECK * left:
+            raise NotSupported("a fillet the boolean did not cut to its constructed volume (the arc near the "
+                               "tangent lines within the boolean tolerance: a small fillet far from the origin)")
+        return out
 
     def _edge_feature_part(self, what: str, size: str, d: float, edges: list[SolidEdge]) -> Any:
         """The one manifold a chamfer or fillet (`what`) of size d (`size`: "length", "radius") may change, after
@@ -1514,10 +1521,17 @@ FILLET_REFUSAL = ("a fillet region that is not all material or meets another fac
                   "face not square to the edge, a face narrower than 2 r + 1e-4 + 1e-6 plus two facet depths, a "
                   "nearby feature, an earlier chamfer)")
 _FILLET_FACES: set[int] = set()  # face ids of fillet arcs in this run; set_level clears them
+# Largest difference between the volume a fillet's cut removed and its removal by construction, as a fraction of
+# the result's volume: a tenth of the replay's 1e-9 x volume term. Manifold moves the arc's vertices within its
+# boolean tolerance (1e-12 of the largest coordinate): a 20 x 12 x 6 box at 1e5 mm lost 5e-8 mm3 too little at
+# n = 64 (3.5e-11 of its volume, answered), a 0.0004 mm box at 199000 mm with a 1e-4 mm fillet 4.7e-11 mm3, 3e-4
+# of its volume (Codex r1 on loop/twin-fillet, probe_f1.py; refused). The chamfer is exact there.
+FILLET_REMOVAL_CHECK = 1e-10
 
 
-def _fillet_tools(m: Any, edges: list[SolidEdge], r: float) -> list[Any]:
-    """The removal of each edge for a fillet of radius r, after the checks that make it OCCT's fillet.
+def _fillet_tools(m: Any, edges: list[SolidEdge], r: float) -> tuple[list[Any], float]:
+    """The removal of each edge for a fillet of radius r, after the checks that make it OCCT's fillet, and the
+    volume they remove together by construction (`Solid._fillet` checks the cut against it).
 
     Only straight edges between two plane faces at 90 degrees: each removes, along the edge, the r x r square
     less the quarter disk about the point r below both faces, the arc meshed as a quarter of the SEGMENTS-gon
@@ -1560,7 +1574,18 @@ def _fillet_tools(m: Any, edges: list[SolidEdge], r: float) -> list[Any]:
         tools.append(_swept(_line_sections(e, section, band), closed=False, ids=ids))
     _refuse_three_edge_corner(edges, "a corner where three filleted edges meet (OCCT puts a sphere patch there)")
     _MAX_R[0] = max(_MAX_R[0], r)  # the arcs are inscribed polygons of radius r
-    return tools
+    # The removal by construction: per edge L times the spandrel (shoelace of the corner and the arc), less, at
+    # each corner two filleted edges share, the overlap: the integral over the depth w below their shared face of
+    # h(w)^2, h the spandrel's width, linear on each chord (the arc is symmetric in s and t, so either face).
+    poly = [(0.0, 0.0), *arc]
+    spandrel = 0.5 * abs(sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(poly, poly[1:] + poly[:1],
+                                                                             strict=True)))
+    corner = sum(abs(w1 - w0) * (h0 * h0 + h0 * h1 + h1 * h1) / 3
+                 for (h0, w0), (h1, w1) in itertools.pairwise(arc))
+    ends = [p for e in edges if e.ends is not None for p in e.ends]
+    shared = sum(bool(np.linalg.norm(p - q) <= 1e-9) for i, p in enumerate(ends) for q in ends[i + 1:])
+    removal = spandrel * sum(float(np.linalg.norm(e.ends[1] - e.ends[0])) for e in edges if e.ends is not None)
+    return tools, removal - shared * corner
 
 
 class Wire(Shape):
