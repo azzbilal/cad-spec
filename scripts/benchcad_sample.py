@@ -216,11 +216,10 @@ def program_list(data: Path, order_path: Path = ORDER_FILE, shards: dict[str, st
         raise ValueError("; ".join(problems))
     rows: list[dict[str, Any]] = []
     for name in shards:
-        rows.extend(pq.read_table(data / name, columns=["stem", "family", "code"]).to_pylist())
+        rows.extend(pq.read_table(data / name, columns=["stem", "family"]).to_pylist())
     kept, _ = select(rows)
     if order_text(kept).encode("utf-8") != order:
         raise ValueError("the order rebuilt from the shards differs from the frozen order file")
-    code = {str(r["stem"]): r["code"] for r in rows}  # stems are unique: select() excludes repeats
     meta: dict[str, Any] = {"population": POPULATION, "credit": CREDIT, "revision": REVISION,
                             "order_sha256": order_sha256}
     if positions is not None:
@@ -231,6 +230,16 @@ def program_list(data: Path, order_path: Path = ORDER_FILE, shards: dict[str, st
         meta["positions"] = [first, last]
         meta["population"] = (f"{POPULATION}; positions {first} to {last} of that order only (list position k is "
                               f"order position k + {first - 1})")
+    # The code column is read last and only for the listed stems (Codex r1: a cut reads no other program's
+    # code); stems are unique, select() excludes repeats.
+    want = set(kept)
+    code: dict[str, Any] = {}
+    for name in shards:
+        for r in pq.read_table(data / name, columns=["stem", "code"], filters=[("stem", "in", sorted(want))]
+                               ).to_pylist():
+            code[str(r["stem"])] = r["code"]
+    if set(code) != want:
+        raise ValueError("the shards do not hold the code of every listed program once")
     return "".join(json.dumps(r) + "\n" for r in [{"meta": meta}, *({"id": s, "code": code[s]} for s in kept)])
 
 
@@ -253,12 +262,14 @@ def main(argv: list[str] | None = None) -> int:
             print("refused: --programs needs --data and a path that does not exist yet", file=sys.stderr)
             return 1
         try:
-            cut = parse_positions(a.positions) if a.positions else None
+            cut = parse_positions(a.positions) if a.positions is not None else None
             text = program_list(a.data, positions=cut)
         except ValueError as exc:
             print(f"refused: {exc}", file=sys.stderr)
             return 1
-        a.programs.write_text(text, encoding="utf-8", newline="\n")
+        part = a.programs.with_name(a.programs.name + ".part")  # Codex r1: a list appears only when complete
+        part.write_text(text, encoding="utf-8", newline="\n")
+        part.replace(a.programs)
         where = f", positions {cut[0]} to {cut[1]}" if cut else ""
         print(f"wrote {text.count(chr(10)) - 1} programs in the frozen order{where}: {a.programs}")
         return 0

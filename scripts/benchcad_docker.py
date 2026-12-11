@@ -108,6 +108,21 @@ def _list_positions(programs: Path) -> Any:
     return meta.get("positions") if isinstance(meta, dict) else None
 
 
+def _check_cut(programs: Path, positions: tuple[int, int]) -> None:
+    """A built cut list is reused only when its programs are exactly lines first to last of the frozen order
+    file, in order (Codex r1: a list cut short by a crash would end the walk early)."""
+    import benchcad_sample
+
+    first, last = positions
+    want = benchcad_sample.ORDER_FILE.read_text(encoding="utf-8").splitlines()[first - 1:last]
+    with programs.open(encoding="utf-8") as f:
+        f.readline()
+        got = [json.loads(line).get("id") for line in f if line.strip()]
+    if got != want or len(want) != last - first + 1:
+        raise ValueError(f"{programs} does not hold positions {first} to {last} of the frozen order; "
+                         "build it again in a new folder")
+
+
 def commands(kind: str, data: Path | None = None, out: Path | None = None, programs: Path | None = None,
              jobs: int = JOBS, resume: bool = False, positions: tuple[int, int] | None = None) -> list[list[str]]:
     """The host commands, in order, for `build`, `smoke` (a program list on the host, then in one container
@@ -143,6 +158,8 @@ def commands(kind: str, data: Path | None = None, out: Path | None = None, progr
                 "--out", str(out / "benchcad-replay.md"), *(["--resume"] if resume else [])]
         if Path(lst).exists() and _list_positions(Path(lst)) != (list(positions) if positions else None):
             raise ValueError(f"{lst} holds positions {_list_positions(Path(lst))}, not the ones asked for")
+        if Path(lst).exists() and positions:
+            _check_cut(Path(lst), positions)
         # A resume, or a run whose list was built but which stopped before its first row (Codex review,
         # round 2), reuses the list; answer_replay checks it against the rows' provenance on a resume.
         return [walk] if resume or Path(lst).exists() else [prep, walk]
@@ -199,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if ok else 1
     try:
         cut = None
-        if a.positions:
+        if a.positions is not None:
             import benchcad_sample
 
             cut = benchcad_sample.parse_positions(a.positions)
