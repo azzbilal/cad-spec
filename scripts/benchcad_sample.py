@@ -243,6 +243,26 @@ def program_list(data: Path, order_path: Path = ORDER_FILE, shards: dict[str, st
     return "".join(json.dumps(r) + "\n" for r in [{"meta": meta}, *({"id": s, "code": code[s]} for s in kept)])
 
 
+def publish(text: str, dest: Path) -> None:
+    """Write `text` to `dest` so that the file appears only when complete (Codex r1) and never replaces a file
+    already there (FileExistsError; Codex r2: two preparations into one folder). Each writer stages in its own
+    file. Windows' rename refuses an existing destination; elsewhere a hard link does (exFAT has no links)."""
+    import os
+    import tempfile
+
+    fd, tmp = tempfile.mkstemp(prefix=dest.name + ".", suffix=".part", dir=dest.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        if os.name == "nt":
+            os.rename(tmp, dest)
+        else:
+            os.link(tmp, dest)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = ap.add_mutually_exclusive_group(required=True)
@@ -267,9 +287,11 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             print(f"refused: {exc}", file=sys.stderr)
             return 1
-        part = a.programs.with_name(a.programs.name + ".part")  # Codex r1: a list appears only when complete
-        part.write_text(text, encoding="utf-8", newline="\n")
-        part.replace(a.programs)
+        try:
+            publish(text, a.programs)
+        except FileExistsError:
+            print(f"refused: {a.programs} appeared while the list was built", file=sys.stderr)
+            return 1
         where = f", positions {cut[0]} to {cut[1]}" if cut else ""
         print(f"wrote {text.count(chr(10)) - 1} programs in the frozen order{where}: {a.programs}")
         return 0
