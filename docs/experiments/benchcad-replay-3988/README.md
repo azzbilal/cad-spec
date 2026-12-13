@@ -38,7 +38,7 @@ how each twin did on its own sample, not how much any one change moved the rate.
 
 | Flags | Verdict | Cause |
 |---|---|---|
-| hollow tubes 006433 (position 4,602), 011221 (5,452), 007878 (5,848) | false | OCCT's volume error from geometry inside OCCT's own tolerance, as ruled for 0867: the four bore walls run 2e-7 mm past the end cap at the negative end of the axis (max vertex tolerance 3e-7 mm), so OCCT's surface integral is low by 2 S^2 x 2e-7 / 3 (S the bore side); the twin's volume is exact |
+| hollow tubes 006433 (position 4,602), 011221 (5,452), 007878 (5,848) | false | OCCT's volume error from geometry inside OCCT's own tolerance, as ruled for 0867: the four bore walls run 2e-7 mm past the end cap at the negative end of the axis (each of the four corners there carries its own tolerance of 3e-7 mm), so OCCT's surface integral is low by 2 S^2 x 2e-7 / 3 (S the bore side); the twin's volume is exact |
 
 Per flag, all numbers by hand from the source (box W x W x L less an S square through-cut, exact volume
 (W^2 - S^2) x L):
@@ -54,9 +54,14 @@ container of the walk's image, program text on stdin): each solid is valid, one 
 outer walls and end rings have their exact areas; each bore wall is S x 2e-7 mm2 larger than S x L with its
 centre shifted 1e-7 mm toward the negative end; GProp volume is the same at the default eps and at 1e-6,
 1e-9 and 1e-12 (converged); OCCT's own tessellation volume lies above the exact value, as a boundary that is
-not closed predicts. The blind checker (`blind-review.md`) derived every value by hand without the author's
+not closed predicts. A second probe (`occt-probe/probe_vertices_template.py`, Codex review r1, same image and
+lockdown, 13 December) records every vertex with its own tolerance: in each solid exactly four vertices lie
+past the hand end plane, the four bore corners at the negative end, each 2.000e-7 mm out with its own
+tolerance 3.0e-7 mm, so every offset is inside the tolerance of the vertex that carries it; face tolerances
+are 1e-7 mm, edge tolerances 1e-7 to 3e-7 mm. The blind checker (`blind-review.md`) derived every value by hand without the author's
 conclusion and confirmed all three; its open points: whether L2 counts an offset inside OCCT's tolerance as
-"shape right" (Bilal ruled it does for 0867), why OCCT places the corners 2e-7 mm out (not traced), and that
+"shape right" (Bilal ruled it does for 0867), why OCCT places the corners 2e-7 mm out (not traced), which
+vertices carry the 3e-7 mm tolerance (settled by the second probe above), and that
 the printed tolerances equal 1e-9 x W^2 x L (the outer box volume) rather than 1e-9 x the delivered volume,
 the same observation as for 0867, still to check in `answer_replay.py`. The review quotes the three
 programs' box and rect calls (dimensions only) to show where its hand values come from.
@@ -78,7 +83,9 @@ coverage by 1.25 points. Whether the twin should refuse these shapes earlier is 
 ## Refusals, and the twin fixes that would raise coverage most
 
 Programs whose only listed refusal is the feature (upper bounds: a later step may still refuse), and programs
-where it appears at all, of 2,000 (1,087 of the 1,355 refused programs list one reason):
+where it appears at all, of 2,000. 1,164 of the 1,355 refused programs have one reason: 401 one static
+feature, 759 one shim refusal (a shim refusal is one message, even when the message holds a semicolon), 3
+"selections change between levels" and 1 convergence refusal of one call (2 more list two fuse calls each).
 
 | Feature | Only reason | Appears |
 |---|---|---|
@@ -87,6 +94,7 @@ where it appears at all, of 2,000 (1,087 of the 1,355 refused programs list one 
 | shim: chamfer region not all material or meeting another face | 78 | 78 |
 | static: threePointArc | 77 | 170 |
 | static: slot2D | 68 | 77 |
+| shim: faces or edges of a filleted solid (known limit, D35) | 63 | 63 |
 | shim: several disjoint profiles in one extrude | 59 | 59 |
 | static: sweep | 48 | 118 |
 | static: polarArray | 45 | 50 |
@@ -97,5 +105,7 @@ where it appears at all, of 2,000 (1,087 of the 1,355 refused programs list one 
 `benchcad-replay-3988.md`: the report rendered with `answer_replay.py --programs ... --rows ... --adjudication
 ...` from the walk's worktree (code equal to the rows' provenance); `rows-3988.jsonl`: the walk's rows, start
 and outcome lines (sha256 27126153e79dcefc); `adjudication.json`: verdicts by flag id; `blind-review.md`: the
-blind review of the three flags; `occt-probe/`: the probe template (no program code; the text was inserted per
-program outside the repository) and its three outputs.
+blind review of the three flags; `occt-probe/`: the two probe templates (no program code; the text was
+inserted per program outside the repository) and their outputs (`probe_*` volumes and faces, `probe2_*`
+vertices with their own tolerances). `rows-3988.jsonl` is checked out with LF endings (`.gitattributes`),
+so its sha256 stays the one printed.
