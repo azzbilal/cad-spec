@@ -269,3 +269,16 @@ State file of the integrator loop. Untracked; not part of any PR.
   83 kB/s) and 2 (DNS failure inside the pip step at 336 s) failed on the network; attempt 3 passed (pip layer
   2,355 s). Image sha256:9dd1daae6740 (created 20:51:57Z), replaces sha256:99036240dcc3 (main 26a2a71).
   Smoke: in-build --help checks and answer_replay.py --help under --network none, exit 0. Docker stopped.
+- 2026-12-11 Lane 1 autopilot L1-09 (part 1), PR #64 on loop/benchcad-3988. Amendment of 11 Dec appended to
+  benchcad-replay-sample.md (96cd686): positions 3,988 to 5,987 (D36), 2,001 to 3,987 excluded unread, one
+  worker, image 9dd1daae6740, flag rule unchanged. `--positions` cut on the host (tests c11210f, feature
+  9133c38). Codex r1: 3 P2 (code read past the sample, truncated list reused, empty range), tests 7773b0c, fix
+  e484b62. Codex r2: 3 P2 (Parquet pages, concurrent publish, 3 Dec classifier read all code), test cbacb64,
+  fix c9e3c70, appended correction c45e647 defining "unread". Open findings 0. Walk launched detached from
+  worktree ../cad-spec-walk3988 at c45e647; list ids checked equal order lines 3,988 to 5,987.
+- 2026-12-13 Lane 1 autopilot L1-09 (part 2), loop/benchcad-3988-result. Walk resumed after the host went down
+  at list index 1,100 (run2.cmd, --resume), exit 0 at 00:05Z: 617 agree, 3 flag, 1,355 refused, 25 harness
+  (lobed_knob / fan_shroud twin timeouts and killed workers). Flags: hollow tubes 4,602, 5,452, 5,848 with
+  the 0867 OCCT cause (bore walls 2e-7 mm past the end cap); OCCT re-measured in a locked container, hand
+  truth, blind review CONFIRMED each; D37 counts them false. Rate 3 in 620, 95% CP 0.000999 to 0.01408.
+  Record: docs/experiments/benchcad-replay-3988/.
