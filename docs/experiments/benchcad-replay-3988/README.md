@@ -12,7 +12,11 @@ container per program (8 GB cap), list `programs.jsonl` sha256 ba22380226c57c6d 
 position k is frozen position k + 3,987). Started 11 December 21:32Z. The host went down on 12 December
 after list index 1,099 (1,100 starts and 1,100 outcome rows, none started without a row); the walk was
 resumed with `--resume` on 12 December 22:00Z (ruling 5) and ended 13 December 00:05Z, exit 0. Every
-program has exactly one start and one outcome row, so none ran twice. Positions 2,001 to 3,987 were not run
+program has exactly one start and one outcome row, so none ran twice. A start row is logged before the
+static check: 590 programs were refused by the static classifier on the host (outcome refused, reason
+"static: ...") and never reached a container or an engine; 1,410 ran in a container. The generated report's
+opening sentence ("each listed program is one unit, run once by OCCT and by the manifold3d shim") is the
+renderer's standard text and does not make that distinction (Codex review r2). Positions 2,001 to 3,987 were not run
 again and stay unread; positions from 5,988 on stay unread and held out.
 
 ## Result
@@ -75,7 +79,7 @@ the pattern, would be a dated amendment written before any program it applies to
 ## Harness outcomes (new; the first walk had none)
 
 25 programs, all of two families: `lobed_knob` (18) and `fan_shroud` (7). Where OCCT's time is recorded (24
-of 25) it finished in under 0.2 s and the twin did not finish: 14 timeouts (about 180 s of wall time), 10
+of 25) it finished in at most 0.205 s (longest 0.204 s, `lobed_knob_006809`) and the twin did not finish: 14 timeouts (about 180 s of wall time), 10
 worker exit -9 (the worker was killed; the rows do not say whether by the memory cap or the time limit) and 1
 container exit 143 (after 68 s, no engine time recorded). They are not compared and say nothing about false flags; they lower
 coverage by 1.25 points. Whether the twin should refuse these shapes earlier is a twin task.
