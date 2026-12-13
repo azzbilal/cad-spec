@@ -5,6 +5,14 @@ Scores are only comparable within one scorer version
 
 ## Unreleased
 
+### BenchCAD measurement from position 3,988: the result (new record folder; no code change)
+- `docs/experiments/benchcad-replay-3988/`: 620 of 2,000 programs compared (31.0%, against 10.5% for the
+  first 2,000 with the older twin), 617 agree, 3 flag, 1,355 refused, 25 harness (twin timeouts or killed
+  workers on `lobed_knob` and `fan_shroud`). The 3 flags are hollow tubes with OCCT's known 0867 volume error
+  (bore walls 2e-7 mm past the end cap, inside OCCT's 3e-7 mm tolerance), each checked by hand, by an OCCT
+  re-measure in a locked container and by a blind review: 3 false flags (decision D37 applies Bilal's 0867
+  ruling). False-flag rate 3 in 620 = 0.0048, two-sided 95% Clopper-Pearson 0.000999 to 0.01408.
+
 ### BenchCAD measurement from position 3,988 (record amendment of 11 December; `scripts/`; no package or scorer change)
 - `docs/experiments/benchcad-replay-sample.md` gets a dated amendment, written before any program past
   position 2,000 is read or run: the next measurement is positions 3,988 to 5,987 of the frozen order (2,000

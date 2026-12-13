@@ -1,0 +1,20 @@
+{
+ "hollow_tube_006433_s20260505": {
+  "flag": "46c7be267285dc25",
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source (frozen position 4602): box 77.56 x 25.51 x 25.51 less a 20.41 square through-cut along X, (25.51^2 - 20.41^2) x 77.56 = 18163.931520; the twin matches it to 6 decimals; OCCT 18163.931464 is 5.554e-05 low, the bore-wall overhang term 2 x 20.41^2 x 2e-7 / 3 = 5.554e-05 by hand",
+  "review": "blind checker 2026-12-13 (docs/experiments/benchcad-replay-3988/blind-review.md), CONFIRMED: OCCT shape right, flag false; cause: OCCT's volume error from geometry inside OCCT's own tolerance, as for hollow tube 0867 (Bilal, 4 December 2026): the four bore walls run 2e-7 mm past the end cap at the -axis end (OCCT probe in a locked container, image 9dd1daae6740: each bore wall S x 2e-7 mm2 larger than S x L, centres at -1e-7 along the axis, max vertex tolerance 3e-7 mm), so the boundary is not closed there and V = sum (r.n) A / 3 is low by 4 x (S/2) x (S x 2e-7) / 3 = 2 S^2 x 2e-7 / 3; GProp converged at eps 1e-6 to 1e-12; outer walls and end rings exact; the twin's volume is exact"
+ },
+ "hollow_tube_011221_s20260505": {
+  "flag": "ec5502a58159cad3",
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source (frozen position 5452): box 91.75 x 49.86 x 49.86 less a 43.88 square through-cut along Y, (49.86^2 - 43.88^2) x 91.75 = 51431.857100; the twin matches it to 6 decimals; OCCT 51431.856843 is 2.567e-04 low, the bore-wall overhang term 2 x 43.88^2 x 2e-7 / 3 = 2.567e-04 by hand",
+  "review": "blind checker 2026-12-13 (docs/experiments/benchcad-replay-3988/blind-review.md), CONFIRMED: OCCT shape right, flag false; cause: OCCT's volume error from geometry inside OCCT's own tolerance, as for hollow tube 0867 (Bilal, 4 December 2026): the four bore walls run 2e-7 mm past the end cap at the -axis end (OCCT probe in a locked container, image 9dd1daae6740: each bore wall S x 2e-7 mm2 larger than S x L, centres at -1e-7 along the axis, max vertex tolerance 3e-7 mm), so the boundary is not closed there and V = sum (r.n) A / 3 is low by 4 x (S/2) x (S x 2e-7) / 3 = 2 S^2 x 2e-7 / 3; GProp converged at eps 1e-6 to 1e-12; outer walls and end rings exact; the twin's volume is exact"
+ },
+ "hollow_tube_007878_s20260505": {
+  "flag": "e64a16e5fbb1077c",
+  "verdict": "false flag",
+  "truth": "exact volume by hand from the source (frozen position 5848): box 51.14 x 20.45 x 20.45 less a 16.35 square through-cut along X, (20.45^2 - 16.35^2) x 51.14 = 7716.003200; the twin matches it to 6 decimals; OCCT 7716.003164 is 3.564e-05 low, the bore-wall overhang term 2 x 16.35^2 x 2e-7 / 3 = 3.564e-05 by hand",
+  "review": "blind checker 2026-12-13 (docs/experiments/benchcad-replay-3988/blind-review.md), CONFIRMED: OCCT shape right, flag false; cause: OCCT's volume error from geometry inside OCCT's own tolerance, as for hollow tube 0867 (Bilal, 4 December 2026): the four bore walls run 2e-7 mm past the end cap at the -axis end (OCCT probe in a locked container, image 9dd1daae6740: each bore wall S x 2e-7 mm2 larger than S x L, centres at -1e-7 along the axis, max vertex tolerance 3e-7 mm), so the boundary is not closed there and V = sum (r.n) A / 3 is low by 4 x (S/2) x (S x 2e-7) / 3 = 2 S^2 x 2e-7 / 3; GProp converged at eps 1e-6 to 1e-12; outer walls and end rings exact; the twin's volume is exact"
+ }
+}
