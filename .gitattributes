@@ -2,3 +2,5 @@
 *.so.* binary
 # Frozen BenchCAD order: its sha256 is registered over LF bytes
 docs/experiments/benchcad-replay-sample-order.txt eol=lf
+# BenchCAD replay rows: their sha256 is published over LF bytes (Codex r1 on the 3,988 result)
+docs/experiments/benchcad-replay-3988/rows-3988.jsonl eol=lf
