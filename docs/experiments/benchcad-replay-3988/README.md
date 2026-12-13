@@ -26,7 +26,9 @@ again and stay unread; positions from 5,988 on stay unread and held out.
 - Flags (ruling L2, a hand third truth, an OCCT re-measure and a blind review each): 0 true, 3 false, 0
   unresolved. The verdict follows Bilal's ruling of 4 December 2026 on hollow tube 0867 (same cause, same
   family); applying it here is decision D37 (autopilot, Bilal to review).
-- False-flag rate 3 in 620: 0.0048, two-sided 95% Clopper-Pearson 0.000999 to 0.01408 (ruling L3).
+- False-flag rate 3 in 620: 0.0048, two-sided 95% Clopper-Pearson 0.000999 to 0.01408 (ruling L3). If
+  Bilal does not extend the 0867 ruling to these three (D37), they are unresolved and counted neither way: 0
+  false flags in 617, upper end of the interval 1 - 0.025^(1/617) = 0.00596.
 - Per operation (secondary): cut 0 flagged of 887 calls, fuse 0 flagged of 821.
 
 Beside the first measurement (`../benchcad-replay-2000/`, same flag rule, older twin at main 05f16bd):
@@ -67,8 +69,10 @@ conclusion and confirmed all three; its open points: whether L2 counts an offset
 "shape right" (Bilal ruled it does for 0867), why OCCT places the corners 2e-7 mm out (not traced), which
 vertices carry the 3e-7 mm tolerance (settled by the second probe above), and that
 the printed tolerances equal 1e-9 x W^2 x L (the outer box volume) rather than 1e-9 x the delivered volume,
-the same observation as for 0867, still to check in `answer_replay.py`. The review quotes the three
-programs' box and rect calls (dimensions only) to show where its hand values come from.
+the same observation as for 0867, still to check in `answer_replay.py`. The review quotes each of the three
+programs' call chain (`Workplane(...).box(...)`, `faces`, `rect`, `cutThruAll`, a few lines of CC-BY-4.0
+code) to show where its hand values come from; no earlier record quotes program code, so whether these
+quotes stay is Bilal's call.
 
 No new kernel defect: this is the known 0867 cause in three more programs. All 3 flags of this sample and
 the only unexplained flag of the first sample come from the hollow-tube family (a square through-cut by
